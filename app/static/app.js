@@ -1,0 +1,1180 @@
+/*
+ * EzziBook shared browser helpers.
+ * Plain JavaScript, no build step: all pages load this file from /static/app.js.
+ */
+(function () {
+  'use strict';
+
+  var TOKEN_KEY = 'ezzibook_token';
+  var ROLE_KEY = 'ezzibook_role';
+  var PHONE_KEY = 'ezzibook_phone';
+  var NAME_KEY = 'ezzibook_full_name';
+
+  function getToken() {
+    return localStorage.getItem(TOKEN_KEY);
+  }
+
+  function session() {
+    return {
+      token: getToken(),
+      role: localStorage.getItem(ROLE_KEY),
+      phone: localStorage.getItem(PHONE_KEY),
+      full_name: localStorage.getItem(NAME_KEY),
+    };
+  }
+
+  function saveSession(token, role, phone, fullName) {
+    localStorage.setItem(TOKEN_KEY, token);
+    localStorage.setItem(ROLE_KEY, role || '');
+    localStorage.setItem(PHONE_KEY, phone || '');
+    localStorage.setItem(NAME_KEY, fullName || '');
+  }
+
+  function clearSession() {
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(ROLE_KEY);
+    localStorage.removeItem(PHONE_KEY);
+    localStorage.removeItem(NAME_KEY);
+  }
+
+  function maskPhone(phone) {
+    var value = String(phone || '');
+    return value.length > 7 ? value.slice(0, 3) + '•••••' + value.slice(-4) : value;
+  }
+
+  function identityLabel(current) {
+    var s = current || session();
+    return s.full_name || maskPhone(s.phone || '');
+  }
+
+  function renderIdentityPill() {
+    var current = session();
+    var label = current.token ? identityLabel(current) : '';
+    document.querySelectorAll('[data-ezb-identity]').forEach(function (node) {
+      node.textContent = label;
+      node.title = label;
+      node.classList.toggle('hidden', !label);
+    });
+  }
+
+  async function syncIdentity() {
+    renderIdentityPill();
+    if (!getToken()) {
+      return session();
+    }
+    try {
+      var me = await api('/auth/me');
+      if (me) {
+        localStorage.setItem(PHONE_KEY, me.phone || '');
+        localStorage.setItem(ROLE_KEY, me.role || '');
+        localStorage.setItem(NAME_KEY, me.full_name || '');
+        renderIdentityPill();
+      }
+    } catch (error) {
+      // Keep any cached identity when the token is no longer valid.
+    }
+    return session();
+  }
+
+  /* FastAPI 422 responses carry a list of validation errors in `detail`. */
+  function formatApiError(detail) {
+    if (Array.isArray(detail)) {
+      return detail.map(function (item) {
+        if (item && typeof item === 'object' && typeof item.msg === 'string') {
+          return item.msg.replace(/^Value error,\s*/, '');
+        }
+        return typeof item === 'string' ? item : JSON.stringify(item);
+      }).filter(Boolean).join('; ');
+    }
+    if (detail && typeof detail === 'object') {
+      return JSON.stringify(detail);
+    }
+    return String(detail);
+  }
+
+  async function api(path, options) {
+    var opts = options || {};
+    var method = String(opts.method || 'GET').toUpperCase();
+    var headers = Object.assign({}, opts.headers || {});
+    if (!headers['Content-Type']) {
+      headers['Content-Type'] = 'application/json';
+    }
+    var token = getToken();
+    if (token && !headers.Authorization) {
+      headers.Authorization = 'Bearer ' + token;
+    }
+
+    var response = await fetch(path, Object.assign({}, opts, { headers: headers }));
+    var data = null;
+    try {
+      data = await response.json();
+    } catch (error) {
+      data = null;
+    }
+    if (!response.ok) {
+      var detail = data && data.detail !== undefined
+        ? data.detail
+        : 'Request failed (' + response.status + ')';
+      var message = formatApiError(detail);
+      if (response.status === 404) {
+        message = message + ' [' + method + ' ' + path + ']';
+        console.error('[EZB.api] 404 Not Found:', method, path, data);
+      }
+      var error = new Error(message);
+      error.status = response.status;
+      error.detail = detail;
+      error.path = path;
+      error.method = method;
+      throw error;
+    }
+    return data;
+  }
+
+  /* Raw-body upload helper (image bytes, no JSON content-type). */
+  async function apiUpload(path, body, contentType, method) {
+    var headers = {};
+    var token = getToken();
+    if (token) headers.Authorization = 'Bearer ' + token;
+    if (contentType) headers['Content-Type'] = contentType;
+    var response = await fetch(path, {
+      method: method || 'POST',
+      headers: headers,
+      body: body,
+    });
+    var data = null;
+    try {
+      data = await response.json();
+    } catch (error) {
+      data = null;
+    }
+    if (!response.ok) {
+      var detail = data && data.detail !== undefined ? data.detail : 'Upload failed (' + response.status + ')';
+      var error = new Error(formatApiError(detail));
+      error.status = response.status;
+      throw error;
+    }
+    return data;
+  }
+
+  function esc(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, function (char) {
+      return {
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;',
+      }[char];
+    });
+  }
+
+  var COUNTRY_CODES = [
+    { code: '+91', label: 'India (+91)' },
+    { code: '+971', label: 'UAE (+971)' },
+    { code: '+1', label: 'US / Canada (+1)' },
+    { code: '+44', label: 'UK (+44)' },
+    { code: '+65', label: 'Singapore (+65)' },
+    { code: '+61', label: 'Australia (+61)' },
+    { code: '+49', label: 'Germany (+49)' },
+    { code: '+81', label: 'Japan (+81)' },
+    { code: '+', label: 'Other (+)' },
+  ];
+
+  function phoneDigits(value) {
+    return String(value == null ? '' : value).replace(/\D/g, '');
+  }
+
+  /* wa.me deep link for a customer; text is encoded exactly like encodeURIComponent. */
+  function waMeLink(phone, message) {
+    var digits = phoneDigits(phone);
+    if (!digits) return '';
+    return 'https://wa.me/' + digits + '?text=' + encodeURIComponent(message || '');
+  }
+
+  /* Follow-up launch URLs: WhatsApp Web on desktop, the app scheme on mobile. */
+  function followupWhatsAppUrls(phone, message) {
+    var digits = phoneDigits(phone);
+    if (digits.length === 10) digits = '91' + digits;
+    var text = encodeURIComponent(message || '');
+    return {
+      digits: digits,
+      web: 'https://web.whatsapp.com/send?phone=' + digits + '&text=' + text,
+      app: 'whatsapp://send?phone=' + digits + '&text=' + text,
+    };
+  }
+
+  /* One reusable WhatsApp Web tab on desktop; hand off to the app on mobile. */
+  function openFollowupWhatsApp(phone, message) {
+    var urls = followupWhatsAppUrls(phone, message);
+    if (!urls.digits) return false;
+    if (/Android|iPhone|iPad/i.test(navigator.userAgent)) {
+      window.location.href = urls.app;
+      return true;
+    }
+    return !!window.open(urls.web, 'ezzibook_wa');
+  }
+
+  function istTime(value) {
+    if (!value) return '';
+    var parsed = new Date(value);
+    if (isNaN(parsed.getTime())) return '';
+    return parsed.toLocaleTimeString('en-IN', {
+      timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: true,
+    });
+  }
+
+  function matchCountryCode(digits) {
+    var codes = COUNTRY_CODES
+      .filter(function (item) { return item.code !== '+'; })
+      .map(function (item) { return item.code.slice(1); })
+      .sort(function (a, b) { return b.length - a.length; });
+    for (var i = 0; i < codes.length; i += 1) {
+      if (digits.indexOf(codes[i]) === 0) {
+        return '+' + codes[i];
+      }
+    }
+    return '+';
+  }
+
+  /* Split a stored E.164 (or legacy local) number into dropdown + input values. */
+  function parsePhone(value) {
+    var raw = String(value == null ? '' : value).trim();
+    var digits = phoneDigits(raw);
+    if (!digits) {
+      return { code: '+91', number: '' };
+    }
+    if (raw.charAt(0) === '+') {
+      var code = matchCountryCode(digits);
+      if (code === '+') {
+        return { code: '+', number: digits };
+      }
+      return { code: code, number: digits.slice(code.length - 1) };
+    }
+    if (digits.length === 12 && digits.indexOf('91') === 0) {
+      return { code: '+91', number: digits.slice(2) };
+    }
+    if (digits.length === 11 && digits.charAt(0) === '0') {
+      return { code: '+91', number: digits.slice(1) };
+    }
+    return { code: '+91', number: digits.charAt(0) === '0' ? digits.slice(1) : digits };
+  }
+
+  var phoneMountCounter = 0;
+
+  /* Mount a country-code select beside a numeric phone input on any page. */
+  function mountPhoneInput(host, options) {
+    if (!host) {
+      return null;
+    }
+    var opts = options || {};
+    var id = opts.id || 'ezb-phone-' + (phoneMountCounter += 1);
+    var parsed = parsePhone(opts.initial || '');
+
+    host.innerHTML = [
+      '<label for="' + id + '-number" class="block text-sm font-medium">' + esc(opts.label || 'Phone number') + '</label>',
+      '<div class="mt-1 flex gap-2">',
+      '  <select id="' + id + '-code" aria-label="Country code" class="w-[86px] flex-[0_0_86px] shrink-0 rounded-xl border border-slate-300 bg-white px-2 py-2.5 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100">',
+      COUNTRY_CODES.map(function (item) {
+        return '<option value="' + item.code + '" title="' + esc(item.label) + '">' + esc(item.code) + '</option>';
+      }).join(''),
+      '  </select>',
+      '  <input id="' + id + '-number" type="tel" inputmode="numeric" autocomplete="tel-national" placeholder="' + esc(opts.placeholder || '98765 43210') + '" class="min-w-0 flex-1 rounded-xl border border-slate-300 px-3 py-2.5 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100">',
+      '</div>',
+    ].join('');
+
+    var codeSelect = host.querySelector('select');
+    var numberInput = host.querySelector('input');
+    codeSelect.value = parsed.code;
+    numberInput.value = parsed.number;
+
+    function getE164() {
+      var digits = phoneDigits(numberInput.value);
+      if (!digits) {
+        return '';
+      }
+      if (digits.charAt(0) === '0') {
+        digits = digits.slice(1);
+      }
+      var code = codeSelect.value;
+      if (code === '+') {
+        return '+' + digits;
+      }
+      var codeDigits = code.slice(1);
+      if (digits.indexOf(codeDigits) === 0 && digits.length > codeDigits.length) {
+        digits = digits.slice(codeDigits.length);
+      }
+      return code + digits;
+    }
+
+    function setE164(value) {
+      var next = parsePhone(value);
+      codeSelect.value = next.code;
+      numberInput.value = next.number;
+    }
+
+    function notify() {
+      if (typeof opts.onChange === 'function') {
+        opts.onChange(getE164());
+      }
+    }
+
+    codeSelect.addEventListener('change', notify);
+    numberInput.addEventListener('input', notify);
+
+    return {
+      getE164: getE164,
+      setE164: setE164,
+      focus: function () { numberInput.focus(); },
+      elements: { select: codeSelect, input: numberInput },
+    };
+  }
+
+  /* Prices are stored as integer paise everywhere; always display them in ₹. */
+  function money(paise) {
+    return '₹' + (Number(paise || 0) / 100).toFixed(2);
+  }
+
+  /* Whole-rupee prices (no paise) mirror the backend's format_rupees() helper. */
+  function wholeRupees(paise) {
+    return '₹' + Math.floor(Number(paise || 0) / 100);
+  }
+
+  /* One payment label for the booking page, ticket page and owner dashboard. */
+  function paymentLabel(booking) {
+    var value = booking || {};
+    var method = String(value.payment_method || '').toUpperCase();
+    var paymentStatus = String(value.payment_status || '').toUpperCase();
+    if (method === 'PAY_AT_VENUE') {
+      return paymentStatus === 'PAID' ? 'PAID' : 'PAY AT VENUE';
+    }
+    if (method === 'ONLINE' && paymentStatus === 'PENDING') {
+      return 'UNPAID (ONLINE)';
+    }
+    return paymentStatus || 'PENDING';
+  }
+
+  function timeShort(value) {
+    return String(value || '').slice(0, 5);
+  }
+
+  function toast(message, kind) {
+    var box = document.getElementById('ezb-toast');
+    if (!box) {
+      box = document.createElement('div');
+      box.id = 'ezb-toast';
+      box.className = 'fixed bottom-5 right-5 z-[90] w-[min(22rem,calc(100vw-2.5rem))] space-y-2';
+      document.body.appendChild(box);
+    }
+    var item = document.createElement('div');
+    item.className =
+      'rounded-xl px-4 py-3 text-sm font-medium text-white shadow-lg ' +
+      (kind === 'success' ? 'bg-emerald-600' : 'bg-rose-600');
+    item.textContent = message;
+    box.appendChild(item);
+    setTimeout(function () {
+      item.remove();
+    }, 4200);
+  }
+
+  /* Live dashboard controls: persistent sound preference and full-screen modal detection. */
+  var SOUND_KEY = 'ezzibook_sound_enabled';
+  var POLL_INTERVAL_MS = 15000;
+
+  function soundEnabled() {
+    return localStorage.getItem(SOUND_KEY) !== 'off';
+  }
+
+  function setSoundEnabled(enabled) {
+    localStorage.setItem(SOUND_KEY, enabled ? 'on' : 'off');
+  }
+
+  function isEditingField() {
+    var active = document.activeElement;
+    if (!active || active === document.body) return false;
+    var tag = String(active.tagName || '').toUpperCase();
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || active.isContentEditable === true;
+  }
+
+  function isModalOpen() {
+    var overlays = document.querySelectorAll('[role="dialog"], [data-modal], div.fixed.inset-0');
+    for (var i = 0; i < overlays.length; i += 1) {
+      var overlay = overlays[i];
+      var style = window.getComputedStyle(overlay);
+      if (style.display === 'none' || style.visibility === 'hidden') continue;
+      var rect = overlay.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) return true;
+    }
+    return false;
+  }
+
+  function shouldSkipAutoRefresh() {
+    return document.visibilityState !== 'visible' || isEditingField() || isModalOpen();
+  }
+
+  /* Poll while the tab is visible; never interrupt active typing or an open modal. */
+  function startPolling(options) {
+    var opts = options || {};
+    var intervalMs = Number(opts.intervalMs) > 0 ? Number(opts.intervalMs) : POLL_INTERVAL_MS;
+    var refresh = typeof opts.refresh === 'function' ? opts.refresh : null;
+    var shouldSkip = typeof opts.shouldSkip === 'function' ? opts.shouldSkip : shouldSkipAutoRefresh;
+    if (!refresh) return function () {};
+    var busy = false;
+    var timer = window.setInterval(function () {
+      if (busy || shouldSkip()) return;
+      busy = true;
+      Promise.resolve()
+        .then(refresh)
+        .catch(function (error) { console.warn('[EZB.poll] refresh failed:', error); })
+        .then(function () { busy = false; });
+    }, intervalMs);
+    return function stopPolling() { window.clearInterval(timer); };
+  }
+
+  /* One AudioContext is reused so the two-tone chime can be unlocked by a click. */
+  var audioContext = null;
+
+  function getAudioContext() {
+    var ContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!ContextClass) return null;
+    if (!audioContext || audioContext.state === 'closed') {
+      try {
+        audioContext = new ContextClass();
+      } catch (error) {
+        return null;
+      }
+    }
+    return audioContext;
+  }
+
+  function unlockAudio() {
+    var ctx = getAudioContext();
+    if (ctx && ctx.state === 'suspended') {
+      var resumed = ctx.resume();
+      if (resumed && typeof resumed.catch === 'function') resumed.catch(function () {});
+    }
+    return ctx;
+  }
+
+  function playNewBookingChime() {
+    if (!soundEnabled()) return;
+    var ctx = unlockAudio();
+    if (!ctx) return;
+    try {
+      var tones = [
+        { frequency: 784.0, offset: 0, duration: 0.16 },    // G5
+        { frequency: 1046.5, offset: 0.14, duration: 0.24 }, // C6
+      ];
+      var start = ctx.currentTime + 0.02;
+      tones.forEach(function (tone) {
+        var oscillator = ctx.createOscillator();
+        var gain = ctx.createGain();
+        oscillator.type = 'sine';
+        oscillator.frequency.setValueAtTime(tone.frequency, start + tone.offset);
+        gain.gain.setValueAtTime(0.0001, start + tone.offset);
+        gain.gain.exponentialRampToValueAtTime(0.16, start + tone.offset + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, start + tone.offset + tone.duration);
+        oscillator.connect(gain);
+        gain.connect(ctx.destination);
+        oscillator.start(start + tone.offset);
+        oscillator.stop(start + tone.offset + tone.duration + 0.02);
+      });
+    } catch (error) {
+      // Sound is a best-effort enhancement; never fail a refresh because of it.
+    }
+  }
+
+  /* Dismissible green banner for newly arrived bookings. */
+  function bookingAlert(message) {
+    var box = document.getElementById('ezb-booking-alerts');
+    if (!box) {
+      box = document.createElement('div');
+      box.id = 'ezb-booking-alerts';
+      box.className = 'fixed left-1/2 top-20 z-[95] w-[min(30rem,calc(100vw-2rem))] -translate-x-1/2 space-y-2';
+      document.body.appendChild(box);
+    }
+    var item = document.createElement('div');
+    item.className = 'flex items-start justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-600 px-4 py-3 text-sm font-semibold text-white shadow-lg';
+    var label = document.createElement('span');
+    label.textContent = message;
+    var dismiss = document.createElement('button');
+    dismiss.type = 'button';
+    dismiss.setAttribute('aria-label', 'Dismiss alert');
+    dismiss.className = 'shrink-0 rounded-lg px-2 font-bold text-white/90 hover:bg-white/20';
+    dismiss.textContent = '✕';
+    dismiss.addEventListener('click', function () { item.remove(); });
+    item.appendChild(label);
+    item.appendChild(dismiss);
+    box.appendChild(item);
+    window.setTimeout(function () { item.remove(); }, 12000);
+    return item;
+  }
+
+  function defaultRedirect(role) {
+    var next = new URLSearchParams(location.search).get('next');
+    if (role === 'owner') {
+      location.href = '/owner';
+      return;
+    }
+    if (next && next.indexOf('/') === 0 && next.indexOf('//') !== 0) {
+      location.href = next;
+      return;
+    }
+    location.href = '/';
+  }
+
+  /* OTP + password login modal, shared by the landing page and booking page. */
+  function openAuthModal(options) {
+    var opts = options || {};
+    var lockedRole = opts.roleLocked || null;
+    var initialPhone = opts.initialPhone || '';
+
+    var existing = document.getElementById('ezb-auth-modal');
+    if (existing) {
+      existing.remove();
+    }
+
+    var overlay = document.createElement('div');
+    overlay.id = 'ezb-auth-modal';
+    overlay.className =
+      'fixed inset-0 z-[70] flex items-center justify-center overflow-y-auto bg-slate-950/70 p-4 backdrop-blur-sm';
+    overlay.innerHTML = [
+      '<div class="my-auto w-full max-w-md rounded-3xl bg-white p-6 text-slate-900 shadow-2xl sm:p-8">',
+      '  <div class="flex items-start justify-between gap-4">',
+      '    <div>',
+      '      <p class="text-xs font-bold uppercase tracking-widest text-indigo-600">Secure access</p>',
+      '      <h2 class="mt-1 text-2xl font-bold">Login / Register</h2>',
+      '    </div>',
+      '    <button type="button" data-close aria-label="Close" class="rounded-full p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700">✕</button>',
+      '  </div>',
+      '  <div class="mt-5 grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1 text-sm font-semibold">',
+      '    <button type="button" data-tab="otp" class="rounded-lg bg-white px-3 py-2 text-indigo-700 shadow-sm">New User (OTP)</button>',
+      '    <button type="button" data-tab="password" class="rounded-lg px-3 py-2 text-slate-500">Password Login</button>',
+      '  </div>',
+      '  <p id="ezb-auth-error" class="mt-4 hidden rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-700"></p>',
+      '  <div data-panel="otp" class="mt-5">',
+      '    <form id="ezb-otp-request-form" class="space-y-4">',
+      '      <div data-phone-mount="otp"></div>',
+      lockedRole
+        ? '      <div class="rounded-xl bg-indigo-50 px-3 py-2 text-sm text-indigo-700">Logging in as <strong>' + (lockedRole === 'owner' ? 'Owner / Staff' : 'Customer') + '</strong></div>'
+        : [
+            '      <fieldset>',
+            '        <legend class="text-sm font-medium">I am a</legend>',
+            '        <div class="mt-2 grid grid-cols-2 gap-3">',
+            '          <label class="flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 px-3 py-2.5 text-sm"><input type="radio" name="ezb-role" value="owner" class="accent-indigo-600"> Owner / Staff</label>',
+            '          <label class="flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 px-3 py-2.5 text-sm"><input type="radio" name="ezb-role" value="user" checked class="accent-indigo-600"> Customer</label>',
+            '        </div>',
+            '      </fieldset>',
+          ].join(''),
+      '      <label class="flex items-start gap-2 text-sm text-slate-600">',
+      '        <input id="ezb-consent" type="checkbox" class="mt-0.5 h-4 w-4 accent-indigo-600">',
+      '        <span>I agree to the Privacy Policy (v1.0) for OTP login and booking notifications</span>',
+      '      </label>',
+      '      <label id="ezb-owner-terms-wrap" class="hidden items-start gap-2 text-sm text-slate-600">',
+      '        <input id="ezb-owner-terms" type="checkbox" class="mt-0.5 h-4 w-4 accent-indigo-600">',
+      '        <span>I have read and agree to the <a href="/terms" target="_blank" rel="noopener" class="font-semibold text-indigo-600 underline">Venue Owner Merchant Terms</a> and Customer Booking &amp; Cancellation Terms.</span>',
+      '      </label>',
+      '      <button type="submit" class="w-full rounded-xl bg-indigo-600 px-4 py-3 font-semibold text-white hover:bg-indigo-700">Send OTP</button>',
+      '    </form>',
+      '    <div id="ezb-otp-verify-section" class="hidden space-y-4">',
+      '      <div id="ezb-dev-otp" class="hidden rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-800"></div>',
+      '      <div>',
+      '        <label for="ezb-otp-code" class="block text-sm font-medium">Enter 6-digit OTP</label>',
+      '        <input id="ezb-otp-code" type="text" inputmode="numeric" maxlength="6" placeholder="123456" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5 tracking-widest outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100">',
+      '      </div>',
+      '      <button type="button" data-verify class="w-full rounded-xl bg-indigo-600 px-4 py-3 font-semibold text-white hover:bg-indigo-700">Verify &amp; Continue</button>',
+      '      <button type="button" data-back class="w-full rounded-xl px-4 py-2 text-sm font-medium text-slate-500 hover:bg-slate-100">← Back</button>',
+      '    </div>',
+      '    <div id="ezb-password-setup-section" class="hidden space-y-4">',
+      '      <p class="text-sm text-slate-600">One last step — set a password and your name.</p>',
+      '      <div>',
+      '        <label for="ezb-setup-password" class="block text-sm font-medium">Password (min 6 characters)</label>',
+      '        <input id="ezb-setup-password" type="password" minlength="6" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100">',
+      '      </div>',
+      '      <div>',
+      '        <label for="ezb-setup-name" class="block text-sm font-medium">Full name</label>',
+      '        <input id="ezb-setup-name" type="text" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100">',
+      '      </div>',
+      '      <button type="button" data-setup class="w-full rounded-xl bg-indigo-600 px-4 py-3 font-semibold text-white hover:bg-indigo-700">Save &amp; Continue</button>',
+      '    </div>',
+      '  </div>',
+      '  <form id="ezb-password-login-form" class="mt-5 hidden space-y-4">',
+      '    <div data-phone-mount="login"></div>',
+      '    <div>',
+      '      <label for="ezb-login-password" class="block text-sm font-medium">Password</label>',
+      '      <input id="ezb-login-password" type="password" required class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100">',
+      '    </div>',
+      '    <div class="flex items-center justify-between gap-3">',
+      '      <button type="submit" class="rounded-xl bg-slate-900 px-5 py-3 font-semibold text-white hover:bg-slate-800">Login</button>',
+      '      <button type="button" data-forgot class="text-sm font-semibold text-indigo-600 hover:underline">Forgot Password?</button>',
+      '    </div>',
+      '  </form>',
+      '  <div id="ezb-reset-section" class="mt-5 hidden space-y-4">',
+      '    <div class="rounded-xl bg-indigo-50 px-3 py-2 text-sm text-indigo-700">Reset your password with an OTP sent to your phone.</div>',
+      '    <form id="ezb-reset-request-form" class="space-y-4">',
+      '      <div data-phone-mount="reset"></div>',
+      '      <button type="submit" class="w-full rounded-xl bg-indigo-600 px-4 py-3 font-semibold text-white hover:bg-indigo-700">Send Reset OTP</button>',
+      '      <button type="button" data-reset-back class="w-full rounded-xl px-4 py-2 text-sm font-medium text-slate-500 hover:bg-slate-100">← Back to Password Login</button>',
+      '    </form>',
+      '    <div id="ezb-reset-verify-section" class="hidden space-y-4">',
+      '      <div id="ezb-reset-dev-otp" class="hidden rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-800"></div>',
+      '      <div>',
+      '        <label for="ezb-reset-code" class="block text-sm font-medium">6-digit reset OTP</label>',
+      '        <input id="ezb-reset-code" type="text" inputmode="numeric" maxlength="6" placeholder="123456" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5 tracking-widest outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100">',
+      '      </div>',
+      '      <div>',
+      '        <label for="ezb-reset-password" class="block text-sm font-medium">New password (min 6 characters)</label>',
+      '        <input id="ezb-reset-password" type="password" minlength="6" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100">',
+      '      </div>',
+      '      <button type="button" data-reset-submit class="w-full rounded-xl bg-indigo-600 px-4 py-3 font-semibold text-white hover:bg-indigo-700">Reset &amp; Login</button>',
+      '      <button type="button" data-reset-verify-back class="w-full rounded-xl px-4 py-2 text-sm font-medium text-slate-500 hover:bg-slate-100">← Back</button>',
+      '    </div>',
+      '  </div>',
+      '  <p class="mt-5 text-center text-xs text-slate-400">Your data stays yours. Delete your account any time.</p>',
+      '</div>',
+    ].join('');
+
+    document.body.appendChild(overlay);
+
+    var q = function (selector) {
+      return overlay.querySelector(selector);
+    };
+    var errorBox = q('#ezb-auth-error');
+    var otpPanel = q('[data-panel="otp"]');
+    var passwordPanel = q('#ezb-password-login-form');
+    var resetSection = q('#ezb-reset-section');
+    var resetRequestForm = q('#ezb-reset-request-form');
+    var resetVerifySection = q('#ezb-reset-verify-section');
+    var requestForm = q('#ezb-otp-request-form');
+    var verifySection = q('#ezb-otp-verify-section');
+    var setupSection = q('#ezb-password-setup-section');
+    var devBanner = q('#ezb-dev-otp');
+    var codeInput = q('#ezb-otp-code');
+    var consentInput = q('#ezb-consent');
+    var ownerTermsWrap = q('#ezb-owner-terms-wrap');
+    var ownerTermsInput = q('#ezb-owner-terms');
+
+    var phoneFields = {
+      otp: mountPhoneInput(q('[data-phone-mount="otp"]'), {
+        id: 'ezb-otp-phone',
+        initial: initialPhone,
+        onChange: function (value) { handlePhoneInput('otp', value); },
+      }),
+      login: mountPhoneInput(q('[data-phone-mount="login"]'), {
+        id: 'ezb-login-phone',
+        initial: initialPhone,
+        onChange: function (value) { handlePhoneInput('login', value); },
+      }),
+      reset: mountPhoneInput(q('[data-phone-mount="reset"]'), {
+        id: 'ezb-reset-phone',
+        initial: initialPhone,
+        onChange: function (value) { handlePhoneInput('reset', value); },
+      }),
+    };
+
+    var ctx = { phone: phoneFields.otp.getE164(), role: lockedRole || 'user', token: '' };
+    var phoneCheckTimer = null;
+    var lastCheckedPhone = '';
+    var phoneCheckPending = false;
+
+    function handlePhoneInput(source, value) {
+      ctx.phone = value;
+      Object.keys(phoneFields).forEach(function (key) {
+        if (key !== source) {
+          phoneFields[key].setE164(value);
+        }
+      });
+      if (source === 'otp') {
+        if (phoneCheckTimer) clearTimeout(phoneCheckTimer);
+        if (!value) {
+          lastCheckedPhone = '';
+          return;
+        }
+        phoneCheckTimer = setTimeout(function () {
+          checkRegisteredPhone(value);
+        }, 600);
+      }
+    }
+
+    function showNotice(message, tone) {
+      errorBox.textContent = message;
+      errorBox.className = 'mt-4 rounded-xl px-3 py-2 text-sm ' +
+        (tone === 'error' ? 'bg-rose-50 text-rose-700' : 'bg-indigo-50 text-indigo-700');
+    }
+
+    function showError(message) {
+      showNotice(message, 'error');
+    }
+
+    function showInfo(message) {
+      showNotice(message, 'info');
+    }
+
+    function clearError() {
+      errorBox.textContent = '';
+      errorBox.className = 'mt-4 hidden rounded-xl px-3 py-2 text-sm';
+    }
+
+    function switchTab(tab) {
+      var showOtp = tab === 'otp';
+      resetSection.classList.add('hidden');
+      resetRequestForm.classList.remove('hidden');
+      resetVerifySection.classList.add('hidden');
+      otpPanel.classList.toggle('hidden', !showOtp);
+      passwordPanel.classList.toggle('hidden', showOtp);
+      overlay.querySelectorAll('[data-tab]').forEach(function (button) {
+        var active = button.getAttribute('data-tab') === (showOtp ? 'otp' : 'password');
+        button.className = active
+          ? 'rounded-lg bg-white px-3 py-2 text-indigo-700 shadow-sm'
+          : 'rounded-lg px-3 py-2 text-slate-500';
+      });
+      clearError();
+    }
+
+    function switchToPasswordForRegistered(phone) {
+      phoneFields.login.setE164(phone);
+      switchTab('password');
+      showInfo('Welcome back! Enter your password to continue.');
+      q('#ezb-login-password').focus();
+    }
+
+    async function checkRegisteredPhone(phone) {
+      if (!phone || phoneCheckPending || phone === lastCheckedPhone) return;
+      if (otpPanel.classList.contains('hidden')) return;
+      lastCheckedPhone = phone;
+      phoneCheckPending = true;
+      try {
+        var status = await api('/auth/phone-status', {
+          method: 'POST',
+          body: JSON.stringify({ phone: phone }),
+        });
+        if (status && status.has_password && phoneFields.otp.getE164() === phone) {
+          switchToPasswordForRegistered(phone);
+        }
+      } catch (error) {
+        // Best-effort while typing; the OTP request still handles 409.
+      } finally {
+        phoneCheckPending = false;
+      }
+    }
+
+    function close() {
+      overlay.remove();
+    }
+
+    async function finish(token, role, phone) {
+      saveSession(token, role, phone);
+      try {
+        await api('/users/consent', {
+          method: 'POST',
+          body: JSON.stringify({ privacy_policy_version: 'v1.0' }),
+        });
+      } catch (error) {
+        clearSession();
+        showError(error.message);
+        return;
+      }
+      close();
+      if (typeof opts.onSuccess === 'function') {
+        opts.onSuccess(session());
+      } else {
+        defaultRedirect(role);
+      }
+    }
+
+    overlay.querySelectorAll('[data-close]').forEach(function (button) {
+      button.addEventListener('click', close);
+    });
+    overlay.addEventListener('click', function (event) {
+      if (event.target === overlay) {
+        close();
+      }
+    });
+
+    overlay.querySelectorAll('[data-tab]').forEach(function (button) {
+      button.addEventListener('click', function () {
+        switchTab(button.getAttribute('data-tab'));
+      });
+    });
+
+    function syncOwnerTerms() {
+      var checkedRadio = overlay.querySelector('input[name="ezb-role"]:checked');
+      var isOwner = lockedRole === 'owner' || (checkedRadio && checkedRadio.value === 'owner');
+      ownerTermsWrap.classList.toggle('hidden', !isOwner);
+      ownerTermsWrap.classList.toggle('flex', !!isOwner);
+    }
+    overlay.querySelectorAll('input[name="ezb-role"]').forEach(function (radio) {
+      radio.addEventListener('change', syncOwnerTerms);
+    });
+    syncOwnerTerms();
+
+    phoneFields.otp.elements.input.addEventListener('blur', function () {
+      if (phoneCheckTimer) clearTimeout(phoneCheckTimer);
+      checkRegisteredPhone(phoneFields.otp.getE164());
+    });
+
+    requestForm.addEventListener('submit', async function (event) {
+      event.preventDefault();
+      clearError();
+      var phone = phoneFields.otp.getE164();
+      var roleChecked = overlay.querySelector('input[name="ezb-role"]:checked');
+      var role = lockedRole || (roleChecked && roleChecked.value) || 'user';
+      if (!phone) {
+        showError('Enter your phone number.');
+        return;
+      }
+      if (!consentInput.checked) {
+        showError('Please accept the privacy policy to continue.');
+        return;
+      }
+      if (role === 'owner' && !ownerTermsInput.checked) {
+        showError('Please accept the Venue Owner Merchant Terms to register as an owner.');
+        return;
+      }
+      try {
+        ctx.phone = phone;
+        ctx.role = role;
+        var result = await api('/auth/otp/request', {
+          method: 'POST',
+          body: JSON.stringify({ phone: phone, role: role }),
+        });
+        if (result && result.otp) {
+          devBanner.textContent = 'Dev OTP: ' + result.otp;
+          devBanner.classList.remove('hidden');
+        } else {
+          devBanner.classList.add('hidden');
+        }
+        requestForm.classList.add('hidden');
+        verifySection.classList.remove('hidden');
+        codeInput.focus();
+      } catch (error) {
+        if (error.status === 409) {
+          switchToPasswordForRegistered(phone);
+          return;
+        }
+        showError(error.message);
+      }
+    });
+
+    q('[data-back]').addEventListener('click', function () {
+      clearError();
+      verifySection.classList.add('hidden');
+      setupSection.classList.add('hidden');
+      requestForm.classList.remove('hidden');
+    });
+
+    q('[data-verify]').addEventListener('click', async function () {
+      clearError();
+      var code = codeInput.value.trim();
+      if (!code) {
+        showError('Enter the OTP.');
+        return;
+      }
+      try {
+        var result = await api('/auth/otp/verify', {
+          method: 'POST',
+          body: JSON.stringify({ phone: ctx.phone, code: code }),
+        });
+        ctx.role = result.role || ctx.role;
+        if (result.requires_password_setup) {
+          ctx.token = result.access_token;
+          verifySection.classList.add('hidden');
+          setupSection.classList.remove('hidden');
+          q('#ezb-setup-password').focus();
+          return;
+        }
+        await finish(result.access_token, ctx.role, ctx.phone);
+      } catch (error) {
+        showError(error.message);
+      }
+    });
+
+    q('[data-setup]').addEventListener('click', async function () {
+      clearError();
+      try {
+        await api('/auth/set-password', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + ctx.token },
+          body: JSON.stringify({
+            password: q('#ezb-setup-password').value,
+            full_name: q('#ezb-setup-name').value.trim() || null,
+          }),
+        });
+        await finish(ctx.token, ctx.role, ctx.phone);
+      } catch (error) {
+        showError(error.message);
+      }
+    });
+
+    passwordPanel.addEventListener('submit', async function (event) {
+      event.preventDefault();
+      clearError();
+      var phone = phoneFields.login.getE164();
+      if (!phone) {
+        showError('Enter your phone number.');
+        return;
+      }
+      try {
+        var result = await api('/auth/login', {
+          method: 'POST',
+          body: JSON.stringify({ phone: phone, password: q('#ezb-login-password').value }),
+        });
+        await finish(result.access_token, result.role, phone);
+      } catch (error) {
+        showError(error.message);
+      }
+    });
+
+    q('[data-forgot]').addEventListener('click', function () {
+      clearError();
+      passwordPanel.classList.add('hidden');
+      resetSection.classList.remove('hidden');
+      resetRequestForm.classList.remove('hidden');
+      resetVerifySection.classList.add('hidden');
+      phoneFields.reset.setE164(phoneFields.login.getE164() || ctx.phone);
+      phoneFields.reset.focus();
+    });
+
+    q('[data-reset-back]').addEventListener('click', function () {
+      clearError();
+      resetSection.classList.add('hidden');
+      passwordPanel.classList.remove('hidden');
+      phoneFields.login.focus();
+    });
+
+    q('[data-reset-verify-back]').addEventListener('click', function () {
+      clearError();
+      resetVerifySection.classList.add('hidden');
+      resetRequestForm.classList.remove('hidden');
+      phoneFields.reset.focus();
+    });
+
+    resetRequestForm.addEventListener('submit', async function (event) {
+      event.preventDefault();
+      clearError();
+      var phone = phoneFields.reset.getE164();
+      if (!phone) {
+        showError('Enter your phone number.');
+        return;
+      }
+      try {
+        ctx.phone = phone;
+        var result = await api('/auth/otp/request', {
+          method: 'POST',
+          body: JSON.stringify({ phone: phone, purpose: 'reset_password' }),
+        });
+        if (result && result.otp) {
+          q('#ezb-reset-dev-otp').textContent = 'Dev OTP: ' + result.otp;
+          q('#ezb-reset-dev-otp').classList.remove('hidden');
+        } else {
+          q('#ezb-reset-dev-otp').classList.add('hidden');
+        }
+        resetRequestForm.classList.add('hidden');
+        resetVerifySection.classList.remove('hidden');
+        q('#ezb-reset-code').focus();
+      } catch (error) {
+        showError(error.message);
+      }
+    });
+
+    q('[data-reset-submit]').addEventListener('click', async function () {
+      clearError();
+      var code = q('#ezb-reset-code').value.trim();
+      var newPassword = q('#ezb-reset-password').value;
+      if (!code) {
+        showError('Enter the reset OTP.');
+        return;
+      }
+      if (newPassword.length < 6) {
+        showError('New password must be at least 6 characters.');
+        return;
+      }
+      try {
+        var result = await api('/auth/reset-password', {
+          method: 'POST',
+          body: JSON.stringify({ phone: ctx.phone, code: code, new_password: newPassword }),
+        });
+        await finish(result.access_token, result.role, ctx.phone);
+      } catch (error) {
+        showError(error.message);
+      }
+    });
+
+    phoneFields.otp.focus();
+    return overlay;
+  }
+
+  function openRescheduleModal(booking, options) {
+    var opts = options || {};
+    var overlay = document.createElement('div');
+    overlay.className = 'fixed inset-0 z-[75] hidden items-center justify-center bg-slate-900/50 p-4';
+    overlay.innerHTML =
+      '<div class="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl space-y-3 text-slate-900">' +
+        '<h3 class="text-lg font-bold">Reschedule Booking</h3>' +
+        '<p class="text-xs text-slate-500">Choose another available slot at the same facility. Changes close 2 hours before the slot.</p>' +
+        '<label class="block text-xs font-semibold uppercase tracking-wide text-slate-500" for="ezb-reschedule-date">Date</label>' +
+        '<input id="ezb-reschedule-date" type="date" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">' +
+        '<div id="ezb-reschedule-slots" class="grid grid-cols-3 gap-2"></div>' +
+        '<div id="ezb-reschedule-pay" class="hidden rounded-xl bg-amber-50 p-3 space-y-2">' +
+          '<p class="text-xs text-amber-800">Pay the price difference to confirm the new slot.</p>' +
+          '<button data-topup-pay type="button" class="w-full rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white">Pay Difference (Mock Confirm)</button>' +
+        '</div>' +
+        '<div class="flex justify-end gap-2 pt-1">' +
+          '<button data-reschedule-cancel type="button" class="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-600">Close</button>' +
+        '</div>' +
+      '</div>';
+    document.body.appendChild(overlay);
+    overlay.classList.remove('hidden');
+    overlay.classList.add('flex');
+    var dateInput = overlay.querySelector('#ezb-reschedule-date');
+    var slotsBox = overlay.querySelector('#ezb-reschedule-slots');
+    var payBox = overlay.querySelector('#ezb-reschedule-pay');
+    var topupOrderId = null;
+    dateInput.value = booking.slot_date || '';
+    function close() { overlay.remove(); }
+    function done() {
+      close();
+      toast('Booking rescheduled.', 'success');
+      if (typeof opts.onSuccess === 'function') opts.onSuccess(session());
+    }
+    async function loadSlots() {
+      if (!dateInput.value) return;
+      slotsBox.innerHTML = '<p class="col-span-full text-xs text-slate-500">Loading slots…</p>';
+      try {
+        var slots = await api('/facilities/' + booking.facility_id + '/slots?slot_date=' + encodeURIComponent(dateInput.value));
+        var optionsHtml = (slots || []).filter(function (slot) {
+          return slot.id !== booking.slot_id && slot.status === 'available' && !slot.is_passed;
+        }).map(function (slot) {
+          return '<button data-slot-id="' + slot.id + '" type="button" class="rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100">' + esc(timeShort(slot.start_time)) + '</button>';
+        }).join('');
+        slotsBox.innerHTML = optionsHtml || '<p class="col-span-full text-xs text-slate-500">No available slots on this date.</p>';
+      } catch (error) {
+        slotsBox.innerHTML = '<p class="col-span-full text-xs text-rose-600">' + esc(error.message) + '</p>';
+      }
+    }
+    dateInput.addEventListener('change', loadSlots);
+    overlay.querySelector('[data-reschedule-cancel]').addEventListener('click', close);
+    overlay.addEventListener('click', function (event) { if (event.target === overlay) close(); });
+    slotsBox.addEventListener('click', async function (event) {
+      var button = event.target.closest('[data-slot-id]');
+      if (!button) return;
+      button.disabled = true;
+      try {
+        var result = await api('/bookings/' + encodeURIComponent(booking.booking_code) + '/reschedule', {
+          method: 'POST',
+          body: JSON.stringify({ slot_id: Number(button.dataset.slotId) }),
+        });
+        if (result.topup_gateway_order_id) {
+          topupOrderId = result.topup_gateway_order_id;
+          payBox.classList.remove('hidden');
+          toast('Pay the ₹' + (result.topup_amount_paise / 100).toFixed(2) + ' difference to confirm.', 'success');
+        } else {
+          done();
+        }
+      } catch (error) {
+        toast(error.message);
+        button.disabled = false;
+      }
+    });
+    overlay.querySelector('[data-topup-pay]').addEventListener('click', async function () {
+      if (!topupOrderId) return;
+      try {
+        await api('/payments/mock-confirm/' + encodeURIComponent(topupOrderId), { method: 'POST' });
+        done();
+      } catch (error) {
+        toast(error.message);
+      }
+    });
+    loadSlots();
+    return overlay;
+  }
+
+  async function updateProfileName(fullName) {
+    return api('/api/v1/auth/me', {
+      method: 'POST',
+      body: JSON.stringify({ full_name: fullName }),
+    });
+  }
+
+  function openEditNameModal(options) {
+    var opts = options || {};
+    var current = session();
+    var overlay = document.createElement('div');
+    overlay.className = 'fixed inset-0 z-[70] hidden items-center justify-center bg-slate-900/40 p-4';
+    overlay.innerHTML =
+      '<div class="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl space-y-3">' +
+        '<h3 class="text-lg font-bold">Edit Name</h3>' +
+        '<label class="block text-xs font-semibold uppercase tracking-wide text-slate-500" for="ezb-edit-name">Display name</label>' +
+        '<input id="ezb-edit-name" maxlength="100" style="color: #0f172a; background: #ffffff;" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900" placeholder="Your name" value="' + esc(current.full_name || '') + '">' +
+        '<div class="flex justify-end gap-2 pt-1">' +
+          '<button data-name-cancel type="button" class="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-600">Cancel</button>' +
+          '<button data-name-save type="button" class="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white">Save</button>' +
+        '</div>' +
+      '</div>';
+    document.body.appendChild(overlay);
+    overlay.classList.remove('hidden');
+    overlay.classList.add('flex');
+    var input = overlay.querySelector('#ezb-edit-name');
+    function close() {
+      overlay.remove();
+    }
+    overlay.querySelector('[data-name-cancel]').addEventListener('click', close);
+    overlay.addEventListener('click', function (event) {
+      if (event.target === overlay) close();
+    });
+    overlay.querySelector('[data-name-save]').addEventListener('click', async function () {
+      var newName = input.value.trim() || null;
+      try {
+        var me = await updateProfileName(newName);
+        saveSession(current.token, me.role || current.role, me.phone || current.phone, me.full_name || '');
+        renderIdentityPill();
+        close();
+        toast('Name updated.', 'success');
+        if (typeof opts.onSuccess === 'function') opts.onSuccess(session());
+      } catch (error) {
+        toast(error.message);
+      }
+    });
+    input.focus();
+    input.select();
+    return overlay;
+  }
+
+  window.EZB = {
+    api: api,
+    apiFetch: api,
+    apiUpload: apiUpload,
+    bookingAlert: bookingAlert,
+    clearSession: clearSession,
+    COUNTRY_CODES: COUNTRY_CODES,
+    esc: esc,
+    followupWhatsAppUrls: followupWhatsAppUrls,
+    formatApiError: formatApiError,
+    identityLabel: identityLabel,
+    isEditingField: isEditingField,
+    isModalOpen: isModalOpen,
+    istTime: istTime,
+    maskPhone: maskPhone,
+    money: money,
+    mountPhoneInput: mountPhoneInput,
+    openAuthModal: openAuthModal,
+    openEditNameModal: openEditNameModal,
+    openFollowupWhatsApp: openFollowupWhatsApp,
+    openRescheduleModal: openRescheduleModal,
+    parsePhone: parsePhone,
+    paymentLabel: paymentLabel,
+    playNewBookingChime: playNewBookingChime,
+    renderIdentityPill: renderIdentityPill,
+    saveSession: saveSession,
+    session: session,
+    setSoundEnabled: setSoundEnabled,
+    shouldSkipAutoRefresh: shouldSkipAutoRefresh,
+    soundEnabled: soundEnabled,
+    startPolling: startPolling,
+    syncIdentity: syncIdentity,
+    timeShort: timeShort,
+    toast: toast,
+    unlockAudio: unlockAudio,
+    waMeLink: waMeLink,
+    wholeRupees: wholeRupees,
+  };
+})();

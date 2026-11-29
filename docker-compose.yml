@@ -1,0 +1,62 @@
+# Copy .env.production.example to .env and fill in the real values before starting.
+# Caddy obtains/renews Let's Encrypt certificates automatically for {$DOMAIN}.
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: "${POSTGRES_DB:-ezzibook}"
+      POSTGRES_USER: "${POSTGRES_USER:-ezzibook}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ezzibook} -d ${POSTGRES_DB:-ezzibook}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      APP_ENV: "${APP_ENV:-production}"
+      DATABASE_URL: "postgresql+psycopg://${POSTGRES_USER:-ezzibook}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@db:5432/${POSTGRES_DB:-ezzibook}"
+      TEST_DATABASE_URL: "postgresql+psycopg://${POSTGRES_USER:-ezzibook}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@db:5432/${POSTGRES_DB:-ezzibook}"
+      SECRET_KEY: "${SECRET_KEY:?SECRET_KEY is required}"
+      ACCESS_TOKEN_EXPIRE_MINUTES: "${ACCESS_TOKEN_EXPIRE_MINUTES:-1440}"
+      ADMIN_PHONE: "${ADMIN_PHONE:?ADMIN_PHONE is required}"
+      WHATSAPP_API_VERSION: "${WHATSAPP_API_VERSION:-v21.0}"
+      WHATSAPP_PHONE_NUMBER_ID: "${WHATSAPP_PHONE_NUMBER_ID:-}"
+      WHATSAPP_ACCESS_TOKEN: "${WHATSAPP_ACCESS_TOKEN:-}"
+      WHATSAPP_VERIFY_TOKEN: "${WHATSAPP_VERIFY_TOKEN:?WHATSAPP_VERIFY_TOKEN is required}"
+      WHATSAPP_OTP_TEMPLATE_NAME: "${WHATSAPP_OTP_TEMPLATE_NAME:-auth_otp}"
+      WHATSAPP_BUSINESS_NUMBER: "${WHATSAPP_BUSINESS_NUMBER:-}"
+      FRONTEND_BASE_URL: "https://${DOMAIN:?DOMAIN is required}"
+      UPLOAD_DIR: "/app/uploads"
+    volumes:
+      - ./uploads:/app/uploads
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - app
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: "${DOMAIN:?DOMAIN is required}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:

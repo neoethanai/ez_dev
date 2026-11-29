@@ -1,0 +1,541 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Your EzziBook digital entry pass — show your booking code at the venue counter.">
+  <title>Digital Entry Pass — EzziBook</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="/static/qrcode.min.js"></script>
+  <style>
+    body { -webkit-tap-highlight-color: transparent; }
+    #ticket-qr canvas, #ticket-qr img { width: 100% !important; height: auto !important; image-rendering: pixelated; }
+    @media print {
+      body > header, .no-print, #ezb-toast { display: none !important; }
+      body { background: #fff !important; }
+      #ticket-pass { box-shadow: none !important; }
+    }
+  </style>
+</head>
+<body class="min-h-screen bg-slate-950 font-sans text-white antialiased">
+
+  <header class="border-b border-slate-800 bg-slate-900/90">
+    <div class="mx-auto flex max-w-md flex-wrap items-center justify-between gap-3 px-4 py-3 sm:flex-nowrap">
+      <a href="/" class="flex items-center gap-2">
+        <span class="grid h-9 w-9 place-items-center rounded-xl bg-indigo-600 text-sm font-black text-white">EB</span>
+        <span class="text-lg font-bold tracking-tight">EzziBook</span>
+      </a>
+      <div class="flex flex-wrap items-center justify-end gap-2 sm:flex-nowrap">
+        <span data-ezb-identity class="hidden max-w-[10rem] truncate rounded-full border border-slate-700 px-3 py-1 text-xs font-semibold text-slate-300"></span>
+        <button id="ticket-edit-name" type="button" class="hidden rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-800">Edit Name</button>
+        <span class="rounded-full bg-emerald-500/15 px-3 py-1 text-[10px] font-black uppercase tracking-widest text-emerald-300">Digital Entry Pass</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="mx-auto max-w-md px-4 pb-12 pt-6">
+    <section id="ticket-loading" class="rounded-3xl border border-slate-800 bg-slate-900 p-8 text-center text-sm text-slate-400">
+      <span class="mx-auto mb-3 block h-6 w-6 animate-spin rounded-full border-2 border-slate-700 border-t-indigo-500"></span>
+      Loading your pass…
+    </section>
+
+    <section id="ticket-error" class="hidden rounded-3xl border border-rose-800 bg-rose-950/60 p-6 text-center">
+      <p class="text-3xl">🎫</p>
+      <h1 class="mt-2 text-lg font-bold">Ticket not found</h1>
+      <p id="ticket-error-detail" class="mt-1 text-sm text-rose-200"></p>
+      <a href="/" class="mt-5 inline-block rounded-xl bg-white px-4 py-2.5 text-sm font-semibold text-slate-900">Back to EzziBook</a>
+    </section>
+
+    <article id="ticket-pass" class="hidden overflow-hidden rounded-3xl bg-slate-900 shadow-2xl ring-1 ring-slate-800">
+      <div id="ticket-pass-header" class="bg-gradient-to-r from-indigo-600 to-violet-600 px-5 py-4">
+        <div class="flex items-center justify-between gap-3">
+          <div>
+            <p class="text-[10px] font-black uppercase tracking-[0.3em] text-indigo-200">EzziBook</p>
+            <p id="ticket-pass-title" class="text-xl font-black tracking-wide">ENTRY PASS</p>
+          </div>
+          <span id="ticket-status" class="rounded-full bg-emerald-400 px-3 py-1 text-[10px] font-black tracking-wider text-emerald-950">CONFIRMED</span>
+        </div>
+      </div>
+
+      <div id="ticket-pass-details" class="px-5 py-5">
+        <p class="text-[10px] font-bold uppercase tracking-widest text-indigo-300">Counter verification code</p>
+        <p id="ticket-code" class="mt-1 break-all font-mono text-5xl font-black tracking-[0.2em] text-white sm:text-6xl">BK00000</p>
+        <p class="mt-1 text-xs font-semibold text-emerald-300">Show this code at the counter — no scan needed.</p>
+
+        <div class="mt-4 rounded-2xl bg-white/5 p-3 text-center ring-1 ring-white/10">
+          <p class="text-[10px] font-bold uppercase tracking-widest text-slate-400">QR (secondary)</p>
+          <div id="ticket-qr" class="mx-auto mt-2 grid h-36 w-36 max-w-full place-items-center overflow-hidden rounded-xl bg-white"></div>
+          <p class="mt-2 text-[11px] text-slate-400">Optional — for gate scanning</p>
+        </div>
+
+        <dl class="mt-5 space-y-3 text-sm">
+          <div>
+            <dt class="text-[10px] uppercase tracking-wide text-slate-400">Venue</dt>
+            <dd id="ticket-venue" class="font-semibold">—</dd>
+            <dd id="ticket-address" class="text-xs text-slate-400">—</dd>
+            <dd id="ticket-contact" class="mt-1 text-xs font-semibold text-emerald-300"></dd>
+            <dd id="ticket-verified" class="mt-1 hidden rounded-full bg-emerald-500/15 px-2 py-1 text-[10px] font-black uppercase tracking-wider text-emerald-300">✓ Verified Venue</dd>
+            <dd id="ticket-map-wrap" class="mt-1 hidden">
+              <a id="ticket-map-link" href="#" target="_blank" rel="noopener noreferrer" class="text-xs font-semibold text-indigo-300 underline">Open in Google Maps ↗</a>
+            </dd>
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <dt class="text-[10px] uppercase tracking-wide text-slate-400">Facility</dt>
+              <dd id="ticket-facility" class="font-semibold">—</dd>
+            </div>
+            <div>
+              <dt class="text-[10px] uppercase tracking-wide text-slate-400">Date</dt>
+              <dd id="ticket-date" class="font-semibold">—</dd>
+            </div>
+            <div>
+              <dt class="text-[10px] uppercase tracking-wide text-slate-400">Time</dt>
+              <dd id="ticket-time" class="font-semibold">—</dd>
+            </div>
+            <div>
+              <dt class="text-[10px] uppercase tracking-wide text-slate-400">Amount</dt>
+              <dd id="ticket-amount" class="font-semibold">—</dd>
+            </div>
+            <div>
+              <dt class="text-[10px] uppercase tracking-wide text-slate-400">Payment</dt>
+              <dd id="ticket-payment" class="font-semibold">?</dd>
+            </div>
+          </div>
+        </dl>
+
+        <div id="ticket-combined" class="hidden mt-5 space-y-2">
+          <p class="text-[10px] font-bold uppercase tracking-widest text-indigo-300">Combined ENTRY PASS items</p>
+          <div id="ticket-combined-items" class="space-y-2"></div>
+        </div>
+
+        <p class="mt-5 rounded-xl bg-indigo-950 px-3 py-2 text-center text-xs font-semibold text-indigo-200">6-character code is enough for quick verification</p>
+        <p id="ticket-checked-in" class="mt-2 hidden text-center text-[11px] font-semibold text-amber-300"></p>
+      </div>
+
+      <div id="ticket-actions" class="no-print grid grid-cols-2 gap-2 border-t border-slate-800 p-4">
+        <button id="ticket-download" type="button" class="rounded-xl border border-slate-700 px-3 py-2.5 text-xs font-semibold text-slate-100 hover:bg-slate-800">Download Ticket</button>
+        <button id="ticket-share" type="button" class="rounded-xl bg-emerald-500 px-3 py-2.5 text-xs font-semibold text-emerald-950 hover:bg-emerald-400">Share on WhatsApp</button>
+      </div>
+
+      <div id="ticket-manage" class="no-print hidden grid grid-cols-2 gap-2 border-t border-slate-800 p-4">
+        <button id="ticket-reschedule" type="button" class="rounded-xl border border-indigo-500 px-3 py-2.5 text-xs font-semibold text-indigo-300 hover:bg-indigo-950">Reschedule</button>
+        <button id="ticket-cancel" type="button" class="rounded-xl border border-rose-500 px-3 py-2.5 text-xs font-semibold text-rose-300 hover:bg-rose-950">Cancel Booking</button>
+        <button id="ticket-dispute" type="button" class="hidden col-span-2 rounded-xl border border-amber-500 px-3 py-2.5 text-xs font-semibold text-amber-300 hover:bg-amber-950">Dispute Refund</button>
+      </div>
+
+      <div id="ticket-open-game" class="no-print hidden space-y-3 border-t border-slate-800 p-4">
+        <label class="flex items-center gap-2 text-sm font-semibold text-indigo-200">
+          <input id="og-enabled" type="checkbox" class="h-4 w-4 accent-indigo-500"> Find Partners / Open Game
+        </label>
+        <div id="og-config" class="hidden grid grid-cols-2 gap-2">
+          <label class="text-xs text-slate-400">Players needed
+            <select id="og-players" class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-2 text-sm text-white">
+              <option value="1">1</option><option value="2" selected>2</option><option value="3">3</option>
+              <option value="4">4</option><option value="5">5</option><option value="6">6</option>
+            </select>
+          </label>
+          <label class="text-xs text-slate-400">Skill level
+            <select id="og-skill" class="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2 py-2 text-sm text-white">
+              <option value="Beginner">Beginner</option><option value="Intermediate" selected>Intermediate</option><option value="Advanced">Advanced</option>
+            </select>
+          </label>
+        </div>
+        <p id="og-status" class="text-xs text-slate-400"></p>
+        <div class="flex flex-wrap gap-2">
+          <button id="og-share" type="button" class="rounded-xl bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-500">Share Invite on WhatsApp</button>
+          <button id="og-join" type="button" class="hidden rounded-xl border border-emerald-500 px-3 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-950">Join Game</button>
+          <button id="og-leave" type="button" class="hidden rounded-xl border border-amber-500 px-3 py-2 text-xs font-semibold text-amber-300 hover:bg-amber-950">Leave Game</button>
+        </div>
+      </div>
+
+      <section id="og-invite" class="no-print hidden border-t border-slate-800 bg-slate-900/60 p-4">
+        <p class="text-[10px] font-black uppercase tracking-[0.3em] text-indigo-300">Open Game Invite</p>
+        <h2 id="og-invite-title" class="mt-1 text-lg font-black">—</h2>
+        <p id="og-invite-facility" class="mt-1 text-xs text-slate-400"></p>
+        <p id="og-invite-meta" class="mt-1 text-xs text-slate-400"></p>
+        <p id="og-invite-host" class="mt-1 text-xs font-semibold text-indigo-200"></p>
+        <p id="og-invite-spots" class="mt-2 text-sm font-semibold text-emerald-300"></p>
+        <button id="og-invite-join" type="button" class="mt-3 w-full rounded-xl bg-emerald-500 px-3 py-2.5 text-xs font-bold text-emerald-950 hover:bg-emerald-400">Login &amp; Join Game</button>
+      </section>
+
+      <section id="ticket-login-prompt" class="no-print hidden border-t border-slate-800 p-4 text-center">
+        <p class="text-xs text-slate-400">Log in to view your EzziBook ENTRY PASS.</p>
+        <button id="ticket-login" type="button" class="mt-3 w-full rounded-xl bg-indigo-600 px-3 py-2.5 text-xs font-bold text-white hover:bg-indigo-500">Login to View Pass</button>
+      </section>
+    </article>
+
+    <p id="ticket-footer-note" class="no-print mt-5 text-center text-xs text-slate-500">Entry passes are verified by the code above; the QR is optional.</p>
+  </main>
+
+  <script src="/static/app.js?v=27"></script>
+  <script>
+    (function () {
+      var segments = location.pathname.split('/').filter(Boolean);
+      var bookingCode = segments[1] || '';
+      var currentTicket = null;
+
+      var loading = document.getElementById('ticket-loading');
+      var errorBox = document.getElementById('ticket-error');
+      var errorDetail = document.getElementById('ticket-error-detail');
+      var pass = document.getElementById('ticket-pass');
+      var wantsJoin = new URLSearchParams(location.search).get('join') === '1';
+      var autoJoinAttempted = false;
+
+      function phoneDigits(value) {
+        return String(value == null ? '' : value).replace(/\D/g, '');
+      }
+
+      function isHostViewer(ticket) {
+        var mine = phoneDigits(EZB.session().phone);
+        var host = phoneDigits(ticket.primary_booker_phone);
+        return !!mine && !!host && mine.slice(-10) === host.slice(-10);
+      }
+
+      function showError(message) {
+        loading.classList.add('hidden');
+        pass.classList.add('hidden');
+        errorDetail.textContent = message;
+        errorBox.classList.remove('hidden');
+      }
+
+      function renderQr(payload) {
+        var holder = document.getElementById('ticket-qr');
+        holder.innerHTML = '';
+        if (typeof QRCode !== 'function') {
+          holder.innerHTML = '<span class="text-xs font-semibold text-rose-600">QR unavailable</span>';
+          return;
+        }
+        try {
+          new QRCode(holder, {
+            text: payload,
+            width: 640,
+            height: 640,
+            colorDark: '#0f172a',
+            colorLight: '#ffffff',
+            correctLevel: QRCode.CorrectLevel.M,
+          });
+        } catch (error) {
+          holder.innerHTML = '<span class="text-xs font-semibold text-rose-600">QR unavailable</span>';
+        }
+      }
+
+      function hostName(ticket) {
+        return ticket.host_name || ticket.primary_booker_phone || 'EzziBook host';
+      }
+
+      function renderOpenGame(ticket, loggedIn) {
+        var box = document.getElementById('ticket-open-game');
+        if (ticket.combined) {
+          box.classList.add('hidden');
+          document.getElementById('og-invite').classList.add('hidden');
+          return;
+        }
+        var isBooker = isHostViewer(ticket);
+        var authorized = !!ticket.can_view_entry_pass;
+        box.classList.toggle('hidden', !authorized || !ticket.booking_id || ticket.status !== 'confirmed');
+        document.getElementById('og-enabled').checked = !!ticket.is_open_game;
+        document.getElementById('og-enabled').disabled = !isBooker;
+        document.getElementById('og-config').classList.toggle('hidden', !ticket.is_open_game);
+        document.getElementById('og-players').value = String(ticket.players_needed || 2);
+        document.getElementById('og-skill').value = ticket.skill_level || 'Intermediate';
+        document.getElementById('og-status').textContent = ticket.is_open_game
+          ? (ticket.spots_remaining || 0) + ' spot(s) left · ' + (ticket.skill_level || 'Any') + ' level · ' + (ticket.players_joined || 0) + ' joined'
+          : '';
+        document.getElementById('og-join').classList.toggle('hidden', !authorized || !ticket.is_open_game || isBooker || !!ticket.viewer_is_joined || !ticket.spots_remaining);
+        document.getElementById('og-leave').classList.toggle('hidden', !authorized || !ticket.is_open_game || isBooker || !ticket.viewer_is_joined);
+
+        var showInvite = !!ticket.is_open_game && ticket.status === 'confirmed';
+        document.getElementById('og-invite').classList.toggle('hidden', !showInvite);
+        if (showInvite) {
+          document.getElementById('og-invite-title').textContent = ticket.venue_name || 'EzziBook';
+          document.getElementById('og-invite-facility').textContent = 'Facility: ' + (ticket.facility_name || '—');
+          document.getElementById('og-invite-meta').textContent = ticket.slot_date + ' · ' +
+            EZB.timeShort(ticket.start_time) + ' - ' + EZB.timeShort(ticket.end_time);
+          document.getElementById('og-invite-host').textContent = 'Host: ' + hostName(ticket);
+          document.getElementById('og-invite-spots').textContent =
+            (ticket.spots_remaining || 0) + ' spot(s) left · ' + (ticket.skill_level || 'Any') +
+            ' level · ' + (ticket.players_joined || 0) + ' joined';
+          var inviteJoin = document.getElementById('og-invite-join');
+          inviteJoin.classList.toggle('hidden', isBooker || !!ticket.viewer_is_joined);
+          inviteJoin.disabled = !ticket.spots_remaining;
+          inviteJoin.textContent = !ticket.spots_remaining
+            ? 'Game Full'
+            : (loggedIn ? 'Join Game' : 'Login & Join Game');
+        }
+      }
+
+      function renderTicket(ticket) {
+        currentTicket = ticket;
+        var authorized = !!ticket.can_view_entry_pass;
+        var checkedIn = !!ticket.checked_in_at;
+        var statusLabel = checkedIn
+          ? 'CHECKED IN'
+          : (String(ticket.status).toUpperCase() === 'CONFIRMED' ? 'CONFIRMED' : String(ticket.status).toUpperCase());
+        var isCombined = !!ticket.combined && Array.isArray(ticket.items) && ticket.items.length > 0;
+        var combinedTotal = ticket.total_paise == null ? ticket.amount_paise : ticket.total_paise;
+        document.getElementById('ticket-pass-title').textContent = isCombined ? 'COMBINED ENTRY PASS' : 'ENTRY PASS';
+        var status = document.getElementById('ticket-status');
+        status.textContent = statusLabel;
+        status.className = 'rounded-full px-3 py-1 text-[10px] font-black tracking-wider ' +
+          (checkedIn ? 'bg-amber-300 text-amber-950' : 'bg-emerald-400 text-emerald-950');
+
+        var showPass = authorized;
+        document.getElementById('ticket-pass-header').classList.toggle('hidden', !showPass);
+        document.getElementById('ticket-pass-details').classList.toggle('hidden', !showPass);
+        document.getElementById('ticket-actions').classList.toggle('hidden', !showPass);
+        document.getElementById('ticket-footer-note').classList.toggle('hidden', !showPass);
+        document.getElementById('ticket-login-prompt').classList.toggle('hidden', showPass || !ticket.booking_id || !!ticket.is_open_game);
+
+        if (showPass) {
+          document.getElementById('ticket-code').textContent = ticket.booking_code;
+          document.getElementById('ticket-venue').textContent = ticket.venue_name;
+          document.getElementById('ticket-address').textContent = ticket.venue_address + ', ' + ticket.venue_city;
+          var contact = ticket.venue_contact_phone || '';
+          var contactEl = document.getElementById('ticket-contact');
+          contactEl.innerHTML = '';
+          if (contact) {
+            var contactLink = document.createElement('a');
+            contactLink.href = 'tel:' + contact;
+            contactLink.textContent = 'Contact: ' + contact;
+            contactLink.className = 'underline';
+            contactEl.appendChild(contactLink);
+          }
+          contactEl.classList.toggle('hidden', !contact);
+
+          var mapsUrl = ticket.google_maps_url || (
+            ticket.venue_latitude != null && ticket.venue_longitude != null
+              ? 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(ticket.venue_latitude + ',' + ticket.venue_longitude)
+              : ''
+          );
+          var mapWrap = document.getElementById('ticket-map-wrap');
+          mapWrap.classList.toggle('hidden', !mapsUrl);
+          if (mapsUrl) document.getElementById('ticket-map-link').href = mapsUrl;
+          document.getElementById('ticket-verified').classList.toggle('hidden', !ticket.is_verified);
+
+          document.getElementById('ticket-facility').textContent = isCombined ? ticket.items.length + ' units' : ticket.facility_name;
+          document.getElementById('ticket-date').textContent = isCombined ? 'Multiple slots' : ticket.slot_date;
+          document.getElementById('ticket-time').textContent = isCombined ? 'See items below' : EZB.timeShort(ticket.start_time) + ' - ' + EZB.timeShort(ticket.end_time);
+          document.getElementById('ticket-amount').textContent = combinedTotal === 0 ? 'Free' : EZB.money(combinedTotal);
+          var combinedBox = document.getElementById('ticket-combined');
+          combinedBox.classList.toggle('hidden', !isCombined);
+          if (isCombined) {
+            document.getElementById('ticket-combined-items').innerHTML = ticket.items.map(function (item) {
+              var row = document.createElement('div');
+              row.className = 'rounded-xl bg-white/5 p-3 ring-1 ring-white/10';
+              var name = document.createElement('p');
+              name.className = 'text-sm font-semibold';
+              name.textContent = item.facility_name;
+              var meta = document.createElement('p');
+              meta.className = 'text-xs text-slate-400';
+              meta.textContent = item.slot_date + ' · ' + EZB.timeShort(item.start_time) + ' - ' + EZB.timeShort(item.end_time);
+              var code = document.createElement('p');
+              code.className = 'mt-1 font-mono text-[11px] text-indigo-200';
+              code.textContent = item.booking_code + ' · ' + (item.amount_paise === 0 ? 'Free' : EZB.money(item.amount_paise));
+              row.appendChild(name);
+              row.appendChild(meta);
+              row.appendChild(code);
+              return row.outerHTML;
+            }).join('');
+          }
+          var payLabel = EZB.paymentLabel(ticket);
+          var payEl = document.getElementById('ticket-payment');
+          payEl.textContent = payLabel;
+          payEl.className = 'font-semibold ' + (payLabel === 'PAID' ? 'text-emerald-300' : 'text-amber-300');
+
+          var checkedInNote = document.getElementById('ticket-checked-in');
+          if (checkedIn) {
+            checkedInNote.textContent = 'Gate scan recorded at ' + new Date(ticket.checked_in_at).toLocaleString();
+            checkedInNote.classList.remove('hidden');
+          } else {
+            checkedInNote.classList.add('hidden');
+          }
+          renderQr(ticket.qr_payload);
+        } else {
+          document.getElementById('ticket-qr').innerHTML = '';
+          document.getElementById('ticket-checked-in').classList.add('hidden');
+        }
+
+        var loggedIn = !!EZB.session().token;
+        var manage = document.getElementById('ticket-manage');
+        manage.classList.toggle('hidden', !showPass || isCombined || (!ticket.can_cancel && !ticket.can_reschedule && !ticket.refund_amount_paise));
+        document.getElementById('ticket-reschedule').classList.toggle('hidden', !ticket.can_reschedule);
+        document.getElementById('ticket-cancel').classList.toggle('hidden', !ticket.can_cancel);
+        var disputeButton = document.getElementById('ticket-dispute');
+        disputeButton.classList.toggle('hidden', !ticket.refund_amount_paise);
+
+        renderOpenGame(ticket, loggedIn);
+
+        loading.classList.add('hidden');
+        errorBox.classList.add('hidden');
+        pass.classList.remove('hidden');
+      }
+
+      function downloadTicket() {
+        var canvas = document.querySelector('#ticket-qr canvas');
+        var image = document.querySelector('#ticket-qr img');
+        var link = document.createElement('a');
+        if (canvas) {
+          link.href = canvas.toDataURL('image/png');
+        } else if (image) {
+          link.href = image.src;
+        } else {
+          EZB.toast('Ticket image is unavailable right now.');
+          return;
+        }
+        link.download = 'ezzibook-ticket-' + (currentTicket ? currentTicket.booking_code : bookingCode) + '.png';
+        link.click();
+      }
+
+      document.getElementById('ticket-download').addEventListener('click', downloadTicket);
+      document.getElementById('ticket-share').addEventListener('click', function () {
+        if (!currentTicket) {
+          return;
+        }
+        var text = 'My EzziBook entry pass ' + currentTicket.booking_code + ' — show this code at the counter (QR optional): ' + currentTicket.ticket_url;
+        window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank');
+      });
+
+      document.getElementById('ticket-reschedule').addEventListener('click', function () {
+        if (!currentTicket) return;
+        EZB.openRescheduleModal(currentTicket, { onSuccess: loadTicket });
+      });
+
+      document.getElementById('ticket-cancel').addEventListener('click', async function () {
+        if (!currentTicket) return;
+        try {
+          await EZB.api('/bookings/' + encodeURIComponent(currentTicket.booking_code) + '/cancel', {
+            method: 'POST',
+            body: JSON.stringify({ reason: 'Cancelled by customer' }),
+          });
+          EZB.toast('Booking cancelled. Refund is being processed.', 'success');
+          await loadTicket();
+        } catch (error) {
+          EZB.toast(error.message);
+        }
+      });
+
+      document.getElementById('ticket-dispute').addEventListener('click', async function () {
+        if (!currentTicket) return;
+        try {
+          await EZB.api('/bookings/' + encodeURIComponent(currentTicket.booking_code) + '/refund-dispute', {
+            method: 'POST',
+            body: JSON.stringify({ reason: 'Refund not received' }),
+          });
+          EZB.toast('Refund dispute raised.', 'success');
+        } catch (error) {
+          EZB.toast(error.message);
+        }
+      });
+
+      document.getElementById('og-enabled').addEventListener('change', async function (event) {
+        if (!currentTicket) return;
+        var enabled = event.target.checked;
+        try {
+          await EZB.api(`/bookings/${encodeURIComponent(currentTicket.booking_id)}/open-game`, {
+            method: 'POST',
+            body: JSON.stringify({
+              is_open_game: enabled,
+              players_needed: Number(document.getElementById('og-players').value),
+              skill_level: document.getElementById('og-skill').value,
+            }),
+          });
+          EZB.toast(enabled ? 'Open game published.' : 'Open game closed.', 'success');
+          await loadTicket();
+        } catch (error) {
+          event.target.checked = !enabled;
+          EZB.toast(error.message);
+        }
+      });
+
+      document.getElementById('og-share').addEventListener('click', function () {
+        if (!currentTicket) return;
+        var inviteUrl = `${window.location.origin}/ticket/${currentTicket.booking_code}?join=1`;
+        var text = 'Looking for players at ' + currentTicket.venue_name + ' on ' + currentTicket.slot_date +
+          ' — join my EzziBook open game: ' + inviteUrl;
+        window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank');
+      });
+
+      async function openGameAction(action) {
+        if (!currentTicket) return;
+        try {
+          var result = await EZB.api(`/bookings/${encodeURIComponent(currentTicket.booking_id)}/${action}`, { method: 'POST' });
+          EZB.toast(result.message, 'success');
+          await loadTicket();
+        } catch (error) {
+          EZB.toast(error.message);
+        }
+      }
+      document.getElementById('og-join').addEventListener('click', function () { openGameAction('join'); });
+      document.getElementById('og-leave').addEventListener('click', function () { openGameAction('leave'); });
+
+      async function joinCurrentGame() {
+        if (!currentTicket || !EZB.session().token || autoJoinAttempted) return;
+        autoJoinAttempted = true;
+        if (isHostViewer(currentTicket)) {
+          EZB.toast('You cannot join your own Open Game');
+          return;
+        }
+        if (!currentTicket.is_open_game || !currentTicket.spots_remaining || currentTicket.viewer_is_joined) return;
+        await openGameAction('join');
+      }
+
+      /* Reload after OTP login so the pass is revealed, then auto-join an invite. */
+      async function joinAfterLogin() {
+        autoJoinAttempted = false;
+        await loadTicket();
+        joinCurrentGame();
+      }
+
+      document.getElementById('og-invite-join').addEventListener('click', function () {
+        if (!currentTicket) return;
+        autoJoinAttempted = true;
+        if (!EZB.session().token) {
+          EZB.openAuthModal({ onSuccess: function () { renderAuthNav(); joinAfterLogin(); } });
+          return;
+        }
+        joinAfterLogin();
+      });
+
+      document.getElementById('ticket-login').addEventListener('click', function () {
+        EZB.openAuthModal({
+          initialPhone: EZB.session().phone || '',
+          onSuccess: function () { renderAuthNav(); joinAfterLogin(); },
+        });
+      });
+
+      async function loadTicket() {
+        if (!bookingCode) {
+          showError('No booking code was provided.');
+          return;
+        }
+        try {
+          var ticket = await EZB.api('/bookings/' + encodeURIComponent(bookingCode) + '/ticket');
+          renderTicket(ticket);
+        } catch (error) {
+          showError(error.message);
+        }
+      }
+
+      var editNameButton = document.getElementById('ticket-edit-name');
+      function renderAuthNav() {
+        var current = EZB.session();
+        editNameButton.classList.toggle('hidden', !current.token);
+        editNameButton.onclick = function () {
+          EZB.openEditNameModal({ onSuccess: renderAuthNav });
+        };
+        EZB.syncIdentity();
+      }
+
+      renderAuthNav();
+      loadTicket().then(function () {
+        if (!wantsJoin || !currentTicket) return;
+        if (EZB.session().token) {
+          joinAfterLogin();
+        } else {
+          EZB.openAuthModal({ onSuccess: function () { renderAuthNav(); joinAfterLogin(); } });
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

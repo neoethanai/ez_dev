@@ -1,0 +1,2045 @@
+import logging
+import secrets
+from datetime import date, datetime, time, timedelta
+from typing import Any
+from urllib.parse import quote
+from zoneinfo import ZoneInfo
+
+from fastapi import HTTPException, status
+from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+from sqlalchemy.sql import Select
+
+from app.core.config import settings
+from app.core.security import normalize_phone
+from app.models.booking import Booking, BookingParticipant, RefundDispute
+from app.models.slot import Slot
+from app.models.user import User, utc_now
+from app.models.venue import Facility, PaymentTransaction, Venue
+from app.schemas.booking import (
+    BookingCreateRequest,
+    BookingOut,
+    CancelBookingOut,
+    CheckInResponse,
+    CustomerCancelRequest,
+    MarkRefundedRequest,
+    OpenGameActionOut,
+    OpenGameOut,
+    OpenGameUpdate,
+    OwnerBookingActionRequest,
+    OwnerBookingOut,
+    OwnerBookingsResponse,
+    OwnerBookingsSummary,
+    RefundDisputeCreateRequest,
+    RefundDisputeOut,
+    RefundDisputeResolveRequest,
+    RescheduleOut,
+    RescheduleRequest,
+    TicketItemOut,
+    TicketOut,
+    TicketQrOut,
+    WalkInBookingRequest,
+)
+from app.schemas.cart import CartBookingCreate, CartBookingOut
+from app.services import staff_service, whatsapp_service
+
+SLOT_BOOKING_PURPOSE = "slot_booking"
+RESCHEDULE_TOPUP_PURPOSE = "slot_reschedule_topup"
+IST_TIMEZONE = ZoneInfo("Asia/Kolkata")
+CUSTOMER_ACTION_CUTOFF_HOURS = 2
+RESERVATION_HOLD_MINUTES = 10
+PAYOUT_MODE_GATEWAY_DIRECT = "gateway_direct"
+PAYOUT_MODE_OWNER_UPI = "owner_upi_manual"
+QR_PAYLOAD_PREFIX = "EZZIBOOK"
+REFUND_DUE_STATUSES = ("REFUND_DUE", "PARTIAL_REFUND_DUE")
+OPEN_DISPUTE_STATUSES = ("PENDING", "DISPUTED")
+logger = logging.getLogger(__name__)
+
+
+def _same_phone(left: str | None, right: str | None) -> bool:
+    """Compare two phone numbers in a format-tolerant, safe way."""
+    if not left or not right:
+        return False
+    try:
+        return normalize_phone(str(left)) == normalize_phone(str(right))
+    except HTTPException:
+        return str(left).strip() == str(right).strip()
+
+
+def _active_participants(db: Session, booking_id: int) -> list[BookingParticipant]:
+    """Return the players who currently hold a JOINED seat in an open game."""
+    return db.execute(
+        select(BookingParticipant).where(
+            BookingParticipant.booking_id == booking_id,
+            BookingParticipant.status == "JOINED",
+        )
+    ).scalars().all()
+
+
+def _notify_open_game_participants(
+    participants: list[BookingParticipant], text: str
+) -> None:
+    """Send a participant update without letting WhatsApp failures break bookings."""
+    for participant in participants:
+        try:
+            whatsapp_service.send_whatsapp_text(phone=participant.player_phone, text=text)
+        except Exception as exc:  # pragma: no cover - defensive delivery guard
+            logger.warning(
+                "Open Game WhatsApp notification failed for participant %s: %s",
+                participant.id,
+                exc,
+            )
+
+
+def _slot_start_ist(slot: Slot) -> datetime:
+    if slot.slot_date is None or slot.start_time is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Slot timing is unavailable",
+        )
+    return datetime.combine(slot.slot_date, slot.start_time, tzinfo=IST_TIMEZONE)
+
+
+def _customer_action_cutoff(slot: Slot) -> datetime:
+    return _slot_start_ist(slot) - timedelta(hours=CUSTOMER_ACTION_CUTOFF_HOURS)
+
+
+def _customer_can_manage_slot(slot: Slot) -> bool:
+    try:
+        return _customer_action_cutoff(slot) > datetime.now(IST_TIMEZONE)
+    except HTTPException:
+        return False
+
+
+def _require_customer_cutoff(slot: Slot, action: str) -> None:
+    if not _customer_can_manage_slot(slot):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"{action} closes 2 hours before the slot starts",
+        )
+
+
+def _slot_amount(db: Session, slot: Slot) -> tuple[Facility, Venue, int]:
+    facility = db.get(Facility, slot.facility_id)
+    if facility is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Facility not found")
+    venue = db.get(Venue, facility.venue_id)
+    if venue is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Venue not found")
+    effective_price = (
+        slot.custom_price_paise
+        if slot.custom_price_paise is not None
+        else facility.price_per_slot_paise
+    )
+    amount_paise = 0 if (not facility.is_paid_booking or effective_price == 0) else effective_price
+    return facility, venue, amount_paise
+
+
+def _require_owner(owner: User) -> None:
+    if owner.role != "owner":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only owners can verify entry tickets",
+        )
+
+
+def _generate_booking_code(db: Session) -> str:
+    for _ in range(10):
+        code = f"BK{secrets.randbelow(90000) + 10000}"
+        exists = db.execute(select(Booking.id).where(Booking.booking_code == code)).first()
+        if exists is None:
+            return code
+    raise HTTPException(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        detail="Unable to generate a unique booking code",
+    )
+
+
+def _generate_gateway_order_id(db: Session) -> str:
+    for _ in range(10):
+        order_id = f"order_{secrets.token_hex(8)}"
+        exists = db.execute(
+            select(PaymentTransaction.id).where(PaymentTransaction.gateway_order_id == order_id)
+        ).first()
+        if exists is None:
+            return order_id
+    raise HTTPException(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        detail="Unable to generate a unique gateway order id",
+    )
+
+
+def build_ticket_url(booking_code: str) -> str:
+    base_url = settings.FRONTEND_BASE_URL.rstrip("/")
+    return f"{base_url}/ticket/{booking_code}"
+
+
+def build_qr_payload(booking_code: str) -> str:
+    return f"{QR_PAYLOAD_PREFIX}:{booking_code}"
+
+
+def build_owner_upi_link(venue: Venue, amount_paise: int, booking_code: str) -> str | None:
+    """Return a zero-fee direct-to-owner UPI deep link when the venue uses UPI mode."""
+    if venue.payout_mode != PAYOUT_MODE_OWNER_UPI or not venue.owner_upi_id:
+        return None
+    amount_rupees = f"{amount_paise / 100:.2f}"
+    return (
+        f"upi://pay?pa={quote(venue.owner_upi_id, safe='@')}"
+        f"&pn={quote(venue.name, safe='')}"
+        f"&am={amount_rupees}"
+        f"&cu=INR"
+        f"&tn={quote(booking_code, safe='')}"
+    )
+
+
+def _to_out(db: Session, booking: Booking) -> BookingOut:
+    gateway_order_id: str | None = None
+    linked_account_id: str | None = None
+    if booking.payment_transaction_id is not None:
+        payment = db.get(PaymentTransaction, booking.payment_transaction_id)
+        if payment is not None:
+            gateway_order_id = payment.gateway_order_id
+            linked_account_id = payment.gateway_linked_account_id
+
+    venue = db.get(Venue, booking.venue_id)
+    facility = db.get(Facility, booking.facility_id)
+    slot = db.get(Slot, booking.slot_id)
+    payout_mode = venue.payout_mode if venue is not None else None
+    upi_payment_link: str | None = None
+    if (
+        venue is not None
+        and booking.status == "pending_payment"
+        and booking.booking_source in {"web", "whatsapp"}
+    ):
+        upi_payment_link = build_owner_upi_link(venue, booking.amount_paise, booking.booking_code)
+
+    latest_refund = db.execute(
+        select(RefundDispute)
+        .where(RefundDispute.booking_id == booking.id)
+        .order_by(RefundDispute.id.desc())
+    ).scalars().first()
+    refund_amount_paise = (
+        latest_refund.amount_paise
+        if latest_refund is not None and latest_refund.status != "RESOLVED"
+        else 0
+    )
+    can_manage = (
+        slot is not None
+        and booking.status == "confirmed"
+        and booking.checked_in_at is None
+        and _customer_can_manage_slot(slot)
+    )
+
+    return BookingOut(
+        id=booking.id,
+        booking_code=booking.booking_code,
+        cart_group_code=getattr(booking, "cart_group_code", None),
+        slot_id=booking.slot_id,
+        facility_id=booking.facility_id,
+        venue_id=booking.venue_id,
+        venue_name=venue.name if venue is not None else None,
+        venue_code=venue.venue_code if venue is not None else None,
+        facility_name=facility.name if facility is not None else None,
+        slot_date=slot.slot_date if slot is not None else None,
+        start_time=slot.start_time if slot is not None else None,
+        end_time=slot.end_time if slot is not None else None,
+        booking_source=booking.booking_source,
+        amount_paise=booking.amount_paise,
+        status=booking.status,
+        payment_method=getattr(booking, "payment_method", "ONLINE") or "ONLINE",
+        payment_status=getattr(booking, "payment_status", "PAID") or "PAID",
+        gateway_order_id=gateway_order_id,
+        confirmation_sent_via=booking.confirmation_sent_via,
+        payout_mode=payout_mode,
+        gateway_linked_account_id=linked_account_id,
+        upi_payment_link=upi_payment_link,
+        ticket_url=build_ticket_url(booking.booking_code),
+        checked_in_at=booking.checked_in_at,
+        cancellation_reason=getattr(booking, "cancellation_reason", None),
+        cancelled_by=getattr(booking, "cancelled_by", None),
+        refund_amount_paise=refund_amount_paise,
+        can_cancel=can_manage,
+        can_reschedule=can_manage,
+        is_open_game=bool(getattr(booking, "is_open_game", False)),
+        players_needed=int(getattr(booking, "players_needed", 0) or 0),
+        skill_level=getattr(booking, "skill_level", None),
+    )
+
+
+def release_expired_reservations(db: Session) -> int:
+    """Release slots whose 10-minute payment hold has elapsed.
+
+    An abandoned payment creates a pending booking. We expire that booking and its
+    unpaid transaction so the unique `slot_id` constraint does not keep the slot
+    blocked forever.
+    """
+    now = utc_now()
+    expired_slots = db.execute(
+        select(Slot)
+        .where(
+            Slot.status == "booked",
+            Slot.reserved_until.is_not(None),
+            Slot.reserved_until < now,
+        )
+        .with_for_update()
+    ).scalars().all()
+    if not expired_slots:
+        return 0
+
+    released = 0
+    for slot in expired_slots:
+        pending = db.execute(
+            select(Booking)
+            .where(Booking.slot_id == slot.id, Booking.status == "pending_payment")
+            .with_for_update()
+        ).scalars().first()
+        if pending is not None:
+            if pending.payment_transaction_id is not None:
+                payment = db.get(PaymentTransaction, pending.payment_transaction_id)
+                if payment is not None and payment.status == "created":
+                    payment.status = "expired"
+                    db.add(payment)
+            db.delete(pending)
+        slot.status = "available"
+        slot.reserved_until = None
+        db.add(slot)
+        released += 1
+
+    db.commit()
+    return released
+
+
+def backfill_booking_slot_fields(db: Session) -> int:
+    """Populate missing denormalized booking fields from their source records.
+
+    Legacy customer bookings were created without ``slot_date``/``start_time`` or
+    customer details, which made them invisible to the owner's "today" filter.
+    This is safe to run on every startup because it only touches NULL columns.
+    """
+    rows = db.execute(
+        select(Booking, Slot, User)
+        .join(Slot, Booking.slot_id == Slot.id)
+        .join(User, Booking.user_id == User.id)
+        .where(
+            or_(
+                Booking.slot_date.is_(None),
+                Booking.start_time.is_(None),
+                Booking.customer_name.is_(None),
+                Booking.customer_phone.is_(None),
+            )
+        )
+    ).all()
+
+    updated = 0
+    for booking, slot, user in rows:
+        if booking.slot_date is None:
+            booking.slot_date = slot.slot_date
+        if booking.start_time is None:
+            booking.start_time = slot.start_time
+        if booking.customer_name is None:
+            booking.customer_name = user.full_name or user.phone
+        if booking.customer_phone is None:
+            booking.customer_phone = user.phone
+        db.add(booking)
+        updated += 1
+
+    if updated:
+        db.commit()
+    return updated
+
+
+def _send_entry_pass(db: Session, booking: Booking) -> None:
+    """Send the digital entry pass to a WhatsApp-originated customer."""
+    if booking.booking_source != "whatsapp":
+        return
+    user = db.get(User, booking.user_id)
+    venue = db.get(Venue, booking.venue_id)
+    facility = db.get(Facility, booking.facility_id)
+    slot = db.get(Slot, booking.slot_id)
+    if user is None or venue is None or facility is None or slot is None:
+        return
+
+    amount = "Free" if booking.amount_paise == 0 else f"₹{booking.amount_paise / 100:.2f}"
+    text = "\n".join(
+        [
+            "🎟️ EZZIBOOK ENTRY PASS",
+            f"Booking code: {booking.booking_code}",
+            f"Venue: {venue.name}",
+            f"Facility: {facility.name}",
+            f"Date: {slot.slot_date.isoformat()}",
+            f"Time: {slot.start_time.strftime('%H:%M')} - {slot.end_time.strftime('%H:%M')}",
+            f"Amount: {amount}",
+            "Show this code at the counter (QR optional)",
+            build_ticket_url(booking.booking_code),
+        ]
+    )
+    whatsapp_service.send_whatsapp_text(phone=user.phone, text=text)
+
+
+def _notify_owner_manual_upi(db: Session, booking: Booking, venue: Venue, customer: User) -> None:
+    """Ask the owner to verify an incoming direct UPI payment."""
+    owner = db.get(User, venue.owner_id)
+    if owner is None:
+        return
+    text = "\n".join(
+        [
+            "💸 Direct UPI payment pending verification",
+            f"Booking: {booking.booking_code}",
+            f"Venue: {venue.name}",
+            f"Amount: ₹{booking.amount_paise / 100:.2f}",
+            f"Customer: {customer.phone}",
+            "Confirm the payment in your UPI app, then verify the ticket in the owner dashboard.",
+        ]
+    )
+    whatsapp_service.send_whatsapp_text(phone=owner.phone, text=text)
+
+
+def _facility_payment_mode(facility: Facility) -> str:
+    mode = getattr(facility, "payment_mode", None) or "BOTH"
+    return mode if mode in {"ONLINE_ONLY", "PAY_AT_VENUE", "BOTH"} else "BOTH"
+
+
+def create_booking(db: Session, user: User, payload: BookingCreateRequest) -> BookingOut:
+    """Reserve an available slot and create either a confirmed free or a pending paid booking."""
+    release_expired_reservations(db)
+
+    slot = db.query(Slot).filter(Slot.id == payload.slot_id).with_for_update().first()
+    if slot is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Slot not found")
+    if slot.status != "available":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Slot is not available for booking")
+
+    facility = db.get(Facility, slot.facility_id)
+    if facility is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Facility not found")
+    venue = db.get(Venue, facility.venue_id)
+    if venue is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Venue not found")
+    if not venue.is_paid_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Venue registration payment is not active",
+        )
+
+    effective_price = (
+        slot.custom_price_paise if slot.custom_price_paise is not None else facility.price_per_slot_paise
+    )
+    is_free_booking = not facility.is_paid_booking or effective_price == 0
+    facility_payment_mode = _facility_payment_mode(facility)
+
+    requested_method = payload.payment_method
+    if is_free_booking:
+        payment_method = "FREE"
+    else:
+        if requested_method == "PAY_AT_VENUE":
+            if facility_payment_mode == "ONLINE_ONLY":
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="This facility does not accept pay-at-venue bookings",
+                )
+            if (getattr(user, "no_show_count", 0) or 0) >= 2:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Online prepayment is required due to prior no-shows",
+                )
+            payment_method = "PAY_AT_VENUE"
+        else:
+            # Default ONLINE; if facility is PAY_AT_VENUE only, require PAY_AT_VENUE.
+            if requested_method is None and facility_payment_mode == "PAY_AT_VENUE":
+                payment_method = "PAY_AT_VENUE"
+            else:
+                if facility_payment_mode == "PAY_AT_VENUE":
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="This facility only accepts pay-at-venue bookings",
+                    )
+                payment_method = "ONLINE"
+
+    slot.status = "booked"
+    slot.reserved_until = (
+        None
+        if payment_method in {"FREE", "PAY_AT_VENUE"}
+        else utc_now() + timedelta(minutes=RESERVATION_HOLD_MINUTES)
+    )
+    db.add(slot)
+
+    payment: PaymentTransaction | None = None
+    if payment_method == "FREE":
+        amount_paise = 0
+        booking_status = "confirmed"
+        payment_status = "PAID"
+        confirmation_sent_via: str | None = payload.booking_source
+    elif payment_method == "PAY_AT_VENUE":
+        amount_paise = effective_price
+        booking_status = "confirmed"
+        payment_status = "PENDING"
+        confirmation_sent_via = payload.booking_source
+    else:
+        payment = PaymentTransaction(
+            user_id=user.id,
+            venue_id=venue.id,
+            purpose=SLOT_BOOKING_PURPOSE,
+            gateway_order_id=_generate_gateway_order_id(db),
+            gateway_linked_account_id=(
+                venue.gateway_linked_account_id
+                if venue.payout_mode == PAYOUT_MODE_GATEWAY_DIRECT
+                else None
+            ),
+            amount_paise=effective_price,
+            status="created",
+        )
+        db.add(payment)
+        db.flush()
+        amount_paise = effective_price
+        booking_status = "pending_payment"
+        payment_status = "PENDING"
+        confirmation_sent_via = None
+
+    booking = Booking(
+        booking_code=_generate_booking_code(db),
+        user_id=user.id,
+        slot_id=slot.id,
+        facility_id=facility.id,
+        venue_id=venue.id,
+        slot_date=slot.slot_date,
+        start_time=slot.start_time,
+        customer_name=user.full_name or user.phone,
+        customer_phone=user.phone,
+        booking_source=payload.booking_source,
+        amount_paise=amount_paise,
+        status=booking_status,
+        payment_method=payment_method,
+        payment_status=payment_status,
+        payment_transaction_id=payment.id if payment is not None else None,
+        confirmation_sent_via=confirmation_sent_via,
+    )
+    db.add(booking)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Slot is already booked",
+        ) from exc
+    db.refresh(booking)
+
+    if payment_method == "FREE":
+        _send_entry_pass(db, booking)
+    elif payment_method == "ONLINE" and venue.payout_mode == PAYOUT_MODE_OWNER_UPI:
+        _notify_owner_manual_upi(db, booking, venue, user)
+    return _to_out(db, booking)
+
+
+
+def _generate_cart_group_code(db: Session) -> str:
+    for _ in range(10):
+        code = f"BK{secrets.token_hex(3).upper()}"
+        exists = db.execute(
+            select(Booking.id).where(Booking.cart_group_code == code)
+        ).first()
+        if exists is None:
+            return code
+    raise HTTPException(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        detail="Unable to generate a unique cart code",
+    )
+
+
+def _cart_item_price(facility: Facility, slot: Slot, slot_date: date) -> int:
+    if not facility.is_paid_booking:
+        return 0
+    if slot.custom_price_paise is not None:
+        return max(0, int(slot.custom_price_paise))
+    if slot_date.weekday() >= 5 and facility.weekend_price is not None:
+        return max(0, int(facility.weekend_price))
+    return max(0, int(facility.price_per_slot_paise or 0))
+
+
+def create_cart_booking(
+    db: Session, user: User, payload: CartBookingCreate
+) -> CartBookingOut:
+    """Reserve every slot in one transaction; any conflict rolls the whole cart back."""
+    release_expired_reservations(db)
+
+    venue = db.execute(
+        select(Venue)
+        .where(
+            func.upper(Venue.venue_code) == payload.venue_slug.strip().upper(),
+            Venue.is_paid_active.is_(True),
+        )
+        .with_for_update()
+    ).scalars().first()
+    if venue is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Venue not found")
+
+    normalized_items = sorted(
+        payload.items,
+        key=lambda item: (item.facility_id, item.booking_date, item.start_time),
+    )
+    seen_slots: set[tuple[int, date, time]] = set()
+    locked: list[tuple[Any, Slot, Facility, int]] = []
+    try:
+        for item in normalized_items:
+            key = (item.facility_id, item.booking_date, item.start_time)
+            if key in seen_slots:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Duplicate slot in cart",
+                )
+            seen_slots.add(key)
+            slot = db.execute(
+                select(Slot)
+                .where(
+                    Slot.facility_id == item.facility_id,
+                    Slot.slot_date == item.booking_date,
+                    Slot.start_time == item.start_time,
+                )
+                .with_for_update()
+            ).scalars().first()
+            if slot is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Slot not found for facility {item.facility_id}",
+                )
+            expected_end = (
+                datetime.combine(date.min, item.start_time)
+                + timedelta(minutes=item.duration_minutes)
+            ).time()
+            if slot.end_time != expected_end:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Slot duration does not match the requested time",
+                )
+            facility = db.get(Facility, slot.facility_id)
+            if facility is None or facility.venue_id != venue.id or not facility.is_active:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Cart contains a unit from another venue or an inactive unit",
+                )
+            if slot.status != "available":
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="One of your selected slots is no longer available",
+                )
+            locked.append(
+                (item, slot, facility, _cart_item_price(facility, slot, item.booking_date))
+            )
+    except HTTPException:
+        db.rollback()
+        raise
+
+    modes = {_facility_payment_mode(facility) for _, _, facility, _ in locked}
+    any_paid = any(price > 0 for _, _, _, price in locked)
+    if not any_paid:
+        payment_method = "FREE"
+    elif "ONLINE_ONLY" in modes and "PAY_AT_VENUE" in modes:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cart mixes online-only and pay-at-venue units; book them separately",
+        )
+    elif modes == {"PAY_AT_VENUE"}:
+        payment_method = "PAY_AT_VENUE"
+    else:
+        payment_method = "ONLINE"
+
+    total_paise = sum(price for _, _, _, price in locked)
+    payment: PaymentTransaction | None = None
+    if payment_method == "ONLINE":
+        payment = PaymentTransaction(
+            user_id=user.id,
+            venue_id=venue.id,
+            purpose=SLOT_BOOKING_PURPOSE,
+            gateway_order_id=_generate_gateway_order_id(db),
+            gateway_linked_account_id=(
+                venue.gateway_linked_account_id
+                if venue.payout_mode == PAYOUT_MODE_GATEWAY_DIRECT
+                else None
+            ),
+            amount_paise=total_paise,
+            status="created",
+        )
+        db.add(payment)
+        db.flush()
+
+    group_code = _generate_cart_group_code(db)
+    holder_name = payload.customer_name.strip() or user.full_name or user.phone
+    holder_phone = payload.customer_phone.strip() or user.phone
+    booking_status = (
+        "confirmed" if payment_method in {"FREE", "PAY_AT_VENUE"} else "pending_payment"
+    )
+    payment_status = "PENDING" if payment_method == "PAY_AT_VENUE" else (
+        "PAID" if payment_method == "FREE" else "PENDING"
+    )
+    source = payload.booking_source if payload.booking_source in {"web", "whatsapp"} else "web"
+    bookings: list[Booking] = []
+    for item, slot, facility, price in locked:
+        slot.status = "booked"
+        slot.reserved_until = (
+            utc_now() + timedelta(minutes=RESERVATION_HOLD_MINUTES)
+            if payment_method == "ONLINE"
+            else None
+        )
+        db.add(slot)
+        booking = Booking(
+            booking_code=_generate_booking_code(db),
+            cart_group_code=group_code,
+            user_id=user.id,
+            slot_id=slot.id,
+            facility_id=facility.id,
+            venue_id=venue.id,
+            slot_date=slot.slot_date,
+            start_time=slot.start_time,
+            customer_name=holder_name,
+            customer_phone=holder_phone,
+            booking_source=source,
+            amount_paise=price,
+            status=booking_status,
+            payment_method=payment_method,
+            payment_status=payment_status,
+            payment_transaction_id=payment.id if payment is not None else None,
+            confirmation_sent_via=source if payment_method != "ONLINE" else None,
+        )
+        db.add(booking)
+        bookings.append(booking)
+
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="One of your selected slots was just booked",
+        ) from exc
+
+    for booking in bookings:
+        db.refresh(booking)
+        if payment_method == "FREE":
+            _send_entry_pass(db, booking)
+        elif payment_method == "ONLINE" and venue.payout_mode == PAYOUT_MODE_OWNER_UPI:
+            _notify_owner_manual_upi(db, booking, venue, user)
+
+    return CartBookingOut(
+        cart_group_code=group_code,
+        bookings=[_to_out(db, booking) for booking in bookings],
+        total_paise=total_paise,
+        gateway_order_id=payment.gateway_order_id if payment is not None else None,
+        payment_method=payment_method,
+        payment_status=payment_status,
+        ticket_url=build_ticket_url(group_code),
+    )
+
+
+def _cart_bookings(db: Session, group_code: str) -> list[Booking]:
+    rows = db.execute(
+        select(Booking)
+        .where(Booking.cart_group_code == group_code.strip().upper())
+        .order_by(Booking.slot_date, Booking.start_time, Booking.id)
+    ).scalars().all()
+    if not rows:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cart ticket not found")
+    return list(rows)
+
+
+def get_cart_ticket(db: Session, group_code: str) -> TicketOut:
+    """Build one combined ENTRY PASS for every unit in a shared cart."""
+    bookings = _cart_bookings(db, group_code)
+    first = bookings[0]
+    venue = db.get(Venue, first.venue_id)
+    facility = db.get(Facility, first.facility_id)
+    slot = db.get(Slot, first.slot_id)
+    if venue is None or facility is None or slot is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Booking details are incomplete",
+        )
+    items: list[TicketItemOut] = []
+    for booking in bookings:
+        unit = db.get(Facility, booking.facility_id)
+        booked_slot = db.get(Slot, booking.slot_id)
+        if unit is None or booked_slot is None:
+            continue
+        items.append(
+            TicketItemOut(
+                booking_code=booking.booking_code,
+                facility_id=unit.id,
+                facility_name=unit.name,
+                slot_date=booked_slot.slot_date,
+                start_time=booked_slot.start_time,
+                end_time=booked_slot.end_time,
+                amount_paise=booking.amount_paise,
+            )
+        )
+    total_paise = sum(booking.amount_paise for booking in bookings)
+    data: dict[str, Any] = {
+        "booking_code": group_code.strip().upper(),
+        "status": first.status,
+        "venue_name": venue.name,
+        "venue_address": venue.address,
+        "venue_city": venue.city,
+        "is_verified": bool(getattr(venue, "is_verified", False)),
+        "facility_name": facility.name,
+        "slot_date": slot.slot_date,
+        "start_time": slot.start_time,
+        "end_time": slot.end_time,
+        "amount_paise": total_paise,
+        "payment_status": getattr(first, "payment_status", "PAID") or "PAID",
+        "payment_method": getattr(first, "payment_method", "ONLINE") or "ONLINE",
+        "checked_in_at": first.checked_in_at,
+        "venue_id": venue.id,
+        "facility_id": facility.id,
+        "slot_id": slot.id,
+        "booking_id": first.id,
+        "can_view_entry_pass": True,
+        "combined": True,
+        "cart_group_code": group_code.strip().upper(),
+        "items": items,
+        "total_paise": total_paise,
+        "qr_payload": build_qr_payload(group_code.strip().upper()),
+        "ticket_url": build_ticket_url(group_code.strip().upper()),
+        "venue_contact_phone": getattr(venue, "contact_phone", None),
+        "venue_latitude": getattr(venue, "latitude", None),
+        "venue_longitude": getattr(venue, "longitude", None),
+        "google_maps_url": getattr(venue, "google_maps_url", None),
+        "primary_booker_phone": first.customer_phone,
+        "host_name": first.customer_name or first.customer_phone,
+    }
+    return TicketOut(**data)
+
+
+def finalize_paid_transaction(db: Session, gateway_order_id: str, gateway_payment_id: str) -> None:
+    """Mark a payment as paid and confirm the slot booking linked to it, if any."""
+    payment = db.execute(
+        select(PaymentTransaction).where(PaymentTransaction.gateway_order_id == gateway_order_id)
+    ).scalars().first()
+    if payment is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Payment transaction not found",
+        )
+    if payment.status == "expired":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This slot reservation expired. Please book again.",
+        )
+
+    payment.status = "paid"
+    payment.gateway_payment_id = gateway_payment_id
+    db.add(payment)
+
+    if payment.purpose != SLOT_BOOKING_PURPOSE:
+        if payment.purpose == RESCHEDULE_TOPUP_PURPOSE:
+            booking = db.execute(
+                select(Booking).where(Booking.payment_transaction_id == payment.id)
+            ).scalars().first()
+            if booking is not None and booking.status == "pending_payment":
+                slot = db.get(Slot, booking.slot_id)
+                if slot is not None:
+                    slot.status = "booked"
+                    slot.reserved_until = None
+                    db.add(slot)
+                booking.status = "confirmed"
+                booking.payment_status = "PAID"
+                booking.confirmation_sent_via = booking.booking_source
+                db.add(booking)
+                _send_entry_pass(db, booking)
+        return
+
+    bookings = db.execute(
+        select(Booking).where(Booking.payment_transaction_id == payment.id)
+    ).scalars().all()
+    for booking in bookings:
+        if booking.status == "confirmed":
+            continue
+        slot = db.get(Slot, booking.slot_id)
+        if slot is not None:
+            slot.status = "booked"
+            slot.reserved_until = None
+            db.add(slot)
+        booking.status = "confirmed"
+        booking.payment_status = "PAID"
+        booking.payment_method = getattr(booking, "payment_method", "ONLINE") or "ONLINE"
+        booking.confirmation_sent_via = booking.booking_source
+        db.add(booking)
+        _send_entry_pass(db, booking)
+
+
+def _get_booking_by_code(db: Session, booking_code: str) -> Booking:
+    code = booking_code.strip().upper()
+    booking = db.execute(select(Booking).where(Booking.booking_code == code)).scalars().first()
+    if booking is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
+    return booking
+
+
+def _viewer_is_host(db: Session, booking: Booking, viewer: User | None) -> bool:
+    if viewer is None:
+        return False
+    if booking.user_id == viewer.id:
+        return True
+    host = db.get(User, booking.user_id)
+    host_phone = host.phone if host is not None else None
+    return _same_phone(booking.customer_phone or host_phone, viewer.phone)
+
+
+def _viewer_is_joined(db: Session, booking: Booking, viewer: User | None) -> bool:
+    if viewer is None:
+        return False
+    return any(
+        participant.user_id == viewer.id or _same_phone(participant.player_phone, viewer.phone)
+        for participant in _active_participants(db, booking.id)
+    )
+
+
+def _entry_pass_access(
+    db: Session, booking: Booking, viewer: User | None
+) -> tuple[bool, bool]:
+    """Return (may see the ENTRY PASS, viewer already holds a joined seat)."""
+    joined = _viewer_is_joined(db, booking, viewer)
+    return (_viewer_is_host(db, booking, viewer) or joined, joined)
+
+
+def get_booking_ticket(
+    db: Session, booking_code: str, viewer: User | None = None
+) -> TicketOut:
+    """Build the invite/pass view, omitting secret fields for unauthorized viewers."""
+    try:
+        booking = _get_booking_by_code(db, booking_code)
+    except HTTPException as exc:
+        if exc.status_code != status.HTTP_404_NOT_FOUND:
+            raise
+        return get_cart_ticket(db, booking_code)
+    venue = db.get(Venue, booking.venue_id)
+    facility = db.get(Facility, booking.facility_id)
+    slot = db.get(Slot, booking.slot_id)
+    booker = db.get(User, booking.user_id)
+    if venue is None or facility is None or slot is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Booking details are incomplete",
+        )
+    can_view_pass, viewer_is_joined = _entry_pass_access(db, booking, viewer)
+    can_manage = (
+        can_view_pass
+        and booking.status == "confirmed"
+        and booking.checked_in_at is None
+        and _customer_can_manage_slot(slot)
+    )
+    cutoff_at = None
+    if can_view_pass and slot.slot_date is not None and slot.start_time is not None:
+        cutoff_at = _customer_action_cutoff(slot)
+    latest_refund = db.execute(
+        select(RefundDispute)
+        .where(RefundDispute.booking_id == booking.id)
+        .order_by(RefundDispute.id.desc())
+    ).scalars().first()
+    refund_amount_paise = (
+        latest_refund.amount_paise
+        if can_view_pass and latest_refund is not None and latest_refund.status != "RESOLVED"
+        else 0
+    )
+    host_name = (
+        (booker.full_name or booker.phone or booking.customer_name)
+        if booker is not None
+        else (booking.customer_name or "EzziBook host")
+    )
+    data: dict[str, Any] = {
+        "status": booking.status,
+        "venue_name": venue.name,
+        "venue_address": venue.address,
+        "venue_city": venue.city,
+        "is_verified": bool(getattr(venue, "is_verified", False)),
+        "facility_name": facility.name,
+        "slot_date": slot.slot_date,
+        "start_time": slot.start_time,
+        "end_time": slot.end_time,
+        "amount_paise": booking.amount_paise,
+        "payment_status": getattr(booking, "payment_status", "PAID") or "PAID",
+        "payment_method": getattr(booking, "payment_method", "ONLINE") or "ONLINE",
+        "checked_in_at": booking.checked_in_at,
+        "venue_id": venue.id,
+        "facility_id": facility.id,
+        "slot_id": slot.id,
+        "booking_id": booking.id,
+        "host_name": host_name,
+        "can_view_entry_pass": can_view_pass,
+        "viewer_is_joined": viewer_is_joined,
+        "is_open_game": bool(getattr(booking, "is_open_game", False)),
+        "players_needed": int(getattr(booking, "players_needed", 0) or 0),
+        "skill_level": getattr(booking, "skill_level", None),
+        "players_joined": _joined_participant_count(db, booking.id),
+        "spots_remaining": _spots_remaining(db, booking),
+        "can_cancel": can_manage,
+        "can_reschedule": can_manage,
+        "reschedule_cutoff_at": cutoff_at,
+        "refund_amount_paise": refund_amount_paise,
+    }
+    if can_view_pass:
+        venue_contact_phone = getattr(venue, "contact_phone", None)
+        if not venue_contact_phone:
+            owner = db.get(User, venue.owner_id)
+            venue_contact_phone = owner.phone if owner is not None else None
+        data.update(
+            booking_code=booking.booking_code,
+            qr_payload=build_qr_payload(booking.booking_code),
+            ticket_url=build_ticket_url(booking.booking_code),
+            venue_contact_phone=venue_contact_phone,
+            venue_latitude=getattr(venue, "latitude", None),
+            venue_longitude=getattr(venue, "longitude", None),
+            google_maps_url=getattr(venue, "google_maps_url", None),
+            primary_booker_phone=(
+                (booking.customer_phone or booker.phone) if booker is not None else None
+            ),
+        )
+    return TicketOut(**data)
+
+
+def get_ticket_qr(
+    db: Session, booking_code: str, viewer: User | None = None
+) -> TicketQrOut:
+    """Return the gate QR only to the host or a JOINED participant."""
+    try:
+        booking = _get_booking_by_code(db, booking_code)
+    except HTTPException as exc:
+        if exc.status_code != status.HTTP_404_NOT_FOUND:
+            raise
+        cart_ticket = get_cart_ticket(db, booking_code)
+        return TicketQrOut(
+            booking_code=cart_ticket.booking_code,
+            qr_payload=cart_ticket.qr_payload,
+            ticket_url=cart_ticket.ticket_url,
+            status=cart_ticket.status,
+            checked_in_at=cart_ticket.checked_in_at,
+            can_view_entry_pass=True,
+        )
+    can_view_pass, _ = _entry_pass_access(db, booking, viewer)
+    data: dict[str, Any] = {
+        "status": booking.status,
+        "checked_in_at": booking.checked_in_at,
+        "can_view_entry_pass": can_view_pass,
+    }
+    if can_view_pass:
+        data.update(
+            booking_code=booking.booking_code,
+            qr_payload=build_qr_payload(booking.booking_code),
+            ticket_url=build_ticket_url(booking.booking_code),
+        )
+    return TicketQrOut(**data)
+
+
+def _joined_participant_count(db: Session, booking_id: int) -> int:
+    return int(
+        db.scalar(
+            select(func.count(BookingParticipant.id)).where(
+                BookingParticipant.booking_id == booking_id,
+                BookingParticipant.status == "JOINED",
+            )
+        )
+        or 0
+    )
+
+
+def _spots_remaining(db: Session, booking: Booking) -> int:
+    return max(int(getattr(booking, "players_needed", 0) or 0) - _joined_participant_count(db, booking.id), 0)
+
+
+def _whatsapp_invite_url(booking: Booking, venue: Venue | None) -> str:
+    place = venue.name if venue is not None else "EzziBook"
+    # The join flag lets /ticket/{code} auto-join right after OTP login.
+    invite_url = f"{build_ticket_url(booking.booking_code)}?join=1"
+    text = "\n".join(
+        [
+            f"Looking for players at {place}!",
+            f"Booking {booking.booking_code} · {booking.slot_date} {_short_time(booking.start_time)}",
+            f"Skill: {getattr(booking, 'skill_level', None) or 'Any'} · spots needed: {getattr(booking, 'players_needed', 0)}",
+            f"Join on EzziBook: {invite_url}",
+        ]
+    )
+    return f"https://wa.me/?text={quote(text, safe='')}"
+
+
+def _short_time(value: time | None) -> str:
+    return value.strftime("%H:%M") if value is not None else ""
+
+
+def _open_game_out(db: Session, booking: Booking) -> OpenGameOut:
+    venue = db.get(Venue, booking.venue_id)
+    facility = db.get(Facility, booking.facility_id)
+    slot = db.get(Slot, booking.slot_id)
+    user = db.get(User, booking.user_id)
+    joined = _joined_participant_count(db, booking.id)
+    return OpenGameOut(
+        booking_id=booking.id,
+        booking_code=booking.booking_code,
+        venue_name=venue.name if venue is not None else None,
+        city=venue.city if venue is not None else None,
+        facility_name=facility.name if facility is not None else None,
+        slot_date=booking.slot_date or (slot.slot_date if slot is not None else None),
+        start_time=booking.start_time or (slot.start_time if slot is not None else None),
+        end_time=slot.end_time if slot is not None else None,
+        players_needed=int(getattr(booking, "players_needed", 0) or 0),
+        players_joined=joined,
+        spots_remaining=max(int(getattr(booking, "players_needed", 0) or 0) - joined, 0),
+        skill_level=getattr(booking, "skill_level", None),
+        amount_paise=booking.amount_paise,
+        primary_booker_name=(user.full_name or user.phone) if user is not None else None,
+        ticket_url=build_ticket_url(booking.booking_code),
+        whatsapp_invite_url=_whatsapp_invite_url(booking, venue),
+    )
+
+
+def _get_open_game_booking(db: Session, booking_id: int) -> Booking:
+    booking = db.execute(
+        select(Booking).where(Booking.id == booking_id).with_for_update(of=Booking)
+    ).scalars().first()
+    if booking is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
+    if not bool(getattr(booking, "is_open_game", False)):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Booking is not an open game")
+    if booking.status != "confirmed":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Only confirmed bookings are open games")
+    slot = db.get(Slot, booking.slot_id)
+    if slot is None or not _slot_is_future(slot):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Open game slot has already passed")
+    return booking
+
+
+def set_open_game(
+    db: Session, user: User, booking_id: int, payload: OpenGameUpdate
+) -> OpenGameOut:
+    """Let the primary booker publish or close an open game."""
+    booking = db.execute(
+        select(Booking).where(Booking.id == booking_id, Booking.user_id == user.id)
+        .with_for_update(of=Booking)
+    ).scalars().first()
+    if booking is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
+    if booking.status != "confirmed":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Only confirmed bookings can be open games")
+
+    booking.is_open_game = bool(payload.is_open_game)
+    booking.players_needed = payload.players_needed if payload.is_open_game else 0
+    booking.skill_level = payload.skill_level if payload.is_open_game else None
+    if not payload.is_open_game:
+        participants = db.execute(
+            select(BookingParticipant).where(
+                BookingParticipant.booking_id == booking.id,
+                BookingParticipant.status == "JOINED",
+            )
+        ).scalars().all()
+        for participant in participants:
+            participant.status = "LEFT"
+            db.add(participant)
+    db.add(booking)
+    db.commit()
+    db.refresh(booking)
+    return _open_game_out(db, booking)
+
+
+def list_open_games(
+    db: Session,
+    city: str | None = None,
+    slot_date: date | None = None,
+) -> list[OpenGameOut]:
+    """List upcoming games with open spots, optionally filtered by city and date."""
+    today_ist = datetime.now(IST_TIMEZONE).date()
+    stmt = (
+        select(Booking)
+        .join(Slot, Booking.slot_id == Slot.id)
+        .join(Venue, Booking.venue_id == Venue.id)
+        .where(
+            Booking.is_open_game.is_(True),
+            Booking.status == "confirmed",
+            func.coalesce(Booking.slot_date, Slot.slot_date) >= today_ist,
+        )
+    )
+    if city and city.strip():
+        stmt = stmt.where(func.lower(Venue.city) == city.strip().lower())
+    if slot_date is not None:
+        stmt = stmt.where(func.coalesce(Booking.slot_date, Slot.slot_date) == slot_date)
+    bookings = db.execute(
+        stmt.order_by(
+            func.coalesce(Booking.slot_date, Slot.slot_date).asc(),
+            func.coalesce(Booking.start_time, Slot.start_time).asc(),
+            Booking.id.asc(),
+        ).limit(50)
+    ).scalars().all()
+    return [_open_game_out(db, booking) for booking in bookings]
+
+
+def join_open_game(db: Session, user: User, booking_id: int) -> OpenGameActionOut:
+    """Join an open game without changing the booker's court payment duty."""
+    booking = _get_open_game_booking(db, booking_id)
+    host = db.get(User, booking.user_id)
+    host_phone = host.phone if host is not None else None
+    if booking.user_id == user.id or _same_phone(host_phone, user.phone):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="You cannot join your own Open Game",
+        )
+    existing = db.execute(
+        select(BookingParticipant).where(
+            BookingParticipant.booking_id == booking.id,
+            BookingParticipant.user_id == user.id,
+        )
+    ).scalars().first()
+    if existing is not None and existing.status == "JOINED":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Already joined this game")
+    if _joined_participant_count(db, booking.id) >= int(booking.players_needed):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="All spots are taken")
+
+    if existing is None:
+        existing = BookingParticipant(
+            booking_id=booking.id,
+            user_id=user.id,
+            player_name=user.full_name or user.phone,
+            player_phone=user.phone,
+            status="JOINED",
+        )
+        db.add(existing)
+    else:
+        existing.status = "JOINED"
+        db.add(existing)
+    db.commit()
+    return OpenGameActionOut(
+        message="Joined the open game. The primary booker still pays for the court.",
+        booking_id=booking.id,
+        players_joined=_joined_participant_count(db, booking.id),
+        spots_remaining=_spots_remaining(db, booking),
+        status="JOINED",
+    )
+
+
+def leave_open_game(db: Session, user: User, booking_id: int) -> OpenGameActionOut:
+    """Leave an open game; the booking and its payment remain with the booker."""
+    booking = db.get(Booking, booking_id)
+    if booking is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
+    participant = db.execute(
+        select(BookingParticipant).where(
+            BookingParticipant.booking_id == booking_id,
+            BookingParticipant.user_id == user.id,
+            BookingParticipant.status == "JOINED",
+        )
+    ).scalars().first()
+    if participant is None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="You have not joined this game")
+    participant.status = "LEFT"
+    db.add(participant)
+    db.commit()
+    return OpenGameActionOut(
+        message="You left the open game.",
+        booking_id=booking.id,
+        players_joined=_joined_participant_count(db, booking.id),
+        spots_remaining=_spots_remaining(db, booking),
+        status="LEFT",
+    )
+
+
+def _get_my_booking(db: Session, user: User, booking_code: str) -> Booking:
+    code = booking_code.strip().upper()
+    booking = db.execute(
+        select(Booking)
+        .where(Booking.booking_code == code, Booking.user_id == user.id)
+        .with_for_update(of=Booking)
+    ).scalars().first()
+    if booking is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
+    return booking
+
+
+def _create_refund(
+    db: Session, booking: Booking, amount_paise: int, reason: str | None
+) -> RefundDispute:
+    dispute = RefundDispute(
+        booking_id=booking.id,
+        user_id=booking.user_id,
+        venue_id=booking.venue_id,
+        amount_paise=amount_paise,
+        status="PENDING",
+        reason=reason,
+    )
+    db.add(dispute)
+    db.flush()
+    return dispute
+
+
+def _refund_out(db: Session, dispute: RefundDispute) -> RefundDisputeOut:
+    booking = db.get(Booking, dispute.booking_id)
+    return RefundDisputeOut(
+        id=dispute.id,
+        booking_id=dispute.booking_id,
+        booking_code=booking.booking_code if booking is not None else "",
+        venue_id=dispute.venue_id,
+        amount_paise=dispute.amount_paise,
+        status=dispute.status,
+        reason=dispute.reason,
+        resolution_note=dispute.resolution_note,
+        created_at=dispute.created_at,
+        resolved_at=dispute.resolved_at,
+    )
+
+
+def cancel_booking(
+    db: Session, user: User, booking_code: str, payload: CustomerCancelRequest
+) -> CancelBookingOut:
+    """Cancel a customer's booking, creating a refund record when payment was made."""
+    booking = _get_my_booking(db, user, booking_code)
+    was_open_game = bool(getattr(booking, "is_open_game", False))
+    joined_participants = _active_participants(db, booking.id) if was_open_game else []
+    if booking.status in {"CANCELLED", "NO_SHOW"}:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Booking already closed")
+    if booking.checked_in_at is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Booking is already checked in")
+    slot = db.query(Slot).filter(Slot.id == booking.slot_id).with_for_update().first()
+    if slot is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Slot not found")
+    _require_customer_cutoff(slot, "Cancellation")
+
+    reason = (payload.reason or "").strip() or "Cancelled by customer"
+    refund_amount_paise = booking.amount_paise if booking.payment_status == "PAID" and booking.amount_paise > 0 else 0
+    dispute = (
+        _create_refund(db, booking, refund_amount_paise, reason)
+        if refund_amount_paise
+        else None
+    )
+
+    booking.status = "CANCELLED"
+    booking.cancelled_by = "CUSTOMER"
+    booking.cancellation_reason = reason
+    if was_open_game:
+        booking.is_open_game = False
+        for participant in joined_participants:
+            participant.status = "CANCELLED_BY_HOST"
+            db.add(participant)
+    if refund_amount_paise:
+        booking.payment_status = "REFUND_DUE"
+    elif booking.payment_status == "PENDING":
+        booking.payment_status = "CANCELLED"
+    slot.status = "available"
+    slot.reserved_until = None
+    db.add(booking)
+    db.add(slot)
+    db.commit()
+    db.refresh(booking)
+
+    if was_open_game and joined_participants:
+        venue = db.get(Venue, booking.venue_id)
+        place = venue.name if venue is not None else "your venue"
+        text = "\n".join(
+            [
+                "EzziBook Open Game cancelled by the host",
+                f"Booking {booking.booking_code} at {place} on {booking.slot_date} "
+                f"{_short_time(booking.start_time)} was cancelled.",
+                "You are no longer joined. Please contact the host for details.",
+            ]
+        )
+        _notify_open_game_participants(joined_participants, text)
+
+    payload_data = _to_out(db, booking).model_dump()
+    payload_data.pop("refund_amount_paise", None)
+    return CancelBookingOut(
+        **payload_data,
+        refund_amount_paise=refund_amount_paise,
+        refund_dispute_id=dispute.id if dispute is not None else None,
+    )
+
+
+def reschedule_booking(
+    db: Session, user: User, booking_code: str, payload: RescheduleRequest
+) -> RescheduleOut:
+    """Move a booking to another slot at the same venue with price-difference handling."""
+    booking = _get_my_booking(db, user, booking_code)
+    if booking.status != "confirmed":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only confirmed bookings can be rescheduled",
+        )
+    if booking.checked_in_at is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Booking is already checked in")
+    old_slot = db.query(Slot).filter(Slot.id == booking.slot_id).with_for_update().first()
+    if old_slot is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Slot not found")
+    _require_customer_cutoff(old_slot, "Rescheduling")
+
+    target_slot = db.query(Slot).filter(Slot.id == payload.slot_id).with_for_update().first()
+    if target_slot is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target slot not found")
+    if target_slot.id == old_slot.id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Choose a different slot")
+    if target_slot.status != "available":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Target slot is not available")
+    _require_customer_cutoff(target_slot, "Rescheduling")
+
+    facility, venue, new_amount = _slot_amount(db, target_slot)
+    if venue.id != booking.venue_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Rescheduling is only allowed within the same venue",
+        )
+    if not venue.is_paid_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Venue registration payment is not active",
+        )
+
+    difference = new_amount - booking.amount_paise
+    topup: PaymentTransaction | None = None
+    dispute: RefundDispute | None = None
+    gateway_order_id: str | None = None
+
+    old_slot.status = "available"
+    old_slot.reserved_until = None
+    target_slot.status = "booked"
+    target_slot.reserved_until = None
+
+    booking.slot_id = target_slot.id
+    booking.facility_id = facility.id
+    booking.slot_date = target_slot.slot_date
+    booking.start_time = target_slot.start_time
+    booking.amount_paise = new_amount
+
+    if difference > 0:
+        if booking.payment_method in {"ONLINE", "FREE"}:
+            booking.payment_method = "ONLINE"
+            topup = PaymentTransaction(
+                user_id=user.id,
+                venue_id=venue.id,
+                purpose=RESCHEDULE_TOPUP_PURPOSE,
+                gateway_order_id=_generate_gateway_order_id(db),
+                gateway_linked_account_id=(
+                    venue.gateway_linked_account_id
+                    if venue.payout_mode == PAYOUT_MODE_GATEWAY_DIRECT
+                    else None
+                ),
+                amount_paise=difference,
+                status="created",
+            )
+            db.add(topup)
+            db.flush()
+            booking.payment_transaction_id = topup.id
+            booking.status = "pending_payment"
+            booking.payment_status = "PENDING"
+            target_slot.reserved_until = utc_now() + timedelta(minutes=RESERVATION_HOLD_MINUTES)
+            gateway_order_id = topup.gateway_order_id
+        else:
+            booking.payment_status = "PENDING"
+    elif difference < 0:
+        refund_amount = -difference
+        if booking.payment_status == "PAID" and refund_amount > 0:
+            dispute = _create_refund(db, booking, refund_amount, "Rescheduled to a lower-priced slot")
+            booking.payment_status = "REFUND_DUE"
+
+    db.add(old_slot)
+    db.add(target_slot)
+    db.add(booking)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Target slot is already booked") from exc
+    db.refresh(booking)
+
+    if bool(getattr(booking, "is_open_game", False)):
+        joined_participants = _active_participants(db, booking.id)
+        if joined_participants:
+            venue = db.get(Venue, booking.venue_id)
+            place = venue.name if venue is not None else "your venue"
+            text = "\n".join(
+                [
+                    "EzziBook Open Game rescheduled by the host",
+                    f"Booking {booking.booking_code} at {place}",
+                    f"New date/time: {booking.slot_date} "
+                    f"{_short_time(booking.start_time)} - {_short_time(target_slot.end_time)}",
+                    f"Stay or leave here: {build_ticket_url(booking.booking_code)}?join=1",
+                ]
+            )
+            _notify_open_game_participants(joined_participants, text)
+
+    payload_data = _to_out(db, booking).model_dump()
+    payload_data.pop("refund_amount_paise", None)
+    return RescheduleOut(
+        **payload_data,
+        refund_amount_paise=-difference if difference < 0 else 0,
+        topup_amount_paise=difference if difference > 0 else 0,
+        topup_gateway_order_id=gateway_order_id,
+        refund_dispute_id=dispute.id if dispute is not None else None,
+    )
+
+
+def raise_refund_dispute(
+    db: Session, user: User, booking_code: str, payload: RefundDisputeCreateRequest
+) -> RefundDisputeOut:
+    """Let a customer formally dispute a pending refund."""
+    booking = _get_my_booking(db, user, booking_code)
+    dispute = db.execute(
+        select(RefundDispute)
+        .where(RefundDispute.booking_id == booking.id)
+        .order_by(RefundDispute.id.desc())
+    ).scalars().first()
+    if dispute is None:
+        if booking.payment_status != "REFUND_DUE" or booking.amount_paise <= 0:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="No refund is pending for this booking")
+        dispute = _create_refund(db, booking, booking.amount_paise, payload.reason)
+    if dispute.status == "RESOLVED":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Refund already resolved")
+    dispute.status = "DISPUTED"
+    dispute.reason = payload.reason
+    db.add(dispute)
+    db.commit()
+    db.refresh(dispute)
+    return _refund_out(db, dispute)
+
+
+def list_my_refund_disputes(db: Session, user: User) -> list[RefundDisputeOut]:
+    disputes = db.execute(
+        select(RefundDispute)
+        .where(RefundDispute.user_id == user.id)
+        .order_by(RefundDispute.id.desc())
+    ).scalars().all()
+    return [_refund_out(db, dispute) for dispute in disputes]
+
+
+def list_owner_refund_disputes(db: Session, owner: User) -> list[RefundDisputeOut]:
+    staff_service.require_counter_access(db, owner)
+    rows = db.execute(
+        select(RefundDispute)
+        .join(Venue, RefundDispute.venue_id == Venue.id)
+        .where(staff_service.venue_access_clause(db, owner))
+        .order_by(RefundDispute.id.desc())
+    ).scalars().all()
+    return [_refund_out(db, dispute) for dispute in rows]
+
+
+def resolve_refund_dispute(
+    db: Session, owner: User, dispute_id: int, payload: RefundDisputeResolveRequest
+) -> RefundDisputeOut:
+    staff_service.require_counter_access(db, owner)
+    dispute = db.execute(
+        select(RefundDispute)
+        .join(Venue, RefundDispute.venue_id == Venue.id)
+        .where(
+            RefundDispute.id == dispute_id,
+            staff_service.venue_access_clause(db, owner),
+        )
+        .with_for_update(of=RefundDispute)
+    ).scalars().first()
+    if dispute is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Refund dispute not found")
+    if dispute.status == "RESOLVED":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Refund already resolved")
+    dispute.status = "RESOLVED"
+    dispute.resolution_note = payload.resolution_note
+    dispute.resolved_at = utc_now()
+    db.add(dispute)
+    db.commit()
+    db.refresh(dispute)
+    return _refund_out(db, dispute)
+
+
+def check_in_booking(db: Session, owner: User, booking_code: str) -> CheckInResponse:
+    """Gate check-in: validate an owner/staff booking code exactly once."""
+    code = booking_code.strip().upper()
+    booking = db.execute(
+        select(Booking)
+        .join(Venue, Booking.venue_id == Venue.id)
+        .where(Booking.booking_code == code, staff_service.venue_access_clause(db, owner))
+        .with_for_update(of=Booking)
+    ).scalars().first()
+    if booking is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
+    if booking.status != "confirmed":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Booking is not confirmed",
+        )
+    if booking.checked_in_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Already Checked In",
+        )
+
+    booking.checked_in_at = utc_now()
+    if getattr(booking, "payment_method", None) == "PAY_AT_VENUE" and getattr(booking, "payment_status", None) == "PENDING":
+        booking.payment_status = "PAID"
+    db.add(booking)
+    db.commit()
+    db.refresh(booking)
+    return CheckInResponse(
+        message="Valid Entry Pass \u2713",
+        booking_code=booking.booking_code,
+        status=booking.status,
+        checked_in_at=booking.checked_in_at,
+        payment_status=getattr(booking, "payment_status", "PAID") or "PAID",
+    )
+
+
+def list_my_bookings(
+    db: Session, user: User, limit: int = 10, offset: int = 0
+) -> list[BookingOut]:
+    """Return one page of a customer's bookings, upcoming slots first."""
+    now = datetime.now()
+    is_upcoming = or_(
+        Slot.slot_date > now.date(),
+        and_(Slot.slot_date == now.date(), Slot.start_time >= now.time()),
+    )
+    bookings = db.execute(
+        select(Booking)
+        .join(Slot, Booking.slot_id == Slot.id)
+        .where(Booking.user_id == user.id)
+        .order_by(
+            case((is_upcoming, 0), else_=1).asc(),
+            Slot.slot_date.asc(),
+            Slot.start_time.asc(),
+            Booking.id.asc(),
+        )
+        .limit(limit)
+        .offset(offset)
+    ).scalars().all()
+    results = [_to_out(db, booking) for booking in bookings]
+    for item in results:
+        if item.slot_date is not None and item.start_time is not None:
+            item.is_upcoming = datetime.combine(item.slot_date, item.start_time) >= now
+    return results
+
+
+def _validate_ledger_range(start_date: date | None, end_date: date | None) -> None:
+    if (start_date is None) != (end_date is None):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="start_date and end_date must be provided together",
+        )
+    if start_date is not None and end_date is not None and end_date < start_date:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="end_date must be on or after start_date",
+        )
+
+
+def _apply_ledger_date_filter(
+    stmt: Select[Any],
+    date_filter: str,
+    today_ist: date,
+    start_date: date | None,
+    end_date: date | None,
+) -> Select[Any]:
+    booking_date = func.coalesce(Booking.slot_date, Slot.slot_date)
+    if start_date is not None and end_date is not None:
+        return stmt.where(booking_date >= start_date, booking_date <= end_date)
+    if date_filter == "today":
+        return stmt.where(booking_date == today_ist)
+    if date_filter == "this_week":
+        week_start = today_ist - timedelta(days=today_ist.weekday())
+        return stmt.where(booking_date >= week_start, booking_date <= week_start + timedelta(days=6))
+    if date_filter == "this_month":
+        month_start = today_ist.replace(day=1)
+        month_end = (month_start + timedelta(days=32)).replace(day=1) - timedelta(days=1)
+        return stmt.where(booking_date >= month_start, booking_date <= month_end)
+    if date_filter == "upcoming":
+        return stmt.where(booking_date >= today_ist)
+    if date_filter == "past":
+        return stmt.where(booking_date < today_ist)
+    return stmt
+
+
+def _owner_booking_query(db: Session, owner: User):
+    return (
+        select(Booking, Slot, Facility, Venue, User)
+        .join(Slot, Booking.slot_id == Slot.id)
+        .join(Facility, Booking.facility_id == Facility.id)
+        .join(Venue, Booking.venue_id == Venue.id)
+        .join(User, Booking.user_id == User.id)
+        .where(staff_service.venue_access_clause(db, owner))
+    )
+
+
+def _owner_booking_out(row: tuple[Booking, Slot, Facility, Venue, User]) -> OwnerBookingOut:
+    booking, slot, facility, venue, user = row
+    return OwnerBookingOut(
+        id=booking.id,
+        booking_code=booking.booking_code,
+        slot_id=booking.slot_id,
+        facility_id=booking.facility_id,
+        facility_name=facility.name,
+        venue_id=booking.venue_id,
+        venue_name=venue.name,
+        customer_name=getattr(booking, "customer_name", None) or user.full_name or user.phone,
+        customer_phone=getattr(booking, "customer_phone", None) or user.phone,
+        slot_date=getattr(booking, "slot_date", None) or slot.slot_date,
+        start_time=getattr(booking, "start_time", None) or slot.start_time,
+        end_time=slot.end_time,
+        booking_source=booking.booking_source,
+        amount_paise=booking.amount_paise,
+        status=booking.status,
+        payment_method=getattr(booking, "payment_method", "ONLINE") or "ONLINE",
+        payment_status=getattr(booking, "payment_status", "PAID") or "PAID",
+        checked_in_at=booking.checked_in_at,
+        cancellation_reason=getattr(booking, "cancellation_reason", None),
+        cancelled_by=getattr(booking, "cancelled_by", None),
+    )
+
+
+def list_owner_bookings(
+    db: Session,
+    owner: User,
+    date_filter: str = "today",
+    search: str | None = None,
+    facility_id: int | None = None,
+    status_filter: str = "all",
+    start_date: date | None = None,
+    end_date: date | None = None,
+    limit: int = 15,
+    offset: int = 0,
+) -> OwnerBookingsResponse:
+    """List the owner's bookings; confirmed and pending-payment rows are both active.
+
+    Deliberately no status filter is applied here: PAY_AT_VENUE bookings are
+    ``confirmed`` with ``payment_status='PENDING'``, while online bookings stay
+    ``pending_payment`` until payment succeeds. Only abandoned online holds whose
+    10-minute reservation has already elapsed are hidden. The ledger summary uses
+    the same date window as the list, so the cards always match the selected range.
+    """
+    staff_service.require_counter_access(db, owner)
+    _validate_ledger_range(start_date, end_date)
+    today_ist = datetime.now(IST_TIMEZONE).date()
+    booking_date = func.coalesce(Booking.slot_date, Slot.slot_date)
+
+    base = _owner_booking_query(db, owner).where(
+        or_(
+            Booking.status != "pending_payment",
+            Slot.reserved_until.is_(None),
+            Slot.reserved_until >= utc_now(),
+        )
+    )
+    base = _apply_ledger_date_filter(base, date_filter, today_ist, start_date, end_date)
+
+    if date_filter == "refunds":
+        base = base.where(Booking.payment_status.in_(REFUND_DUE_STATUSES))
+    if facility_id is not None:
+        base = base.where(Booking.facility_id == facility_id)
+    if status_filter == "pending_checkin":
+        base = base.where(Booking.status == "confirmed", Booking.checked_in_at.is_(None))
+    elif status_filter == "checked_in":
+        base = base.where(Booking.checked_in_at.is_not(None))
+    elif status_filter == "pay_at_venue_due":
+        base = base.where(
+            Booking.payment_method == "PAY_AT_VENUE",
+            Booking.payment_status == "PENDING",
+        )
+    if search:
+        q = f"%{search.strip().lower()}%"
+        base = base.where(
+            or_(
+                Booking.booking_code.ilike(q),
+                User.phone.ilike(q),
+                Booking.customer_phone.ilike(q),
+            )
+        )
+
+    total = db.execute(select(func.count()).select_from(base.subquery())).scalar() or 0
+
+    time_column = func.coalesce(Booking.start_time, Slot.start_time)
+    if date_filter in {"today", "this_week", "this_month", "upcoming"} or start_date is not None:
+        ordering = (booking_date.asc(), time_column.asc(), Booking.id.asc())
+    else:
+        ordering = (booking_date.desc(), time_column.desc(), Booking.id.desc())
+    rows = db.execute(base.order_by(*ordering).limit(limit).offset(offset)).all()
+
+    open_refund_sum = (
+        select(func.coalesce(func.sum(RefundDispute.amount_paise), 0))
+        .where(
+            RefundDispute.booking_id == Booking.id,
+            RefundDispute.status.in_(OPEN_DISPUTE_STATUSES),
+        )
+        .scalar_subquery()
+    )
+    open_dispute_count = (
+        select(func.count())
+        .select_from(RefundDispute)
+        .where(
+            RefundDispute.booking_id == Booking.id,
+            RefundDispute.status.in_(OPEN_DISPUTE_STATUSES),
+        )
+        .scalar_subquery()
+    )
+    summary_base = (
+        select(
+            Booking.payment_method,
+            Booking.payment_status,
+            Booking.amount_paise,
+            Booking.status,
+            open_refund_sum,
+            open_dispute_count,
+        )
+        .join(Slot, Booking.slot_id == Slot.id)
+        .join(Venue, Booking.venue_id == Venue.id)
+        .where(staff_service.venue_access_clause(db, owner))
+    )
+    summary_base = _apply_ledger_date_filter(
+        summary_base, date_filter, today_ist, start_date, end_date
+    )
+    summary = OwnerBookingsSummary()
+    for pm, ps, amt, status, refund_sum, dispute_count in db.execute(summary_base).all():
+        pm = (pm or "ONLINE").upper()
+        ps = (ps or "PAID").upper()
+        amt = int(amt or 0)
+        status = (status or "").upper()
+        if status == "CANCELLED":
+            summary.cancelled_count += 1
+        if status == "NO_SHOW" or ps == "UNPAID_NO_SHOW":
+            summary.no_show_count += 1
+        summary.open_disputes_count += int(dispute_count or 0)
+        if ps in REFUND_DUE_STATUSES:
+            summary.refunds_due_total += int(refund_sum or 0) or amt
+        if status in {"CANCELLED", "NO_SHOW"}:
+            continue
+        if pm == "ONLINE" and ps == "PAID":
+            summary.online_paid_total += amt
+        elif pm == "PAY_AT_VENUE" and ps == "PAID":
+            summary.venue_paid_total += amt
+        elif pm == "PAY_AT_VENUE" and ps == "PENDING":
+            summary.venue_pending_total += amt
+
+    return OwnerBookingsResponse(
+        items=[_owner_booking_out(r) for r in rows],
+        total=int(total),
+        limit=limit,
+        offset=offset,
+        summary=summary,
+    )
+
+
+def _get_owner_booking(db: Session, owner: User, booking_id: int) -> tuple[Booking, Slot, User, Venue]:
+    row = db.execute(
+        select(Booking, Slot, User, Venue)
+        .join(Slot, Booking.slot_id == Slot.id)
+        .join(User, Booking.user_id == User.id)
+        .join(Venue, Booking.venue_id == Venue.id)
+        .where(Booking.id == booking_id, staff_service.venue_access_clause(db, owner))
+        .with_for_update(of=Booking)
+    ).first()
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
+    return row[0], row[1], row[2], row[3]
+
+
+def owner_mark_refunded(
+    db: Session,
+    owner: User,
+    booking_id: int,
+    payload: MarkRefundedRequest | None = None,
+) -> OwnerBookingOut:
+    """Mark a refund as paid and close every open dispute on the booking."""
+    booking, slot, user, venue = _get_owner_booking(db, owner, booking_id)
+    current_status = (getattr(booking, "payment_status", "PAID") or "PAID").upper()
+    if current_status == "REFUNDED":
+        facility = db.get(Facility, booking.facility_id)
+        return _owner_booking_out((booking, slot, facility, venue, user))
+    if current_status not in REFUND_DUE_STATUSES:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only refund-due bookings can be marked refunded",
+        )
+
+    reference = ""
+    if payload is not None:
+        reference = ((payload.refund_reference or payload.utr) or "").strip()
+    resolution_note = (
+        f"Refund paid (UTR: {reference})" if reference else "Refund marked as paid by owner"
+    )
+
+    disputes = db.execute(
+        select(RefundDispute)
+        .where(
+            RefundDispute.booking_id == booking.id,
+            RefundDispute.status.in_(OPEN_DISPUTE_STATUSES),
+        )
+        .with_for_update()
+    ).scalars().all()
+    for dispute in disputes:
+        dispute.status = "RESOLVED"
+        dispute.resolution_note = resolution_note
+        dispute.resolved_at = utc_now()
+        db.add(dispute)
+
+    booking.payment_status = "REFUNDED"
+    db.add(booking)
+    db.commit()
+    db.refresh(booking)
+    facility = db.get(Facility, booking.facility_id)
+    return _owner_booking_out((booking, slot, facility, venue, user))
+
+
+def owner_check_in_booking(db: Session, owner: User, booking_id: int) -> OwnerBookingOut:
+    booking, slot, user, venue = _get_owner_booking(db, owner, booking_id)
+    if booking.status != "confirmed":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Booking is not confirmed")
+    if booking.checked_in_at is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Already Checked In")
+    booking.checked_in_at = utc_now()
+    if booking.payment_method == "PAY_AT_VENUE" and booking.payment_status == "PENDING":
+        booking.payment_status = "PAID"
+    db.add(booking)
+    db.commit()
+    db.refresh(booking)
+    facility = db.get(Facility, booking.facility_id)
+    return _owner_booking_out((booking, slot, facility, venue, user))
+
+
+def owner_mark_paid(db: Session, owner: User, booking_id: int) -> OwnerBookingOut:
+    booking, slot, user, venue = _get_owner_booking(db, owner, booking_id)
+    if booking.payment_method != "PAY_AT_VENUE":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only pay-at-venue bookings can be marked paid")
+    if booking.status in {"CANCELLED", "NO_SHOW"}:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Booking cannot be marked paid")
+    booking.payment_status = "PAID"
+    db.add(booking)
+    db.commit()
+    db.refresh(booking)
+    facility = db.get(Facility, booking.facility_id)
+    return _owner_booking_out((booking, slot, facility, venue, user))
+
+
+def _slot_is_future(slot: Slot) -> bool:
+    now = datetime.now()
+    end_dt = datetime.combine(slot.slot_date, slot.end_time)
+    return end_dt > now
+
+
+def owner_mark_no_show(db: Session, owner: User, booking_id: int) -> OwnerBookingOut:
+    booking, slot, user, venue = _get_owner_booking(db, owner, booking_id)
+    if booking.status in {"CANCELLED", "NO_SHOW"}:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Booking already closed")
+    booking.status = "NO_SHOW"
+    booking.payment_status = "UNPAID_NO_SHOW"
+    if _slot_is_future(slot):
+        slot.status = "available"
+        slot.reserved_until = None
+        db.add(slot)
+    if user.role == "user":
+        user.no_show_count = (getattr(user, "no_show_count", 0) or 0) + 1
+        db.add(user)
+    db.add(booking)
+    db.commit()
+    db.refresh(booking)
+    facility = db.get(Facility, booking.facility_id)
+    return _owner_booking_out((booking, slot, facility, venue, user))
+
+
+def owner_cancel_booking(db: Session, owner: User, booking_id: int, payload: OwnerBookingActionRequest) -> OwnerBookingOut:
+    reason = (payload.reason or "").strip()
+    if not reason:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cancellation reason is required")
+    booking, slot, user, venue = _get_owner_booking(db, owner, booking_id)
+    if booking.status in {"CANCELLED", "NO_SHOW"}:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Booking already closed")
+    was_paid_online = booking.payment_method == "ONLINE" and booking.payment_status == "PAID"
+    booking.status = "CANCELLED"
+    booking.cancelled_by = "OWNER"
+    booking.cancellation_reason = reason
+    if was_paid_online:
+        booking.payment_status = "REFUND_DUE"
+    now = datetime.now()
+    slot_start = datetime.combine(slot.slot_date, slot.start_time)
+    if slot_start > now:
+        slot.status = "available"
+        slot.reserved_until = None
+        db.add(slot)
+    venue.owner_cancellation_count = (getattr(venue, "owner_cancellation_count", 0) or 0) + 1
+    db.add(venue)
+    db.add(booking)
+    db.commit()
+    db.refresh(booking)
+    facility = db.get(Facility, booking.facility_id)
+    return _owner_booking_out((booking, slot, facility, venue, user))
+
+
+def create_walk_in_booking(
+    db: Session, owner: User, facility_id: int, slot_id: int, payload: WalkInBookingRequest
+) -> OwnerBookingOut:
+    staff_service.require_counter_access(db, owner)
+    slot = db.query(Slot).filter(Slot.id == slot_id).with_for_update().first()
+    if slot is None or slot.facility_id != facility_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Slot not found")
+    if slot.status != "available":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Slot is not available for booking")
+
+    facility = db.get(Facility, facility_id)
+    if facility is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Facility not found")
+    venue = db.execute(
+        select(Venue).where(
+            Venue.id == facility.venue_id,
+            staff_service.venue_access_clause(db, owner),
+        )
+    ).scalars().first()
+    if venue is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Facility not found")
+    if not venue.is_paid_active:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Venue registration payment is not active")
+
+    effective_price = slot.custom_price_paise if slot.custom_price_paise is not None else facility.price_per_slot_paise
+    is_free = (not facility.is_paid_booking) or effective_price == 0
+    amount_paise = 0 if is_free else effective_price
+
+    if payload.paid_at_venue:
+        payment_method = "FREE" if is_free else "PAY_AT_VENUE"
+        payment_status = "PAID" if (is_free or payload.paid_at_venue) else "PENDING"
+    else:
+        payment_method = "FREE" if is_free else "PAY_AT_VENUE"
+        payment_status = "PAID" if is_free else "PENDING"
+    # Walk-in/phone/external recorded at counter - paid_at_venue true means paid now
+    if not is_free:
+        payment_method = "PAY_AT_VENUE"
+        payment_status = "PAID" if payload.paid_at_venue else "PENDING"
+    else:
+        payment_method = "FREE"
+        payment_status = "PAID"
+
+    # resolve or create a shadow customer user for FK integrity
+    customer_phone = (payload.customer_phone or "").strip() or None
+    customer_name = payload.customer_name.strip()
+    if customer_phone:
+        customer_user = db.execute(select(User).where(User.phone == customer_phone)).scalars().first()
+        if customer_user is None:
+            customer_user = User(phone=customer_phone, full_name=customer_name, role="user", is_verified=False)
+            db.add(customer_user)
+            db.flush()
+    else:
+        # create a unique placeholder user
+        placeholder_phone = f"walkin_{secrets.token_hex(6)}"
+        customer_user = User(phone=placeholder_phone, full_name=customer_name, role="user", is_verified=False)
+        db.add(customer_user)
+        db.flush()
+
+    slot.status = "booked"
+    slot.reserved_until = None
+    db.add(slot)
+
+    booking = Booking(
+        booking_code=_generate_booking_code(db),
+        user_id=customer_user.id,
+        slot_id=slot.id,
+        facility_id=facility.id,
+        venue_id=venue.id,
+        slot_date=slot.slot_date,
+        start_time=slot.start_time,
+        customer_name=customer_name,
+        customer_phone=customer_phone,
+        booking_source=payload.booking_source,
+        amount_paise=amount_paise,
+        status="confirmed",
+        payment_method=payment_method,
+        payment_status=payment_status,
+        confirmation_sent_via="walk_in",
+    )
+    db.add(booking)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Slot is already booked") from exc
+    db.refresh(booking)
+    return _owner_booking_out((booking, slot, facility, venue, customer_user))

@@ -1,0 +1,155 @@
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy.orm import Session
+
+from app.core.database import get_db
+from app.core.security import get_current_user
+from app.models.user import User
+from app.schemas.admin import (
+    AdminOverviewOut,
+    AdminOverviewStatus,
+    FacilityStatusUpdate,
+    ModerationOut,
+    OwnerStatusUpdate,
+    VenueStatusUpdate,
+)
+from app.schemas.pricing import PricingMutationOut, PricingOverviewOut, PricingPlanCreate
+from app.schemas.subscription import (
+    PlanAssignRequest,
+    SoloDowngradeOut,
+    SubscriptionOut,
+    TrialGrantRequest,
+)
+from app.services import admin_service, subscription_service
+
+router = APIRouter(tags=["admin"])
+
+
+@router.post(
+    "/api/v1/admin/owners/{owner_id}/grant-trial", response_model=SubscriptionOut
+)
+def grant_owner_trial(
+    owner_id: int,
+    payload: TrialGrantRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> SubscriptionOut:
+    return subscription_service.grant_trial(
+        db=db, admin=current_user, owner_id=owner_id, days=payload.days
+    )
+
+
+@router.post("/api/v1/admin/owners/{owner_id}/plan", response_model=SubscriptionOut)
+def assign_owner_plan(
+    owner_id: int,
+    payload: PlanAssignRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> SubscriptionOut:
+    return subscription_service.assign_plan(
+        db=db, admin=current_user, owner_id=owner_id, plan_code=payload.plan_code
+    )
+
+
+@router.get(
+    "/api/v1/admin/owners/{owner_id}/solo-eligibility",
+    response_model=SoloDowngradeOut,
+)
+def owner_solo_eligibility(
+    owner_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> SoloDowngradeOut:
+    """Return the active venue/facility counts that gate a Solo Plan switch."""
+    return subscription_service.solo_downgrade_status(
+        db=db, admin=current_user, owner_id=owner_id
+    )
+
+
+@router.get("/admin/pricing", response_model=PricingOverviewOut)
+def get_pricing(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> PricingOverviewOut:
+    return admin_service.get_pricing_overview(db=db, admin=current_user)
+
+
+@router.post("/admin/pricing", response_model=PricingMutationOut)
+def update_pricing(
+    payload: PricingPlanCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> PricingMutationOut:
+    return admin_service.create_pricing_plan(db=db, admin=current_user, payload=payload)
+
+
+# Versioned aliases for clients that call /api/v1/admin/*; behaviour is identical.
+@router.get("/api/v1/admin/pricing", response_model=PricingOverviewOut, include_in_schema=False)
+def get_pricing_v1(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> PricingOverviewOut:
+    return get_pricing(current_user=current_user, db=db)
+
+
+@router.post("/api/v1/admin/pricing", response_model=PricingMutationOut, include_in_schema=False)
+def update_pricing_v1(
+    payload: PricingPlanCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> PricingMutationOut:
+    return update_pricing(payload=payload, current_user=current_user, db=db)
+
+
+@router.get("/admin/overview", response_model=AdminOverviewOut)
+def get_overview(
+    q: str | None = None,
+    status: AdminOverviewStatus = "all",
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> AdminOverviewOut:
+    return admin_service.get_moderation_overview(
+        db=db,
+        admin=current_user,
+        q=q,
+        status=status,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.patch("/admin/owners/{owner_id}/status", response_model=ModerationOut)
+def set_owner_status(
+    owner_id: int,
+    payload: OwnerStatusUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ModerationOut:
+    return admin_service.set_owner_status(
+        db=db, admin=current_user, owner_id=owner_id, payload=payload
+    )
+
+
+@router.patch("/admin/venues/{venue_id}/status", response_model=ModerationOut)
+def set_venue_status(
+    venue_id: int,
+    payload: VenueStatusUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ModerationOut:
+    return admin_service.set_venue_status(
+        db=db, admin=current_user, venue_id=venue_id, payload=payload
+    )
+
+
+@router.patch("/admin/facilities/{facility_id}/status", response_model=ModerationOut)
+def set_facility_status(
+    facility_id: int,
+    payload: FacilityStatusUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ModerationOut:
+    return admin_service.set_facility_status(
+        db=db, admin=current_user, facility_id=facility_id, payload=payload
+    )

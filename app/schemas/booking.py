@@ -1,0 +1,258 @@
+from datetime import date, datetime, time
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+SkillLevel = Literal["Beginner", "Intermediate", "Advanced"]
+
+
+class BookingCreateRequest(BaseModel):
+    slot_id: int
+    booking_source: Literal["web", "whatsapp"] = "web"
+    payment_method: Literal["ONLINE", "PAY_AT_VENUE"] | None = None
+
+
+class BookingOut(BaseModel):
+    id: int
+    booking_code: str
+    cart_group_code: str | None = None
+    slot_id: int
+    facility_id: int
+    venue_id: int
+    venue_name: str | None = None
+    venue_code: str | None = None
+    facility_name: str | None = None
+    slot_date: date | None = None
+    start_time: time | None = None
+    end_time: time | None = None
+    is_upcoming: bool | None = None
+    booking_source: str
+    amount_paise: int
+    status: str
+    payment_method: str = "ONLINE"
+    payment_status: str = "PAID"
+    gateway_order_id: str | None = None
+    confirmation_sent_via: str | None = None
+    payout_mode: str | None = None
+    gateway_linked_account_id: str | None = None
+    upi_payment_link: str | None = None
+    ticket_url: str | None = None
+    checked_in_at: datetime | None = None
+    cancellation_reason: str | None = None
+    cancelled_by: str | None = None
+    refund_amount_paise: int = 0
+    can_cancel: bool = False
+    can_reschedule: bool = False
+    is_open_game: bool = False
+    players_needed: int = 0
+    skill_level: SkillLevel | None = None
+
+
+class OpenGameUpdate(BaseModel):
+    """Booker controls for the 'Looking for Players' board."""
+
+    is_open_game: bool = True
+    players_needed: int = Field(default=2, ge=1, le=6)
+    skill_level: SkillLevel = "Intermediate"
+
+
+class OpenGameOut(BaseModel):
+    booking_id: int
+    booking_code: str
+    venue_name: str | None = None
+    city: str | None = None
+    facility_name: str | None = None
+    slot_date: date | None = None
+    start_time: time | None = None
+    end_time: time | None = None
+    players_needed: int
+    players_joined: int
+    spots_remaining: int
+    skill_level: SkillLevel | None = None
+    amount_paise: int
+    primary_booker_name: str | None = None
+    ticket_url: str
+    whatsapp_invite_url: str
+
+
+class OpenGameActionOut(BaseModel):
+    message: str
+    booking_id: int
+    players_joined: int
+    spots_remaining: int
+    status: str
+
+
+class TicketItemOut(BaseModel):
+    """One unit/date/time line on a combined ENTRY PASS."""
+
+    booking_code: str
+    facility_id: int
+    facility_name: str
+    slot_date: date
+    start_time: time
+    end_time: time
+    amount_paise: int
+
+
+class TicketOut(BaseModel):
+    """Mobile pass data; secret pass fields are omitted for unauthorized viewers."""
+
+    booking_code: str | None = None
+    status: str
+    venue_name: str
+    venue_address: str
+    venue_city: str
+    venue_contact_phone: str | None = None
+    venue_latitude: float | None = None
+    venue_longitude: float | None = None
+    google_maps_url: str | None = None
+    is_verified: bool = False
+    facility_name: str
+    slot_date: date
+    start_time: time
+    end_time: time
+    amount_paise: int
+    payment_status: str = "PAID"
+    payment_method: str = "ONLINE"
+    qr_payload: str | None = None
+    ticket_url: str | None = None
+    checked_in_at: datetime | None = None
+    venue_id: int
+    facility_id: int
+    slot_id: int
+    booking_id: int | None = None
+    primary_booker_phone: str | None = None
+    host_name: str | None = None
+    can_view_entry_pass: bool = False
+    viewer_is_joined: bool = False
+    is_open_game: bool = False
+    players_needed: int = 0
+    skill_level: SkillLevel | None = None
+    players_joined: int = 0
+    spots_remaining: int = 0
+    can_cancel: bool = False
+    can_reschedule: bool = False
+    reschedule_cutoff_at: datetime | None = None
+    refund_amount_paise: int = 0
+    combined: bool = False
+    cart_group_code: str | None = None
+    items: list[TicketItemOut] = Field(default_factory=list)
+    total_paise: int | None = None
+
+
+class TicketQrOut(BaseModel):
+    """High-resolution QR payload; omitted unless the viewer owns the pass."""
+
+    booking_code: str | None = None
+    qr_payload: str | None = None
+    ticket_url: str | None = None
+    status: str
+    checked_in_at: datetime | None = None
+    can_view_entry_pass: bool = False
+
+
+class CheckInResponse(BaseModel):
+    message: str
+    booking_code: str
+    status: str
+    checked_in_at: datetime
+    payment_status: str = "PAID"
+
+
+class OwnerBookingOut(BaseModel):
+    id: int
+    booking_code: str
+    slot_id: int
+    facility_id: int
+    facility_name: str | None = None
+    venue_id: int
+    venue_name: str | None = None
+    customer_name: str | None = None
+    customer_phone: str | None = None
+    slot_date: date | None = None
+    start_time: time | None = None
+    end_time: time | None = None
+    booking_source: str
+    amount_paise: int
+    status: str
+    payment_method: str
+    payment_status: str
+    checked_in_at: datetime | None = None
+    cancellation_reason: str | None = None
+    cancelled_by: str | None = None
+
+
+class OwnerBookingsSummary(BaseModel):
+    online_paid_total: int = 0
+    venue_paid_total: int = 0
+    venue_pending_total: int = 0
+    refunds_due_total: int = 0
+    open_disputes_count: int = 0
+    no_show_count: int = 0
+    cancelled_count: int = 0
+
+
+class OwnerBookingsResponse(BaseModel):
+    items: list[OwnerBookingOut]
+    total: int
+    limit: int
+    offset: int
+    summary: OwnerBookingsSummary
+
+
+class OwnerBookingActionRequest(BaseModel):
+    reason: str | None = Field(default=None, max_length=300)
+
+
+class MarkRefundedRequest(BaseModel):
+    refund_reference: str | None = Field(default=None, max_length=100)
+    utr: str | None = Field(default=None, max_length=100)
+
+
+class WalkInBookingRequest(BaseModel):
+    customer_name: str = Field(min_length=1, max_length=100)
+    customer_phone: str | None = Field(default=None, max_length=20)
+    booking_source: Literal["WALK_IN", "PHONE", "EXTERNAL"] = "WALK_IN"
+    paid_at_venue: bool = False
+
+
+class CustomerCancelRequest(BaseModel):
+    reason: str | None = Field(default=None, max_length=300)
+
+
+class RescheduleRequest(BaseModel):
+    slot_id: int
+
+
+class RescheduleOut(BookingOut):
+    refund_amount_paise: int = 0
+    topup_amount_paise: int = 0
+    topup_gateway_order_id: str | None = None
+    refund_dispute_id: int | None = None
+
+
+class CancelBookingOut(BookingOut):
+    refund_amount_paise: int = 0
+    refund_dispute_id: int | None = None
+
+
+class RefundDisputeCreateRequest(BaseModel):
+    reason: str = Field(min_length=1, max_length=300)
+
+
+class RefundDisputeOut(BaseModel):
+    id: int
+    booking_id: int
+    booking_code: str
+    venue_id: int
+    amount_paise: int
+    status: str
+    reason: str | None = None
+    resolution_note: str | None = None
+    created_at: datetime
+    resolved_at: datetime | None = None
+
+
+class RefundDisputeResolveRequest(BaseModel):
+    resolution_note: str | None = Field(default=None, max_length=300)

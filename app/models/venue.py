@@ -1,0 +1,172 @@
+from datetime import date, datetime
+from decimal import Decimal
+
+from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Index, Integer, Numeric, String, Text
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.core.database import Base
+from app.models.user import utc_now
+
+
+class Venue(Base):
+    __tablename__ = "venues"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    owner_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(150), nullable=False)
+    venue_code: Mapped[str] = mapped_column(String(20), unique=True, index=True, nullable=False)
+    address: Mapped[str] = mapped_column(String(300), nullable=False)
+    city: Mapped[str] = mapped_column(String(100), index=True, nullable=False)
+    latitude: Mapped[float | None] = mapped_column(Float, index=True, nullable=True)
+    longitude: Mapped[float | None] = mapped_column(Float, index=True, nullable=True)
+    google_maps_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    business_category: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    registration_number: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    # Guided onboarding: venue kind, up to 5 relative photo URLs, and house rules.
+    venue_type: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    photos_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    house_rules: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_verified: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+    contact_phone: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    contact_phone_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    payout_mode: Mapped[str] = mapped_column(
+        String(30), default="gateway_direct", server_default="gateway_direct", nullable=False
+    )
+    gateway_linked_account_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    owner_upi_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    is_paid_active: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    suspension_reason: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    included_facilities_quota: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    paid_extra_facilities: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    # Number of distinct active facility categories included in the plan.
+    max_facilities: Mapped[int] = mapped_column(
+        Integer, default=3, server_default="3", nullable=False
+    )
+    owner_cancellation_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    followup_recall_days: Mapped[int] = mapped_column(
+        Integer, default=15, server_default="15", nullable=False
+    )
+    # JSON-encoded overrides for the four follow-up message templates. NULL means defaults.
+    followup_templates_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class Facility(Base):
+    __tablename__ = "facilities"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    venue_id: Mapped[int] = mapped_column(Integer, ForeignKey("venues.id"), index=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(150), nullable=False)
+    sport_or_category: Mapped[str] = mapped_column(String(80), nullable=False)
+    # Sport/department/service group used for WhatsApp category selection and UI grouping.
+    category: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    is_paid_booking: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    price_per_slot_paise: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    slot_duration_minutes: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
+    payment_mode: Mapped[str] = mapped_column(
+        String(20), default="BOTH", server_default="BOTH", nullable=False
+    )
+    weekend_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class FacilityScheduleLog(Base):
+    """Audit trail for schedule changes made through the bulk facility actions."""
+
+    __tablename__ = "facility_schedule_logs"
+    __table_args__ = (
+        Index("ix_facility_schedule_logs_venue_id", "venue_id"),
+        Index("ix_facility_schedule_logs_facility_id", "facility_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    venue_id: Mapped[int] = mapped_column(Integer, ForeignKey("venues.id"), nullable=False)
+    facility_id: Mapped[int] = mapped_column(Integer, ForeignKey("facilities.id"), nullable=False)
+    actor_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    action_type: Mapped[str] = mapped_column(String(40), index=True, nullable=False)
+    date_from: Mapped[date | None] = mapped_column(Date, nullable=True)
+    date_to: Mapped[date | None] = mapped_column(Date, nullable=True)
+    summary: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class VenueStaff(Base):
+    __tablename__ = "venue_staff"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    venue_id: Mapped[int] = mapped_column(Integer, ForeignKey("venues.id"), index=True, nullable=False)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    staff_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    staff_phone: Mapped[str] = mapped_column(String(20), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class PlatformPricingPlan(Base):
+    __tablename__ = "platform_pricing_plans"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    first_venue_paise: Mapped[int] = mapped_column(Integer, default=150000, nullable=False)
+    first_venue_included_facilities: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    additional_venue_paise: Mapped[int] = mapped_column(Integer, default=100000, nullable=False)
+    additional_venue_included_facilities: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
+    extra_facility_paise: Mapped[int] = mapped_column(Integer, default=50000, nullable=False)
+    effective_from: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, index=True, nullable=False
+    )
+    notice_message: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class PaymentTransaction(Base):
+    __tablename__ = "payment_transactions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    venue_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("venues.id"), nullable=True)
+    purpose: Mapped[str] = mapped_column(String(50), nullable=False)
+    gateway_order_id: Mapped[str] = mapped_column(String(100), unique=True, index=True, nullable=False)
+    gateway_payment_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    gateway_linked_account_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    amount_paise: Mapped[int] = mapped_column(Integer, nullable=False)
+    included_facilities_quota: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="created", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class CustomerFollowUpLog(Base):
+    """A follow-up already sent or snoozed for a venue customer."""
+
+    __tablename__ = "customer_followup_logs"
+    __table_args__ = (
+        Index("ix_customer_followup_logs_venue_phone", "venue_id", "customer_phone"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    venue_id: Mapped[int] = mapped_column(Integer, ForeignKey("venues.id"), index=True, nullable=False)
+    customer_phone: Mapped[str] = mapped_column(String(32), nullable=False)
+    trigger_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(10), nullable=False)
+    snooze_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class AdminAuditLog(Base):
+    __tablename__ = "admin_audit_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    admin_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    target_type: Mapped[str] = mapped_column(String(20), index=True, nullable=False)
+    target_id: Mapped[int] = mapped_column(Integer, index=True, nullable=False)
+    action: Mapped[str] = mapped_column(String(20), nullable=False)
+    reason: Mapped[str] = mapped_column(String(300), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)

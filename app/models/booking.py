@@ -1,0 +1,96 @@
+from datetime import date, datetime, time
+
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Index, Integer, String, Time
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.core.database import Base
+from app.models.user import utc_now
+
+
+class Booking(Base):
+    __tablename__ = "bookings"
+    __table_args__ = (
+        Index("ix_bookings_user_slot_date_time", "user_id", "slot_date", "start_time"),
+        Index("ix_bookings_venue_slot_date_status", "venue_id", "slot_date", "status"),
+        Index("ix_bookings_open_game_slot_date", "is_open_game", "slot_date"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    booking_code: Mapped[str] = mapped_column(String(20), unique=True, index=True, nullable=False)
+    # Shared code for a multi-unit, multi-slot cart paid with one ENTRY PASS.
+    cart_group_code: Mapped[str | None] = mapped_column(String(24), index=True, nullable=True)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    slot_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("slots.id"), unique=True, index=True, nullable=False
+    )
+    facility_id: Mapped[int] = mapped_column(Integer, ForeignKey("facilities.id"), index=True, nullable=False)
+    venue_id: Mapped[int] = mapped_column(Integer, ForeignKey("venues.id"), index=True, nullable=False)
+    slot_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    start_time: Mapped[time | None] = mapped_column(Time, nullable=True)
+    customer_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    customer_phone: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    booking_source: Mapped[str] = mapped_column(
+        String(20), default="WEB", server_default="WEB", nullable=False
+    )
+    amount_paise: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), index=True, default="pending_payment", nullable=False)
+    payment_method: Mapped[str] = mapped_column(
+        String(20), default="ONLINE", server_default="ONLINE", nullable=False
+    )
+    payment_status: Mapped[str] = mapped_column(
+        String(20), default="PAID", server_default="PAID", nullable=False
+    )
+    payment_transaction_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("payment_transactions.id"), nullable=True
+    )
+    confirmation_sent_via: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    is_open_game: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False, index=True
+    )
+    players_needed: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    skill_level: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    checked_in_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancellation_reason: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    cancelled_by: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class BookingParticipant(Base):
+    """A player who joined (or left) a booker's open game."""
+
+    __tablename__ = "booking_participants"
+    __table_args__ = (
+        Index("ix_booking_participants_booking_status", "booking_id", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    booking_id: Mapped[int] = mapped_column(Integer, ForeignKey("bookings.id"), index=True, nullable=False)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    player_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    player_phone: Mapped[str] = mapped_column(String(20), nullable=False)
+    status: Mapped[str] = mapped_column(
+        # CANCELLED_BY_HOST is longer than the old 10-char limit.
+        String(20), default="JOINED", server_default="JOINED", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class RefundDispute(Base):
+    """A refund owed to a customer, plus any dispute raised about it."""
+
+    __tablename__ = "refund_disputes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    booking_id: Mapped[int] = mapped_column(Integer, ForeignKey("bookings.id"), index=True, nullable=False)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    venue_id: Mapped[int] = mapped_column(Integer, ForeignKey("venues.id"), index=True, nullable=False)
+    amount_paise: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(20), default="PENDING", server_default="PENDING", nullable=False, index=True
+    )
+    reason: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    resolution_note: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
