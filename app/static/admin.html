@@ -200,6 +200,24 @@
     </section>
 
     <section class="mt-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 class="text-lg font-bold">Refund Disputes &amp; Follow-Ups</h2>
+          <p id="refund-dispute-summary" class="mt-1 text-xs text-slate-500">Private Super Admin mediation view.</p>
+        </div>
+        <button id="refresh-refund-disputes" type="button" class="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50">Refresh</button>
+      </div>
+      <div class="mt-3 overflow-x-auto">
+        <table class="w-full text-left text-sm">
+          <thead class="text-xs uppercase tracking-wider text-slate-400">
+            <tr><th class="py-2 pr-3">Booking</th><th class="py-2 pr-3">Venue / Customer</th><th class="py-2 pr-3">Refund</th><th class="py-2 pr-3">Status</th><th class="py-2 text-right">Actions</th></tr>
+          </thead>
+          <tbody id="refund-dispute-rows" class="divide-y divide-slate-100"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="mt-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
       <h2 class="text-lg font-bold">Recent Admin Actions</h2>
       <div class="mt-3 overflow-x-auto">
         <table class="w-full text-left text-sm">
@@ -212,7 +230,7 @@
     </section>
   </main>
 
-  <script src="/static/app.js?v=30"></script>
+  <script src="/static/app.js?v=32"></script>
   <script>
     (function () {
       var form = document.getElementById('pricing-form');
@@ -230,6 +248,8 @@
       var invoiceMonth = document.getElementById('invoice-month');
       var invoiceRows = document.getElementById('invoice-rows');
       var invoiceSummary = document.getElementById('invoice-summary');
+      var refundDisputeRows = document.getElementById('refund-dispute-rows');
+      var refundDisputeSummary = document.getElementById('refund-dispute-summary');
       var GST_STATES = [
         ['01', 'Jammu & Kashmir'], ['02', 'Himachal Pradesh'], ['03', 'Punjab'], ['04', 'Chandigarh'],
         ['05', 'Uttarakhand'], ['06', 'Delhi'], ['07', 'Rajasthan'], ['08', 'Uttar Pradesh'],
@@ -540,6 +560,41 @@
         }
       }
 
+      function refundStatusBadge(status) {
+        var s = String(status || '').toUpperCase();
+        if (s === 'REFUND_DISPUTED') return '<span class="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700">Disputed</span>';
+        if (s === 'REFUNDED') return '<span class="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700">Refunded</span>';
+        if (s === 'REFUND_DUE' || s === 'PARTIAL_REFUND_DUE') return '<span class="rounded-full bg-rose-50 px-2 py-0.5 text-xs font-medium text-rose-700">Refund Due</span>';
+        return '<span class="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">' + EZB.esc(s || '?') + '</span>';
+      }
+
+      async function loadRefundDisputes() {
+        try {
+          var items = await EZB.api('/api/v1/admin/refund-disputes');
+          refundDisputeSummary.textContent = items.length + ' open refund dispute/follow-up' + (items.length === 1 ? '' : 's') + '. Private Super Admin mediation view.';
+          if (!items.length) {
+            refundDisputeRows.innerHTML = '<tr><td colspan="5" class="py-3 text-sm text-slate-400">No open refund disputes.</td></tr>';
+            return;
+          }
+          refundDisputeRows.innerHTML = items.map(function (item) {
+            var ref = 'EZB-' + String(item.booking_code || '');
+            var support = item.customer_refund_upi || item.customer_phone || '?';
+            return '<tr>' +
+              '<td class="py-3 pr-3 align-top"><p class="font-mono text-xs font-semibold text-slate-900">' + EZB.esc(item.booking_code || '') + '</p><p class="text-[11px] text-slate-500">' + EZB.esc(ref) + '</p></td>' +
+              '<td class="py-3 pr-3 align-top"><p class="font-medium text-slate-900">' + EZB.esc(item.venue_name || 'Venue') + '</p><p class="text-xs text-slate-500">' + EZB.esc(item.customer_name || item.customer_phone || 'Customer') + '</p><p class="text-[11px] text-slate-400">' + EZB.esc(item.customer_phone || '') + '</p></td>' +
+              '<td class="py-3 pr-3 align-top"><p class="font-semibold text-slate-900">' + EZB.esc(EZB.money(item.amount_paise || 0)) + '</p><p class="text-[11px] text-slate-500">To: <span class="font-mono">' + EZB.esc(support) + '</span></p><p class="text-[11px] text-slate-500">UTR: <span class="font-mono">' + EZB.esc(item.upi_utr || item.refund_reference || '?') + '</span></p>' + (item.refund_escalation_note ? '<p class="mt-1 text-[11px] text-amber-700">Note: ' + EZB.esc(item.refund_escalation_note) + '</p>' : '') + '</td>' +
+              '<td class="py-3 pr-3 align-top">' + refundStatusBadge(item.refund_status || item.payment_status) + '</td>' +
+              '<td class="py-3 text-right align-top"><div class="flex justify-end gap-2">' +
+                '<button type="button" data-refund-resolve="' + EZB.esc(item.booking_code || '') + '" data-mode="note" class="rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50">Save Note</button>' +
+                '<button type="button" data-refund-resolve="' + EZB.esc(item.booking_code || '') + '" data-mode="refund" class="rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-700">Mark Refunded</button>' +
+              '</div></td>' +
+            '</tr>';
+          }).join('');
+        } catch (error) {
+          refundDisputeRows.innerHTML = '<tr><td colspan="5" class="py-3 text-sm text-rose-600">' + EZB.esc(error.message) + '</td></tr>';
+        }
+      }
+
       async function load() {
         try {
           var pricing = await EZB.api('/admin/pricing');
@@ -549,6 +604,7 @@
           fillForm(pricing.current_plan);
           await loadOverview();
           await loadInvoices();
+          await loadRefundDisputes();
         } catch (error) {
           EZB.toast(error.message);
         }
@@ -590,7 +646,38 @@
         loadOverview().catch(function (error) { EZB.toast(error.message); });
       });
 
+      document.getElementById('refresh-refund-disputes').addEventListener('click', function () {
+        loadRefundDisputes().catch(function (error) { EZB.toast(error.message); });
+      });
+
       document.addEventListener('click', async function (event) {
+        var refundResolve = event.target.closest('[data-refund-resolve]');
+        if (refundResolve) {
+          var code = refundResolve.getAttribute('data-refund-resolve');
+          var mode = refundResolve.getAttribute('data-mode');
+          var note = window.prompt('Mediation note (optional):', '');
+          if (note === null) return;
+          var payload = { resolution_note: (note || '').trim() || null, mark_refunded: mode === 'refund' };
+          if (mode === 'refund') {
+            var reference = window.prompt('Refund UTR / reference (12-char UTR or rfnd_...):', '');
+            if (reference === null) return;
+            reference = (reference || '').trim();
+            if (!reference) { EZB.toast('Refund reference is required.'); return; }
+            payload.refund_reference = reference;
+          }
+          try {
+            await EZB.api('/api/v1/admin/refund-disputes/' + encodeURIComponent(code) + '/resolve', {
+              method: 'POST',
+              body: JSON.stringify(payload),
+            });
+            EZB.toast(mode === 'refund' ? 'Refund marked as paid.' : 'Mediation note saved.', 'success');
+            await loadRefundDisputes();
+            await loadOverview();
+          } catch (error) {
+            EZB.toast(error.message);
+          }
+          return;
+        }
         var expandButton = event.target.closest('[data-expand]');
         if (expandButton) {
           var expandId = String(expandButton.getAttribute('data-expand'));

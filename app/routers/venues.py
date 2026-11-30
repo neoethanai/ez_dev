@@ -114,6 +114,7 @@ def get_venue_by_code(venue_code: str, db: Session = Depends(get_db)) -> PublicV
                 payment_mode=getattr(facility, "payment_mode", "BOTH") or "BOTH",
                 weekend_price=getattr(facility, "weekend_price", None),
                 is_active=facility.is_active,
+                allow_player_joins=bool(getattr(facility, "allow_player_joins", True)),
             )
             for facility in facilities
         ],

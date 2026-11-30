@@ -22,6 +22,7 @@ from app.schemas.booking import (
     OpenGameActionOut,
     OpenGameOut,
     OpenGameUpdate,
+    RaiseRefundDisputeRequest,
     RefundDisputeCreateRequest,
     RefundDisputeOut,
     RescheduleOut,
@@ -228,6 +229,18 @@ def reschedule_booking(
 def raise_refund_dispute(
     booking_code: str,
     payload: RefundDisputeCreateRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> RefundDisputeOut:
+    return booking_service.raise_refund_dispute(
+        db=db, user=current_user, booking_code=booking_code, payload=payload
+    )
+
+
+@router.post("/api/v1/public/bookings/{booking_code}/raise-refund-dispute", response_model=RefundDisputeOut)
+def raise_public_refund_dispute(
+    booking_code: str,
+    payload: RaiseRefundDisputeRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> RefundDisputeOut:

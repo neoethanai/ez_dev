@@ -396,6 +396,119 @@ def test_owner_staff_routes_are_registered() -> None:
     assert not missing, f"Missing owner staff routes: {missing}"
 
 
+def test_player_join_defaults_and_ticket_fields(client: TestClient) -> None:
+    """Sports units allow joins, appointment units do not, and tickets expose it."""
+    from datetime import date, timedelta
+
+    owner_token = _register_and_login(client, "+919900000201", "owner")
+    user_token = _register_and_login(client, "+919900000202", "user")
+    owner_headers = {"Authorization": f"Bearer {owner_token}"}
+    user_headers = {"Authorization": f"Bearer {user_token}"}
+
+    venue = client.post(
+        "/venues",
+        json={
+            "name": "Player Join Smoke Venue",
+            "city": "Pune",
+            "address": "1 Smoke Road",
+            "contact_phone": "+919900000201",
+        },
+        headers=owner_headers,
+    )
+    assert venue.status_code == 201, venue.text
+    venue_id = venue.json()["id"]
+    pay = client.post(f"/venues/{venue_id}/pay-registration", headers=owner_headers)
+    if pay.status_code == 201 and pay.json().get("gateway_order_id"):
+        client.post(f"/payments/mock-confirm/{pay.json()['gateway_order_id']}")
+
+    def _facility(name: str, category: str) -> dict:
+        response = client.post(
+            f"/venues/{venue_id}/facilities",
+            json={
+                "name": name,
+                "sport_or_category": category,
+                "category": category,
+                "is_paid_booking": False,
+                "price_per_slot_paise": 0,
+                "slot_duration_minutes": 60,
+                "payment_mode": "BOTH",
+            },
+            headers=owner_headers,
+        )
+        assert response.status_code == 201, response.text
+        return response.json()
+
+    sports = _facility("Court 1", "Badminton")
+    private = _facility("Consult Room 1", "Dental")
+    assert sports["allow_player_joins"] is True
+    assert private["allow_player_joins"] is False
+
+    patched = client.patch(
+        f"/venues/{venue_id}/facilities/{private['id']}",
+        json={"allow_player_joins": True},
+        headers=owner_headers,
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["allow_player_joins"] is True
+    client.patch(
+        f"/venues/{venue_id}/facilities/{private['id']}",
+        json={"allow_player_joins": False},
+        headers=owner_headers,
+    )
+
+    bulk = client.patch(
+        f"/api/v1/venues/{venue_id}/categories/bulk-update",
+        json={"category": "Badminton", "allow_player_joins": False},
+        headers=owner_headers,
+    )
+    assert bulk.status_code == 200, bulk.text
+    client.patch(
+        f"/api/v1/venues/{venue_id}/categories/bulk-update",
+        json={"category": "Badminton", "allow_player_joins": True},
+        headers=owner_headers,
+    )
+
+    tomorrow = (date.today() + timedelta(days=1)).isoformat()
+    tickets: dict[str, dict] = {}
+    booking_ids: dict[str, int] = {}
+    for key, facility in (("sports", sports), ("private", private)):
+        generated = client.post(
+            f"/facilities/{facility['id']}/slots/generate",
+            json={
+                "start_date": tomorrow,
+                "end_date": tomorrow,
+                "open_time": "09:00",
+                "close_time": "10:00",
+            },
+            headers=owner_headers,
+        )
+        assert generated.status_code == 201, generated.text
+        slot_id = generated.json()["slots"][0]["id"]
+        booked = client.post(
+            "/bookings",
+            json={"slot_id": slot_id, "payment_method": "PAY_AT_VENUE"},
+            headers=user_headers,
+        )
+        assert booked.status_code == 201, booked.text
+        booking_ids[key] = int(booked.json()["id"])
+        ticket = client.get(f"/bookings/{booked.json()['booking_code']}/ticket")
+        assert ticket.status_code == 200, ticket.text
+        tickets[key] = ticket.json()
+
+    assert tickets["sports"]["allow_player_joins"] is True
+    assert tickets["sports"]["participants"] == []
+    assert tickets["private"]["allow_player_joins"] is False
+    assert tickets["private"]["participants"] == []
+
+    blocked = client.post(
+        f"/bookings/{booking_ids['private']}/open-game",
+        json={"is_open_game": True, "players_needed": 2},
+        headers=user_headers,
+    )
+    assert blocked.status_code == 409, blocked.text
+    assert "Player joins are disabled" in blocked.json()["detail"]
+
+
 def test_frontend_api_calls_match_registered_routes() -> None:
     calls = _frontend_api_calls()
     assert calls, "No frontend API calls were extracted; the audit is not running."

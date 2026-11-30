@@ -1066,6 +1066,9 @@
     slotsBox.addEventListener('click', async function (event) {
       var button = event.target.closest('[data-slot-id]');
       if (!button) return;
+      var slotLabel = (button.textContent || '').trim();
+      var reconfirm = window.confirm('Reschedule this booking to ' + (dateInput.value || 'the selected date') + ' at ' + slotLabel + '?\n\nRefunds or top-ups, if any, will be handled after this change.');
+      if (!reconfirm) return;
       button.disabled = true;
       try {
         var result = await api('/bookings/' + encodeURIComponent(booking.booking_code) + '/reschedule', {
@@ -1075,7 +1078,7 @@
         if (result.topup_gateway_order_id) {
           topupOrderId = result.topup_gateway_order_id;
           payBox.classList.remove('hidden');
-          toast('Pay the ₹' + (result.topup_amount_paise / 100).toFixed(2) + ' difference to confirm.', 'success');
+          toast('Pay the difference to confirm the new slot.', 'success');
         } else {
           done();
         }
@@ -1148,6 +1151,87 @@
     return overlay;
   }
 
+  function _isPaidBooking(booking) {
+    var amount = Number(booking && (booking.amount_paise != null ? booking.amount_paise : booking.price_paise) || 0);
+    var ps = String((booking && (booking.payment_status || booking.status)) || '').toUpperCase();
+    return amount > 0 && ['PAID','REFUND_DUE','PARTIAL_REFUND_DUE','REFUNDED','REFUND_DISPUTED','PAYMENT_CLAIMED'].indexOf(ps) >= 0;
+  }
+
+  function openCancelBookingModal(booking, options) {
+    var opts = options || {};
+    var paid = _isPaidBooking(booking);
+    var defaultUpi = String((booking && (booking.customer_refund_upi || session().phone)) || '').trim();
+    var overlay = document.createElement('div');
+    overlay.className = 'fixed inset-0 z-[75] hidden items-center justify-center bg-slate-900/50 p-4';
+    overlay.innerHTML =
+      '<div class="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl space-y-3 text-slate-900">' +
+        '<h3 class="text-lg font-bold">Cancel Booking</h3>' +
+        '<p class="text-xs text-slate-500">This will release your slot. Refunds, if applicable, are handled by the venue after confirmation.</p>' +
+        '<label class="block text-xs font-semibold uppercase tracking-wide text-slate-500" for="ezb-cancel-reason">Reason</label>' +
+        '<textarea id="ezb-cancel-reason" maxlength="300" rows="3" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" placeholder="Why are you cancelling?"></textarea>' +
+        (paid
+          ? '<div class="rounded-xl border border-amber-200 bg-amber-50 p-3 space-y-2">' +
+              '<p class="text-xs font-semibold text-amber-900">Refund UPI ID</p>' +
+              '<p class="text-[11px] text-amber-800">If a refund is due, the venue will send it to this UPI ID. Your registered mobile is prefilled as a hint.</p>' +
+              '<input id="ezb-cancel-refund-upi" maxlength="100" class="w-full rounded-lg border border-amber-300 bg-white px-3 py-2 text-sm" value="' + esc(defaultUpi) + '" placeholder="name@bank or mobile@upi">' +
+            '</div>'
+          : '') +
+        '<label class="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">' +
+          '<input id="ezb-cancel-confirm" type="checkbox" class="mt-0.5 accent-rose-600">' +
+          '<span>I understand this cancellation is deliberate and I want to continue.</span>' +
+        '</label>' +
+        '<div class="flex justify-end gap-2 pt-1">' +
+          '<button data-cancel-close type="button" class="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-600">Keep Booking</button>' +
+          '<button data-cancel-submit type="button" class="rounded-lg bg-rose-600 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50" disabled>Confirm Cancel</button>' +
+        '</div>' +
+      '</div>';
+    document.body.appendChild(overlay);
+    overlay.classList.remove('hidden');
+    overlay.classList.add('flex');
+    var confirmBox = overlay.querySelector('#ezb-cancel-confirm');
+    var submitBtn = overlay.querySelector('[data-cancel-submit]');
+    var close = function () { overlay.remove(); };
+    confirmBox.addEventListener('change', function () { submitBtn.disabled = !confirmBox.checked; });
+    overlay.querySelector('[data-cancel-close]').addEventListener('click', close);
+    overlay.addEventListener('click', function (event) { if (event.target === overlay) close(); });
+    submitBtn.addEventListener('click', async function () {
+      if (!confirmBox.checked) return;
+      var reason = (overlay.querySelector('#ezb-cancel-reason').value || '').trim() || 'Cancelled by customer';
+      var refundUpiInput = overlay.querySelector('#ezb-cancel-refund-upi');
+      var customerRefundUpi = refundUpiInput ? (refundUpiInput.value || '').trim() : '';
+      submitBtn.disabled = true;
+      try {
+        var result = await api('/bookings/' + encodeURIComponent(booking.booking_code) + '/cancel', {
+          method: 'POST',
+          body: JSON.stringify({ reason: reason, customer_refund_upi: customerRefundUpi || null }),
+        });
+        close();
+        var msg = 'Booking cancelled.';
+        if (Number(result.refund_amount_paise || 0) > 0) msg = 'Booking cancelled. Refund is marked as due.';
+        toast(msg, 'success');
+        if (typeof opts.onSuccess === 'function') opts.onSuccess(result);
+      } catch (error) {
+        toast(error.message);
+        submitBtn.disabled = !confirmBox.checked;
+      }
+    });
+    return overlay;
+  }
+
+  async function raiseRefundDispute(booking, options) {
+    var opts = options || {};
+    var note = window.prompt('Describe the refund issue (optional):', 'Refund not received');
+    if (note === null) return null;
+    var payload = { note: (note || '').trim() || 'Refund not received', reason: (note || '').trim() || 'Refund not received' };
+    var result = await api('/api/v1/public/bookings/' + encodeURIComponent(booking.booking_code) + '/raise-refund-dispute', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    toast('Refund follow-up submitted.', 'success');
+    if (typeof opts.onSuccess === 'function') opts.onSuccess(result);
+    return result;
+  }
+
   window.EZB = {
     api: api,
     apiFetch: api,
@@ -1166,12 +1250,14 @@
     money: money,
     mountPhoneInput: mountPhoneInput,
     openAuthModal: openAuthModal,
+    openCancelBookingModal: openCancelBookingModal,
     openEditNameModal: openEditNameModal,
     openFollowupWhatsApp: openFollowupWhatsApp,
     openRescheduleModal: openRescheduleModal,
     parsePhone: parsePhone,
     paymentLabel: paymentLabel,
     playNewBookingChime: playNewBookingChime,
+    raiseRefundDispute: raiseRefundDispute,
     renderIdentityPill: renderIdentityPill,
     saveSession: saveSession,
     session: session,

@@ -497,6 +497,7 @@
       </div>
       <label class="flex items-center gap-2 text-sm"><input id="facility-edit-paid" type="checkbox" class="rounded border-slate-300"> Paid booking</label>
       <label class="flex items-center gap-2 text-sm"><input id="facility-edit-active" type="checkbox" class="rounded border-slate-300"> Active</label>
+      <label class="flex items-center gap-2 text-sm"><input id="facility-edit-player-joins" type="checkbox" class="rounded border-slate-300"> Allow Player Joins</label>
       <div class="flex justify-end gap-2 pt-1">
         <button id="facility-edit-cancel" type="button" class="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold">Cancel</button>
         <button id="facility-edit-save" type="button" class="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white">Save</button>
@@ -522,7 +523,7 @@
     <img id="photo-lightbox-img" src="" alt="Venue photo preview" class="rounded-xl shadow-2xl">
   </div>
 
-  <script src="/static/app.js?v=30"></script>
+  <script src="/static/app.js?v=32"></script>
 
   <script>
   (function () {
@@ -1102,7 +1103,25 @@
 
     // ---------- BOOKINGS TAB ----------
     function isRefundDue(b) {
-      return b.payment_status === 'REFUND_DUE' || b.payment_status === 'PARTIAL_REFUND_DUE';
+      var ps = String(b.payment_status || '').toUpperCase();
+      return ps === 'REFUND_DUE' || ps === 'PARTIAL_REFUND_DUE' || ps === 'REFUND_DISPUTED';
+    }
+
+    async function copyTextValue(value, label) {
+      var text = String(value || '').trim();
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        EZB.toast((label || 'Copied') + ' copied.', 'success');
+      } catch (err) {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        EZB.toast((label || 'Copied') + ' copied.', 'success');
+      }
     }
 
     function csvCell(value) {
@@ -1113,13 +1132,14 @@
       if (!state.bookings.length) { EZB.toast('No bookings to export.'); return; }
       var rows = [[
         'Booking Code', 'Customer', 'Phone', 'Date', 'Start', 'End', 'Facility',
-        'Status', 'Payment Method', 'Payment Status', 'Amount (₹)'
+        'Status', 'Payment Method', 'Payment Status', 'Amount (₹)', 'Refund To', 'Refund Reference'
       ]];
       state.bookings.forEach(function(b){
         rows.push([
           b.booking_code, b.customer_name, b.customer_phone, b.slot_date,
           b.start_time, b.end_time, b.facility_name, b.status,
-          b.payment_method, b.payment_status, money(b.amount_paise || 0)
+          b.payment_method, b.payment_status, money(b.amount_paise || 0),
+          b.customer_refund_upi || b.customer_phone || '', b.refund_reference || ''
         ]);
       });
       var csv = '\ufeff' + rows.map(function(row){ return row.map(csvCell).join(','); }).join('\r\n');
@@ -1133,6 +1153,7 @@
     }
 
     function bookingRow(b) {
+      var ps = String(b.payment_status || '').toUpperCase();
       var claimed = String(b.status || '').toUpperCase() === 'PAYMENT_CLAIMED';
       var statusColor = claimed ? 'text-emerald-700' : b.status === 'confirmed' ? 'text-emerald-600' : b.status === 'CANCELLED' ? 'text-rose-600' : b.status === 'NO_SHOW' ? 'text-amber-600' : 'text-slate-600';
       var payLabel = EZB.paymentLabel(b);
@@ -1141,6 +1162,19 @@
       var canClose = !claimed && b.status !== 'CANCELLED' && b.status !== 'NO_SHOW';
       var canRefund = isRefundDue(b);
       var checkoutCode = b.cart_group_code || b.booking_code;
+      var refundTo = b.customer_refund_upi || b.customer_phone || '';
+      var refundInfo = '';
+      if (canRefund) {
+        refundInfo = '<div class="w-full rounded-lg ' + (ps === 'REFUND_DISPUTED' ? 'bg-amber-50 text-amber-900' : 'bg-rose-50 text-rose-900') + ' px-3 py-2 text-xs">' +
+          '<p class="font-bold">' + (ps === 'REFUND_DISPUTED' ? 'Refund dispute / follow-up' : 'Refund due') + ' · ' + money(b.amount_paise || 0) + '</p>' +
+          '<p class="mt-0.5">Paid via ' + esc(b.payment_method || 'ONLINE') + ' • Ref: EZB-' + esc(checkoutCode) + (b.upi_utr ? ' • UTR: ' + esc(b.upi_utr) : '') + '</p>' +
+          '<p class="mt-0.5">Refund To: <span class="font-mono font-semibold">' + esc(refundTo || '—') + '</span>' +
+          (refundTo ? ' <button data-action="copy-refund-to" data-copy="' + esc(refundTo) + '" class="ml-1 rounded border border-current px-1.5 py-0.5 text-[10px] font-semibold">Copy</button>' : '') +
+          '</p>' +
+          (b.refund_reference ? '<p class="mt-0.5">Owner UTR/Reference: <span class="font-mono font-semibold">' + esc(b.refund_reference) + '</span></p>' : '') +
+          (b.refund_escalation_note ? '<p class="mt-0.5">Customer note: ' + esc(b.refund_escalation_note) + '</p>' : '') +
+        '</div>';
+      }
       var claimDetails = claimed
         ? '<div class="w-full rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-900">' +
             '<p class="font-bold">Payment claim received · Ref: EZB-' + esc(checkoutCode) + '</p>' +
@@ -1167,6 +1201,7 @@
           (b.checked_in_at ? '<span class="text-[11px] text-slate-500">Checked in</span>' : '') +
         '</div>' +
         claimDetails +
+        refundInfo +
         (b.cancellation_reason ? '<p class="w-full text-xs text-rose-600">Reason: '+esc(b.cancellation_reason)+'</p>' : '') +
       '</div>';
     }
@@ -1303,6 +1338,8 @@
     }
 
     $('owner-bookings').addEventListener('click', async function(e){
+      var copyBtn = e.target.closest('[data-action="copy-refund-to"]');
+      if (copyBtn) { await copyTextValue(copyBtn.dataset.copy, 'Refund UPI'); return; }
       var btn = e.target.closest('[data-action]'); if(!btn) return;
       var id = btn.dataset.id; var action = btn.dataset.action;
       try {
@@ -1322,9 +1359,17 @@
         }
         else if (action === 'cancel') { var reason = await promptReason('Cancel booking reason'); if(!reason) return; await EZB.api('/api/v1/owner/bookings/' + id + '/cancel', { method:'POST', body: JSON.stringify({reason: reason}) }); }
         else if (action === 'markrefunded') {
-          var reference = prompt('Refund UTR / reference (optional)');
+          var booking = state.bookings.find(function(item){ return String(item.id) === String(id); });
+          var existing = booking && booking.refund_reference ? String(booking.refund_reference) : '';
+          var reference = prompt('Refund UTR / reference ID (required, 12-char UTR or rfnd_...):', existing);
           if (reference === null) return;
-          await EZB.api('/api/v1/owner/bookings/' + id + '/mark-refunded', { method:'POST', body: JSON.stringify({ refund_reference: reference.trim() }) });
+          reference = String(reference || '').trim();
+          if (!reference) { EZB.toast('Refund reference is required.'); return; }
+          var autoRazorpay = false;
+          if (booking && ['ONLINE','RAZORPAY'].indexOf(String(booking.payment_method || '').toUpperCase()) >= 0) {
+            autoRazorpay = confirm('Issue Razorpay auto-refund for this payment? Click OK for auto refund, Cancel to record manual UTR only.');
+          }
+          await EZB.api('/api/v1/owner/bookings/' + id + '/mark-refunded', { method:'POST', body: JSON.stringify({ refund_reference: reference, auto_razorpay_refund: autoRazorpay }) });
         }
         EZB.toast('Updated.', 'success');
         loadBookings(true);
@@ -1943,6 +1988,7 @@
       var duration = uniformValue(group.items, function(f){ return String(f.slot_duration_minutes || 60); });
       var mode = uniformValue(group.items, function(f){ return bookingModeFromPayment(f.payment_mode); }) || 'BOTH';
       var paid = group.items.every(function(f){ return f.is_paid_booking !== false; });
+      var joins = group.items.every(function(f){ return f.allow_player_joins !== false; });
       return '<form data-category-bulk data-venue="'+venueId+'" data-category="'+esc(group.label)+'" class="mb-3 rounded-xl border border-indigo-200 bg-white p-3 shadow-sm">' +
         '<div class="flex flex-wrap items-center justify-between gap-2"><p class="text-xs font-bold uppercase tracking-wide text-indigo-800">Bulk Edit Pricing &amp; Rules</p>' +
           '<p class="text-[11px] text-slate-500">Applies to all '+group.items.length+' '+esc(group.label)+' units</p></div>' +
@@ -1952,6 +1998,7 @@
           '<label class="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Duration (min)<input name="duration" type="number" min="15" max="1440" value="'+esc(duration)+'" placeholder="Keep current" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-normal normal-case tracking-normal text-slate-900"></label>' +
           '<label class="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Booking Mode<select name="booking_mode" class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-normal normal-case tracking-normal text-slate-900"><option value="BOTH"'+(mode==='BOTH'?' selected':'')+'>Both</option><option value="ONLINE"'+(mode==='ONLINE'?' selected':'')+'>Online</option><option value="WALK_IN"'+(mode==='WALK_IN'?' selected':'')+'>Walk-in</option></select></label>' +
           '<label class="flex items-center gap-2 text-xs font-semibold text-slate-600"><input name="is_paid_booking" type="checkbox"'+(paid?' checked':'')+' class="rounded border-slate-300"> Paid / Free</label>' +
+          '<label class="flex items-center gap-2 text-xs font-semibold text-slate-600"><input name="allow_player_joins" type="checkbox"'+(joins?' checked':'')+' class="rounded border-slate-300"> Allow Player Joins</label>' +
           '<label class="flex items-center gap-2 text-xs font-semibold text-slate-600"><input name="update_existing_available_slots" type="checkbox" checked class="rounded border-slate-300"> Also update existing available slots</label>' +
         '</div>' +
         '<div class="mt-2 flex flex-wrap items-center justify-between gap-2"><p class="text-[11px] text-slate-500">Blank price or duration keeps the current value. Existing paid slots are not touched.</p>' +
@@ -1974,6 +2021,7 @@
         '<label class="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Duration (min)<input name="duration" type="number" min="15" max="1440" value="'+esc(f.slot_duration_minutes || 60)+'" class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-normal normal-case tracking-normal text-slate-900"></label>' +
         '<label class="flex items-center gap-2 text-xs font-semibold text-slate-600"><input name="is_paid_booking" type="checkbox"'+(f.is_paid_booking?' checked':'')+' class="rounded border-slate-300"> Paid</label>' +
         '<label class="flex items-center gap-2 text-xs font-semibold text-slate-600"><input name="is_active" type="checkbox"'+(f.is_active!==false?' checked':'')+' class="rounded border-slate-300"> Active</label>' +
+        '<label class="flex items-center gap-2 text-xs font-semibold text-slate-600"><input name="allow_player_joins" type="checkbox"'+(f.allow_player_joins!==false?' checked':'')+' class="rounded border-slate-300"> Allow Player Joins</label>' +
         '<div class="flex justify-end gap-2 sm:col-span-2"><button type="button" data-cancel-facility-edit="'+f.id+'" class="rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-semibold">Cancel</button>' +
           '<button type="submit" class="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white">Save</button></div>' +
       '</form>';
@@ -1994,7 +2042,7 @@
           return '<div data-facility-card="'+f.id+'" class="rounded-lg border border-slate-200 p-2.5">' +
             '<div class="flex flex-wrap items-center justify-between gap-2">' +
               '<div class="min-w-0"><p class="font-semibold text-sm">'+esc(f.name)+'</p>' +
-              '<p class="text-xs text-slate-500">'+(f.is_paid_booking?money(f.price_per_slot_paise):'Free')+' — '+f.slot_duration_minutes+'m — '+esc(f.payment_mode||'BOTH')+(f.weekend_price!=null?' — Wknd ₹'+(Number(f.weekend_price)/100).toFixed(2):'')+(f.is_active===false?' — Inactive':'')+'</p></div>' +
+              '<p class="text-xs text-slate-500">'+(f.is_paid_booking?money(f.price_per_slot_paise):'Free')+' — '+f.slot_duration_minutes+'m — '+esc(f.payment_mode||'BOTH')+(f.weekend_price!=null?' — Wknd ₹'+(Number(f.weekend_price)/100).toFixed(2):'')+(f.allow_player_joins===false?' — Appointments':' — Open Games')+(f.is_active===false?' — Inactive':'')+'</p></div>' +
               (state.isStaff ? '' : '<div class="flex shrink-0 gap-2">' +
                 '<button type="button" data-toggle-facility-edit="'+f.id+'" class="rounded-lg border border-slate-300 px-2 py-1 text-xs font-semibold">Edit</button>' +
                 (f.is_active === false
@@ -2293,6 +2341,7 @@
       $('facility-edit-weekend').value = f.weekend_price == null ? '' : (Number(f.weekend_price) / 100).toFixed(2);
       $('facility-edit-paid').checked = !!f.is_paid_booking;
       $('facility-edit-active').checked = f.is_active !== false;
+      $('facility-edit-player-joins').checked = f.allow_player_joins !== false;
       showDialog('facility-edit-modal');
     }
 
@@ -2356,7 +2405,8 @@
             payment_mode: $('facility-edit-payment').value,
             weekend_price: wp === '' ? null : Math.round(Number(wp) * 100),
             is_paid_booking: $('facility-edit-paid').checked,
-            is_active: $('facility-edit-active').checked
+            is_active: $('facility-edit-active').checked,
+            allow_player_joins: $('facility-edit-player-joins').checked
           })
         });
         closeDialog('facility-edit-modal');
@@ -2622,6 +2672,7 @@
           category: bulkForm.dataset.category,
           booking_mode: bfd.get('booking_mode') || 'BOTH',
           is_paid_booking: !!bfd.get('is_paid_booking'),
+          allow_player_joins: !!bfd.get('allow_player_joins'),
           update_existing_available_slots: !!bfd.get('update_existing_available_slots')
         };
         if (priceText !== '') body.price_per_slot = Math.round(Number(priceText) * 100);
@@ -2653,7 +2704,8 @@
               price_per_slot_paise: Math.round(Number(inlineForm.querySelector('[name="price"]').value || 0) * 100),
               weekend_price: weekendValue === '' ? null : Math.round(Number(weekendValue) * 100),
               is_paid_booking: !!inlineForm.querySelector('[name="is_paid_booking"]').checked,
-              is_active: !!inlineForm.querySelector('[name="is_active"]').checked
+              is_active: !!inlineForm.querySelector('[name="is_active"]').checked,
+              allow_player_joins: !!inlineForm.querySelector('[name="allow_player_joins"]').checked
             })
           });
           EZB.toast('Unit updated.', 'success');

@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import logging
+import re
 import secrets
 from datetime import date, datetime, time, timedelta
 from typing import Any
@@ -21,6 +22,8 @@ from app.models.slot import Slot
 from app.models.user import User, utc_now
 from app.models.venue import Facility, PaymentTransaction, Venue
 from app.schemas.booking import (
+    AdminRefundDisputeOut,
+    AdminRefundDisputeResolveRequest,
     BookingCreateRequest,
     BookingOut,
     CancelBookingOut,
@@ -34,6 +37,7 @@ from app.schemas.booking import (
     OwnerBookingOut,
     OwnerBookingsResponse,
     OwnerBookingsSummary,
+    RaiseRefundDisputeRequest,
     RefundDisputeCreateRequest,
     RefundDisputeOut,
     RefundDisputeResolveRequest,
@@ -41,6 +45,7 @@ from app.schemas.booking import (
     RescheduleRequest,
     TicketItemOut,
     TicketOut,
+    TicketParticipantOut,
     TicketQrOut,
     WalkInBookingRequest,
 )
@@ -64,8 +69,11 @@ PAYMENT_CLAIMED_STATUS = "PAYMENT_CLAIMED"
 PAYOUT_MODE_GATEWAY_DIRECT = "gateway_direct"
 PAYOUT_MODE_OWNER_UPI = "owner_upi_manual"
 QR_PAYLOAD_PREFIX = "EZZIBOOK"
-REFUND_DUE_STATUSES = ("REFUND_DUE", "PARTIAL_REFUND_DUE")
+REFUND_DUE_STATUSES = ("REFUND_DUE", "PARTIAL_REFUND_DUE", "REFUND_DISPUTED")
 OPEN_DISPUTE_STATUSES = ("PENDING", "DISPUTED")
+REFUND_CONTACT_VISIBLE_STATUSES = ("REFUND_DUE", "PARTIAL_REFUND_DUE", "REFUND_DISPUTED")
+RAZORPAY_REFUND_REFERENCE_RE = re.compile(r"^rfnd_[A-Za-z0-9]+$")
+UTR_REFERENCE_RE = re.compile(r"^[A-Za-z0-9]{12}$")
 logger = logging.getLogger(__name__)
 
 
@@ -87,6 +95,21 @@ def _active_participants(db: Session, booking_id: int) -> list[BookingParticipan
             BookingParticipant.status == "JOINED",
         )
     ).scalars().all()
+
+
+def _allow_player_joins(facility: Facility | None) -> bool:
+    """Private appointment units never expose Open Game controls."""
+    return bool(getattr(facility, "allow_player_joins", True)) if facility is not None else True
+
+
+def _ticket_roster(db: Session, booking: Booking, allowed: bool) -> list[TicketParticipantOut]:
+    """Public player names for the Open Game roster (never phone numbers)."""
+    if not allowed:
+        return []
+    return [
+        TicketParticipantOut(player_name=item.player_name)
+        for item in _active_participants(db, booking.id)
+    ]
 
 
 def _notify_open_game_participants(
@@ -248,6 +271,29 @@ def verify_razorpay_signature(
     return hmac.compare_digest(expected, signature)
 
 
+def _normalize_refund_upi(value: str | None) -> str | None:
+    cleaned = (value or "").strip()
+    return cleaned or None
+
+
+def _refund_status(booking: Booking) -> str:
+    return (getattr(booking, "payment_status", "PAID") or "PAID").upper()
+
+
+def _venue_support_phone(db: Session, venue: Venue | None) -> str | None:
+    if venue is None:
+        return None
+    contact = (getattr(venue, "contact_phone", None) or "").strip()
+    if contact:
+        return contact
+    owner = db.get(User, venue.owner_id)
+    return (owner.phone or "").strip() or None if owner is not None else None
+
+
+def _venue_contact_visible_for_refund(booking: Booking) -> bool:
+    return _refund_status(booking) in REFUND_CONTACT_VISIBLE_STATUSES
+
+
 def _to_out(db: Session, booking: Booking) -> BookingOut:
     gateway_order_id: str | None = None
     linked_account_id: str | None = None
@@ -306,6 +352,11 @@ def _to_out(db: Session, booking: Booking) -> BookingOut:
         payment_status=getattr(booking, "payment_status", "PAID") or "PAID",
         upi_utr=getattr(booking, "upi_utr", None),
         payment_claimed_at=getattr(booking, "payment_claimed_at", None),
+        customer_refund_upi=getattr(booking, "customer_refund_upi", None),
+        refund_reference=getattr(booking, "refund_reference", None),
+        refunded_at=getattr(booking, "refunded_at", None),
+        refund_escalated_at=getattr(booking, "refund_escalated_at", None),
+        refund_escalation_note=getattr(booking, "refund_escalation_note", None),
         **public_payment_options(venue),
         gateway_order_id=gateway_order_id,
         confirmation_sent_via=booking.confirmation_sent_via,
@@ -1060,12 +1111,15 @@ def claim_upi_payment(
     _checkout_payment(db, bookings)
     display_code = _checkout_display_code(bookings)
     now = utc_now()
+    refund_upi = _normalize_refund_upi(getattr(payload, "customer_refund_upi", None))
     for booking in bookings:
         booking.status = PAYMENT_CLAIMED_STATUS
         booking.payment_method = "UPI"
         booking.payment_status = "PENDING"
         booking.upi_utr = payload.utr
         booking.payment_claimed_at = now
+        if refund_upi:
+            booking.customer_refund_upi = refund_upi
         slot = db.get(Slot, booking.slot_id)
         if slot is not None:
             slot.status = "booked"
@@ -1196,6 +1250,20 @@ def get_cart_ticket(db: Session, group_code: str) -> TicketOut:
             )
         )
     total_paise = sum(booking.amount_paise for booking in bookings)
+    statuses = [_refund_status(b) for b in bookings]
+    if "REFUND_DISPUTED" in statuses:
+        refund_status = "REFUND_DISPUTED"
+    elif "REFUND_DUE" in statuses or "PARTIAL_REFUND_DUE" in statuses:
+        refund_status = "REFUND_DUE"
+    elif "REFUNDED" in statuses:
+        refund_status = "REFUNDED"
+    else:
+        refund_status = _refund_status(first)
+    support_visible = refund_status in REFUND_CONTACT_VISIBLE_STATUSES
+    venue_support_phone = _venue_support_phone(db, venue) if support_visible else None
+    refund_amount_paise = (
+        total_paise if refund_status in {*REFUND_CONTACT_VISIBLE_STATUSES, "REFUNDED"} else 0
+    )
     data: dict[str, Any] = {
         "booking_code": group_code.strip().upper(),
         "status": first.status,
@@ -1208,21 +1276,37 @@ def get_cart_ticket(db: Session, group_code: str) -> TicketOut:
         "start_time": slot.start_time,
         "end_time": slot.end_time,
         "amount_paise": total_paise,
-        "payment_status": getattr(first, "payment_status", "PAID") or "PAID",
+        "payment_status": refund_status,
+        "refund_status": refund_status,
         "payment_method": getattr(first, "payment_method", "ONLINE") or "ONLINE",
+        "customer_refund_upi": getattr(first, "customer_refund_upi", None),
+        "refund_reference": getattr(first, "refund_reference", None),
+        "refunded_at": getattr(first, "refunded_at", None),
+        "refund_escalated_at": max(
+            (getattr(b, "refund_escalated_at", None) for b in bookings if getattr(b, "refund_escalated_at", None)),
+            default=None,
+        ),
+        "refund_escalation_note": next(
+            (getattr(b, "refund_escalation_note", None) for b in bookings if getattr(b, "refund_escalation_note", None)),
+            None,
+        ),
         "checked_in_at": first.checked_in_at,
         "venue_id": venue.id,
         "facility_id": facility.id,
         "slot_id": slot.id,
         "booking_id": first.id,
         "can_view_entry_pass": True,
+        "allow_player_joins": _allow_player_joins(facility),
+        "participants": [],
         "combined": True,
         "cart_group_code": group_code.strip().upper(),
         "items": items,
         "total_paise": total_paise,
+        "refund_amount_paise": refund_amount_paise,
         "qr_payload": build_qr_payload(group_code.strip().upper()),
         "ticket_url": build_ticket_url(group_code.strip().upper()),
-        "venue_contact_phone": getattr(venue, "contact_phone", None),
+        "venue_contact_phone": venue_support_phone,
+        "venue_support_phone": venue_support_phone,
         "venue_latitude": getattr(venue, "latitude", None),
         "venue_longitude": getattr(venue, "longitude", None),
         "google_maps_url": getattr(venue, "google_maps_url", None),
@@ -1344,6 +1428,7 @@ def get_booking_ticket(
             detail="Booking details are incomplete",
         )
     can_view_pass, viewer_is_joined = _entry_pass_access(db, booking, viewer)
+    allow_player_joins = _allow_player_joins(facility)
     can_manage = (
         can_view_pass
         and booking.status == "confirmed"
@@ -1358,11 +1443,13 @@ def get_booking_ticket(
         .where(RefundDispute.booking_id == booking.id)
         .order_by(RefundDispute.id.desc())
     ).scalars().first()
-    refund_amount_paise = (
-        latest_refund.amount_paise
-        if can_view_pass and latest_refund is not None and latest_refund.status != "RESOLVED"
-        else 0
-    )
+    refund_status = _refund_status(booking)
+    refund_amount_paise = 0
+    if can_view_pass:
+        if refund_status in REFUND_CONTACT_VISIBLE_STATUSES or refund_status == "REFUNDED":
+            refund_amount_paise = int(booking.amount_paise or 0)
+        elif latest_refund is not None and latest_refund.status != "RESOLVED":
+            refund_amount_paise = int(latest_refund.amount_paise or 0)
     host_name = (
         (booker.full_name or booker.phone or booking.customer_name)
         if booker is not None
@@ -1379,8 +1466,14 @@ def get_booking_ticket(
         "start_time": slot.start_time,
         "end_time": slot.end_time,
         "amount_paise": booking.amount_paise,
-        "payment_status": getattr(booking, "payment_status", "PAID") or "PAID",
+        "payment_status": refund_status,
+        "refund_status": refund_status,
         "payment_method": getattr(booking, "payment_method", "ONLINE") or "ONLINE",
+        "customer_refund_upi": getattr(booking, "customer_refund_upi", None) if can_view_pass else None,
+        "refund_reference": getattr(booking, "refund_reference", None) if can_view_pass else None,
+        "refunded_at": getattr(booking, "refunded_at", None) if can_view_pass else None,
+        "refund_escalated_at": getattr(booking, "refund_escalated_at", None) if can_view_pass else None,
+        "refund_escalation_note": getattr(booking, "refund_escalation_note", None) if can_view_pass else None,
         "checked_in_at": booking.checked_in_at,
         "venue_id": venue.id,
         "facility_id": facility.id,
@@ -1389,26 +1482,27 @@ def get_booking_ticket(
         "host_name": host_name,
         "can_view_entry_pass": can_view_pass,
         "viewer_is_joined": viewer_is_joined,
-        "is_open_game": bool(getattr(booking, "is_open_game", False)),
+        "is_open_game": bool(getattr(booking, "is_open_game", False)) and allow_player_joins,
         "players_needed": int(getattr(booking, "players_needed", 0) or 0),
         "skill_level": getattr(booking, "skill_level", None),
-        "players_joined": _joined_participant_count(db, booking.id),
-        "spots_remaining": _spots_remaining(db, booking),
+        "players_joined": _joined_participant_count(db, booking.id) if allow_player_joins else 0,
+        "spots_remaining": _spots_remaining(db, booking) if allow_player_joins else 0,
+        "allow_player_joins": allow_player_joins,
+        "participants": _ticket_roster(db, booking, allow_player_joins),
         "can_cancel": can_manage,
         "can_reschedule": can_manage,
         "reschedule_cutoff_at": cutoff_at,
         "refund_amount_paise": refund_amount_paise,
     }
     if can_view_pass:
-        venue_contact_phone = getattr(venue, "contact_phone", None)
-        if not venue_contact_phone:
-            owner = db.get(User, venue.owner_id)
-            venue_contact_phone = owner.phone if owner is not None else None
+        support_visible = _venue_contact_visible_for_refund(booking)
+        venue_support_phone = _venue_support_phone(db, venue) if support_visible else None
         data.update(
             booking_code=booking.booking_code,
             qr_payload=build_qr_payload(booking.booking_code),
             ticket_url=build_ticket_url(booking.booking_code),
-            venue_contact_phone=venue_contact_phone,
+            venue_contact_phone=venue_support_phone,
+            venue_support_phone=venue_support_phone,
             venue_latitude=getattr(venue, "latitude", None),
             venue_longitude=getattr(venue, "longitude", None),
             google_maps_url=getattr(venue, "google_maps_url", None),
@@ -1523,6 +1617,11 @@ def _get_open_game_booking(db: Session, booking_id: int) -> Booking:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Booking is not an open game")
     if booking.status != "confirmed":
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Only confirmed bookings are open games")
+    if not _allow_player_joins(db.get(Facility, booking.facility_id)):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Player joins are disabled for this appointment category",
+        )
     slot = db.get(Slot, booking.slot_id)
     if slot is None or not _slot_is_future(slot):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Open game slot has already passed")
@@ -1541,6 +1640,11 @@ def set_open_game(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
     if booking.status != "confirmed":
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Only confirmed bookings can be open games")
+    if payload.is_open_game and not _allow_player_joins(db.get(Facility, booking.facility_id)):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Player joins are disabled for this appointment category",
+        )
 
     booking.is_open_game = bool(payload.is_open_game)
     booking.players_needed = payload.players_needed if payload.is_open_game else 0
@@ -1722,6 +1826,7 @@ def cancel_booking(
     _require_customer_cutoff(slot, "Cancellation")
 
     reason = (payload.reason or "").strip() or "Cancelled by customer"
+    refund_upi = _normalize_refund_upi(getattr(payload, "customer_refund_upi", None))
     refund_amount_paise = booking.amount_paise if booking.payment_status == "PAID" and booking.amount_paise > 0 else 0
     dispute = (
         _create_refund(db, booking, refund_amount_paise, reason)
@@ -1732,6 +1837,8 @@ def cancel_booking(
     booking.status = "CANCELLED"
     booking.cancelled_by = "CUSTOMER"
     booking.cancellation_reason = reason
+    if refund_upi:
+        booking.customer_refund_upi = refund_upi
     if was_open_game:
         booking.is_open_game = False
         for participant in joined_participants:
@@ -1739,6 +1846,8 @@ def cancel_booking(
             db.add(participant)
     if refund_amount_paise:
         booking.payment_status = "REFUND_DUE"
+        booking.refund_escalated_at = None
+        booking.refund_escalation_note = None
     elif booking.payment_status == "PENDING":
         booking.payment_status = "CANCELLED"
     slot.status = "available"
@@ -1893,24 +2002,39 @@ def reschedule_booking(
 
 
 def raise_refund_dispute(
-    db: Session, user: User, booking_code: str, payload: RefundDisputeCreateRequest
+    db: Session, user: User, booking_code: str, payload: RefundDisputeCreateRequest | RaiseRefundDisputeRequest
 ) -> RefundDisputeOut:
-    """Let a customer formally dispute a pending refund."""
+    """Let a customer formally dispute a pending or already-marked refund."""
     booking = _get_my_booking(db, user, booking_code)
+    refund_status = _refund_status(booking)
+    if refund_status not in {"REFUND_DUE", "PARTIAL_REFUND_DUE", "REFUNDED", "REFUND_DISPUTED"}:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="No refund can be disputed for this booking")
+
+    note = (getattr(payload, "note", None) or getattr(payload, "reason", None) or "").strip() or None
     dispute = db.execute(
         select(RefundDispute)
         .where(RefundDispute.booking_id == booking.id)
         .order_by(RefundDispute.id.desc())
     ).scalars().first()
     if dispute is None:
-        if booking.payment_status != "REFUND_DUE" or booking.amount_paise <= 0:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="No refund is pending for this booking")
-        dispute = _create_refund(db, booking, booking.amount_paise, payload.reason)
-    if dispute.status == "RESOLVED":
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Refund already resolved")
+        if int(booking.amount_paise or 0) <= 0:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="No refund amount available to dispute")
+        dispute = _create_refund(db, booking, int(booking.amount_paise or 0), note)
+    if dispute.status == "RESOLVED" and refund_status == "REFUNDED":
+        # Customer can dispute an unreceived refund even after owner marked it refunded.
+        dispute = _create_refund(db, booking, int(booking.amount_paise or 0), note)
+
     dispute.status = "DISPUTED"
-    dispute.reason = payload.reason
+    if note:
+        dispute.reason = note
+    dispute.resolved_at = None
+    dispute.resolution_note = None
     db.add(dispute)
+
+    booking.payment_status = "REFUND_DISPUTED"
+    booking.refund_escalated_at = utc_now()
+    booking.refund_escalation_note = note
+    db.add(booking)
     db.commit()
     db.refresh(dispute)
     return _refund_out(db, dispute)
@@ -1957,9 +2081,105 @@ def resolve_refund_dispute(
     dispute.resolution_note = payload.resolution_note
     dispute.resolved_at = utc_now()
     db.add(dispute)
+    booking = db.get(Booking, dispute.booking_id)
+    if booking is not None and _refund_status(booking) == "REFUND_DISPUTED":
+        booking.refund_escalation_note = payload.resolution_note or booking.refund_escalation_note
+        booking.refund_escalated_at = booking.refund_escalated_at or utc_now()
+        db.add(booking)
     db.commit()
     db.refresh(dispute)
     return _refund_out(db, dispute)
+
+
+def _admin_refund_dispute_out(db: Session, booking: Booking) -> AdminRefundDisputeOut:
+    venue = db.get(Venue, booking.venue_id)
+    user = db.get(User, booking.user_id)
+    latest = db.execute(
+        select(RefundDispute)
+        .where(RefundDispute.booking_id == booking.id)
+        .order_by(RefundDispute.id.desc())
+    ).scalars().first()
+    return AdminRefundDisputeOut(
+        booking_id=booking.id,
+        booking_code=booking.booking_code,
+        venue_id=booking.venue_id,
+        venue_name=venue.name if venue is not None else None,
+        customer_name=getattr(booking, "customer_name", None) or (user.full_name if user else None) or (user.phone if user else None),
+        customer_phone=getattr(booking, "customer_phone", None) or (user.phone if user else None),
+        amount_paise=int(booking.amount_paise or 0),
+        payment_status=(getattr(booking, "payment_status", "PAID") or "PAID").upper(),
+        refund_status=_refund_status(booking),
+        upi_utr=getattr(booking, "upi_utr", None),
+        customer_refund_upi=getattr(booking, "customer_refund_upi", None),
+        refund_reference=getattr(booking, "refund_reference", None),
+        refunded_at=getattr(booking, "refunded_at", None),
+        refund_escalated_at=getattr(booking, "refund_escalated_at", None),
+        refund_escalation_note=getattr(booking, "refund_escalation_note", None),
+        resolution_note=latest.resolution_note if latest is not None else None,
+        created_at=latest.created_at if latest is not None else booking.created_at,
+        resolved_at=latest.resolved_at if latest is not None else None,
+    )
+
+
+def list_admin_refund_disputes(db: Session, admin: User) -> list[AdminRefundDisputeOut]:
+    if admin.role != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only admins can view refund disputes")
+    bookings = db.execute(
+        select(Booking)
+        .where(Booking.payment_status.in_(("REFUND_DUE", "PARTIAL_REFUND_DUE", "REFUND_DISPUTED")))
+        .order_by(Booking.created_at.desc(), Booking.id.desc())
+    ).scalars().all()
+    return [_admin_refund_dispute_out(db, booking) for booking in bookings]
+
+
+def admin_resolve_refund_dispute(
+    db: Session, admin: User, booking_code: str, payload: AdminRefundDisputeResolveRequest
+) -> AdminRefundDisputeOut:
+    if admin.role != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only admins can resolve refund disputes")
+    booking = db.execute(
+        select(Booking).where(Booking.booking_code == booking_code.strip().upper()).with_for_update(of=Booking)
+    ).scalars().first()
+    if booking is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
+
+    note = (payload.resolution_note or "").strip() or None
+    if payload.mark_refunded:
+        ref = _validate_refund_reference(payload.refund_reference or "")
+        booking.payment_status = "REFUNDED"
+        booking.refund_reference = ref
+        booking.refunded_at = utc_now()
+        booking.refund_escalated_at = None
+        booking.refund_escalation_note = note
+    else:
+        if _refund_status(booking) not in {"REFUND_DUE", "PARTIAL_REFUND_DUE", "REFUND_DISPUTED"}:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Booking has no open refund dispute")
+        booking.refund_escalation_note = note or booking.refund_escalation_note
+        booking.refund_escalated_at = booking.refund_escalated_at or utc_now()
+
+    disputes = db.execute(
+        select(RefundDispute)
+        .where(RefundDispute.booking_id == booking.id)
+        .order_by(RefundDispute.id.desc())
+    ).scalars().all()
+    latest = disputes[0] if disputes else None
+    if latest is None and int(booking.amount_paise or 0) > 0:
+        latest = _create_refund(db, booking, int(booking.amount_paise or 0), note)
+    if latest is not None:
+        if payload.mark_refunded:
+            latest.status = "RESOLVED"
+            latest.resolved_at = utc_now()
+        else:
+            latest.status = "DISPUTED"
+            latest.resolved_at = None
+        if note:
+            latest.reason = note
+            latest.resolution_note = note
+        db.add(latest)
+    db.add(booking)
+    db.commit()
+    db.refresh(booking)
+    return _admin_refund_dispute_out(db, booking)
 
 
 def check_in_booking(db: Session, owner: User, booking_code: str) -> CheckInResponse:
@@ -2101,6 +2321,11 @@ def _owner_booking_out(row: tuple[Booking, Slot, Facility, Venue, User]) -> Owne
         payment_status=getattr(booking, "payment_status", "PAID") or "PAID",
         upi_utr=getattr(booking, "upi_utr", None),
         payment_claimed_at=getattr(booking, "payment_claimed_at", None),
+        customer_refund_upi=getattr(booking, "customer_refund_upi", None),
+        refund_reference=getattr(booking, "refund_reference", None),
+        refunded_at=getattr(booking, "refunded_at", None),
+        refund_escalated_at=getattr(booking, "refund_escalated_at", None),
+        refund_escalation_note=getattr(booking, "refund_escalation_note", None),
         checked_in_at=booking.checked_in_at,
         cancellation_reason=getattr(booking, "cancellation_reason", None),
         cancelled_by=getattr(booking, "cancelled_by", None),
@@ -2220,7 +2445,9 @@ def list_owner_bookings(
         if status == "NO_SHOW" or ps == "UNPAID_NO_SHOW":
             summary.no_show_count += 1
         summary.open_disputes_count += int(dispute_count or 0)
-        if ps in REFUND_DUE_STATUSES:
+        if ps == "REFUND_DISPUTED" and int(dispute_count or 0) == 0:
+            summary.open_disputes_count += 1
+        if ps in {"REFUND_DUE", "PARTIAL_REFUND_DUE", "REFUND_DISPUTED"}:
             summary.refunds_due_total += int(refund_sum or 0) or amt
         if status in {"CANCELLED", "NO_SHOW"}:
             continue
@@ -2254,6 +2481,67 @@ def _get_owner_booking(db: Session, owner: User, booking_id: int) -> tuple[Booki
     return row[0], row[1], row[2], row[3]
 
 
+def _validate_refund_reference(reference: str) -> str:
+    cleaned = (reference or "").strip()
+    if not cleaned:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Refund reference is required",
+        )
+    if UTR_REFERENCE_RE.fullmatch(cleaned) or RAZORPAY_REFUND_REFERENCE_RE.fullmatch(cleaned):
+        return cleaned
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail="Refund reference must be a 12-character UTR or a Razorpay rfnd_... ID",
+    )
+
+
+def _issue_razorpay_refund(db: Session, booking: Booking, venue: Venue) -> str:
+    payment = db.get(PaymentTransaction, booking.payment_transaction_id) if booking.payment_transaction_id else None
+    if payment is None or not (payment.gateway_payment_id or "").strip():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Razorpay payment reference not found for this booking",
+        )
+    key_id = (getattr(venue, "razorpay_key_id", None) or "").strip()
+    key_secret = (getattr(venue, "razorpay_key_secret", None) or "").strip()
+    if not key_id or not key_secret:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Venue Razorpay credentials are required for automatic refunds",
+        )
+    try:
+        response = httpx.post(
+            f"{settings.RAZORPAY_API_URL.rstrip('/')}/payments/{payment.gateway_payment_id}/refund",
+            auth=(key_id, key_secret),
+            json={"amount": int(booking.amount_paise or 0)},
+            timeout=20.0,
+        )
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Could not reach Razorpay to create the refund",
+        ) from exc
+    if response.status_code >= 400:
+        detail = "Razorpay refund failed"
+        try:
+            body = response.json()
+            err = body.get("error") if isinstance(body, dict) else None
+            if isinstance(err, dict) and err.get("description"):
+                detail = str(err["description"])
+        except Exception:
+            pass
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=detail)
+    body = response.json() if response.content else {}
+    refund_id = str(body.get("id") or "").strip() if isinstance(body, dict) else ""
+    if not RAZORPAY_REFUND_REFERENCE_RE.fullmatch(refund_id):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Razorpay refund did not return a valid refund reference",
+        )
+    return refund_id
+
+
 def owner_mark_refunded(
     db: Session,
     owner: User,
@@ -2262,23 +2550,32 @@ def owner_mark_refunded(
 ) -> OwnerBookingOut:
     """Mark a refund as paid and close every open dispute on the booking."""
     booking, slot, user, venue = _get_owner_booking(db, owner, booking_id)
-    current_status = (getattr(booking, "payment_status", "PAID") or "PAID").upper()
-    if current_status == "REFUNDED":
-        facility = db.get(Facility, booking.facility_id)
-        return _owner_booking_out((booking, slot, facility, venue, user))
-    if current_status not in REFUND_DUE_STATUSES:
+    current_status = _refund_status(booking)
+    if payload is None:
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Only refund-due bookings can be marked refunded",
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Refund reference is required",
         )
 
-    reference = ""
-    if payload is not None:
-        reference = ((payload.refund_reference or payload.utr) or "").strip()
-    resolution_note = (
-        f"Refund paid (UTR: {reference})" if reference else "Refund marked as paid by owner"
+    reference = _validate_refund_reference(payload.refund_reference or payload.utr or "")
+    auto_razorpay_refund = bool(getattr(payload, "auto_razorpay_refund", False))
+    is_razorpay_paid = (booking.payment_method or "").upper() in {"ONLINE", "RAZORPAY"} and bool(
+        booking.payment_transaction_id
     )
+    if auto_razorpay_refund and is_razorpay_paid:
+        reference = _issue_razorpay_refund(db, booking, venue)
+    reference = _validate_refund_reference(reference)
 
+    if current_status == "REFUNDED" and (booking.refund_reference or "").strip() == reference:
+        facility = db.get(Facility, booking.facility_id)
+        return _owner_booking_out((booking, slot, facility, venue, user))
+    if current_status not in {*REFUND_DUE_STATUSES, "REFUNDED"}:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only refund-due or disputed bookings can be marked refunded",
+        )
+
+    resolution_note = f"Refund paid (UTR: {reference})"
     disputes = db.execute(
         select(RefundDispute)
         .where(
@@ -2294,6 +2591,10 @@ def owner_mark_refunded(
         db.add(dispute)
 
     booking.payment_status = "REFUNDED"
+    booking.refund_reference = reference
+    booking.refunded_at = utc_now()
+    booking.refund_escalated_at = None
+    booking.refund_escalation_note = None
     db.add(booking)
     db.commit()
     db.refresh(booking)

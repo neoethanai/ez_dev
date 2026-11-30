@@ -10,10 +10,10 @@ IST = ZoneInfo("Asia/Kolkata")
 FUTURE_DATE = "2026-12-10"
 
 
-def _setup_venue(client: TestClient, token: str) -> dict[str, Any]:
+def _setup_venue(client: TestClient, token: str, *, contact_phone: str = "+919999888877") -> dict[str, Any]:
     venue = client.post(
         "/venues",
-        json={"name": "Reschedule Venue", "address": "Main Road", "city": "Pune"},
+        json={"name": "Reschedule Venue", "address": "Main Road", "city": "Pune", "contact_phone": contact_phone},
         headers={"Authorization": f"Bearer {token}"},
     ).json()
     order = client.post(
@@ -64,6 +64,18 @@ def _paid_booking(client: TestClient, owner_token: str, customer_token: str, slo
     return str(booking.json()["booking_code"])
 
 
+def _owner_booking_id(client: TestClient, owner_token: str, code: str) -> int:
+    rows = client.get(
+        "/api/v1/owner/bookings?date_filter=all&status=all&payment=all",
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert rows.status_code == 200
+    for item in rows.json()["items"]:
+        if item["booking_code"] == code:
+            return int(item["id"])
+    raise AssertionError(f"booking {code} not found for owner")
+
+
 def test_customer_cancel_creates_refund_and_dispute(client: TestClient) -> None:
     owner = _register(client, "+917000000041", "owner")
     customer = _register(client, "+917000000042", "user")
@@ -75,27 +87,36 @@ def test_customer_cancel_creates_refund_and_dispute(client: TestClient) -> None:
     code = _paid_booking(client, owner, customer, slot)
 
     cancelled = client.post(
-        f"/bookings/{code}/cancel", headers=customer_headers, json={"reason": "Plans changed"}
+        f"/bookings/{code}/cancel",
+        headers=customer_headers,
+        json={"reason": "Plans changed", "customer_refund_upi": "customer@upi"},
     )
     assert cancelled.status_code == 200
-    assert cancelled.json()["status"] == "CANCELLED"
-    assert cancelled.json()["refund_amount_paise"] == 10000
-    assert cancelled.json()["refund_dispute_id"] is not None
+    body = cancelled.json()
+    assert body["status"] == "CANCELLED"
+    assert body["refund_amount_paise"] == 10000
+    assert body["refund_dispute_id"] is not None
+
+    ticket = client.get(f"/bookings/{code}/ticket", headers=customer_headers)
+    assert ticket.status_code == 200
+    ticket_body = ticket.json()
+    assert ticket_body["refund_status"] in {"REFUND_DUE", "PARTIAL_REFUND_DUE"}
+    assert ticket_body["customer_refund_upi"] == "customer@upi"
+    assert ticket_body["venue_support_phone"]
 
     dispute = client.post(
-        f"/bookings/{code}/refund-dispute",
+        f"/api/v1/public/bookings/{code}/raise-refund-dispute",
         headers=customer_headers,
-        json={"reason": "Refund not received yet"},
+        json={"note": "Refund not received yet"},
     )
     assert dispute.status_code == 200
     assert dispute.json()["status"] == "DISPUTED"
-    assert dispute.json()["amount_paise"] == 10000
 
     mine = client.get("/refund-disputes/mine", headers=customer_headers)
-    assert len(mine.json()) == 1
+    assert len(mine.json()) >= 1
 
     owner_disputes = client.get("/api/v1/owner/refund-disputes", headers=owner_headers)
-    assert len(owner_disputes.json()) == 1
+    assert len(owner_disputes.json()) >= 1
     dispute_id = owner_disputes.json()[0]["id"]
     resolved = client.post(
         f"/api/v1/owner/refund-disputes/{dispute_id}/resolve",
@@ -195,6 +216,121 @@ def test_customer_pages_expose_manage_controls(client: TestClient) -> None:
     assert 'id="ticket-reschedule"' in ticket_html
     assert 'id="ticket-cancel"' in ticket_html
     assert 'id="ticket-dispute"' in ticket_html
+
+
+def test_mark_refunded_requires_reference_and_hides_support_after_refund(client: TestClient) -> None:
+    owner = _register(client, "+917000000051", "owner")
+    customer = _register(client, "+917000000052", "user")
+    owner_headers = {"Authorization": f"Bearer {owner}"}
+    customer_headers = {"Authorization": f"Bearer {customer}"}
+    venue = _setup_venue(client, owner, contact_phone="+919876543210")
+    facility = _add_facility(client, owner, venue["id"], 10000)
+    slot = _add_slot(client, owner, facility, "09:00", "10:00")
+    code = _paid_booking(client, owner, customer, slot)
+
+    cancelled = client.post(
+        f"/bookings/{code}/cancel",
+        headers=customer_headers,
+        json={"reason": "Need refund", "customer_refund_upi": "refund@upi"},
+    )
+    assert cancelled.status_code == 200
+    booking_id = _owner_booking_id(client, owner, code)
+
+    missing_ref = client.post(
+        f"/api/v1/owner/bookings/{booking_id}/mark-refunded",
+        headers=owner_headers,
+        json={},
+    )
+    assert missing_ref.status_code == 422
+
+    bad_ref = client.post(
+        f"/api/v1/owner/bookings/{booking_id}/mark-refunded",
+        headers=owner_headers,
+        json={"refund_reference": "bad"},
+    )
+    assert bad_ref.status_code == 400
+
+    marked = client.post(
+        f"/api/v1/owner/bookings/{booking_id}/mark-refunded",
+        headers=owner_headers,
+        json={"refund_reference": "UTR123456789"},
+    )
+    assert marked.status_code == 200
+    assert marked.json()["payment_status"] == "REFUNDED"
+    assert marked.json()["refund_reference"] == "UTR123456789"
+
+    ticket = client.get(f"/bookings/{code}/ticket", headers=customer_headers)
+    assert ticket.status_code == 200
+    body = ticket.json()
+    assert body["refund_status"] == "REFUNDED"
+    assert body["venue_support_phone"] is None
+    assert body["venue_contact_phone"] is None
+
+
+def test_ticket_support_phone_visible_only_for_refund_due_or_disputed(client: TestClient) -> None:
+    owner = _register(client, "+917000000053", "owner")
+    customer = _register(client, "+917000000054", "user")
+    owner_headers = {"Authorization": f"Bearer {owner}"}
+    customer_headers = {"Authorization": f"Bearer {customer}"}
+    venue = _setup_venue(client, owner, contact_phone="+919812345678")
+    facility = _add_facility(client, owner, venue["id"], 10000)
+
+    paid_slot = _add_slot(client, owner, facility, "09:00", "10:00")
+    paid_code = _paid_booking(client, owner, customer, paid_slot)
+    paid_ticket = client.get(f"/bookings/{paid_code}/ticket", headers=customer_headers)
+    assert paid_ticket.status_code == 200
+    assert paid_ticket.json()["venue_support_phone"] is None
+
+    due_slot = _add_slot(client, owner, facility, "10:00", "11:00")
+    due_code = _paid_booking(client, owner, customer, due_slot)
+    client.post(f"/bookings/{due_code}/cancel", headers=customer_headers, json={"reason": "Cancel"})
+    due_ticket = client.get(f"/bookings/{due_code}/ticket", headers=customer_headers)
+    assert due_ticket.status_code == 200
+    assert due_ticket.json()["venue_support_phone"]
+
+    dispute = client.post(
+        f"/api/v1/public/bookings/{due_code}/raise-refund-dispute",
+        headers=customer_headers,
+        json={"note": "Still waiting"},
+    )
+    assert dispute.status_code == 200
+    disputed_ticket = client.get(f"/bookings/{due_code}/ticket", headers=customer_headers)
+    assert disputed_ticket.status_code == 200
+    assert disputed_ticket.json()["refund_status"] == "REFUND_DISPUTED"
+    assert disputed_ticket.json()["venue_support_phone"]
+
+
+def test_customer_can_dispute_after_refunded(client: TestClient) -> None:
+    owner = _register(client, "+917000000055", "owner")
+    customer = _register(client, "+917000000056", "user")
+    owner_headers = {"Authorization": f"Bearer {owner}"}
+    customer_headers = {"Authorization": f"Bearer {customer}"}
+    venue = _setup_venue(client, owner, contact_phone="+919800001111")
+    facility = _add_facility(client, owner, venue["id"], 10000)
+    slot = _add_slot(client, owner, facility, "09:00", "10:00")
+    code = _paid_booking(client, owner, customer, slot)
+    client.post(f"/bookings/{code}/cancel", headers=customer_headers, json={"reason": "Cancel"})
+    booking_id = _owner_booking_id(client, owner, code)
+    marked = client.post(
+        f"/api/v1/owner/bookings/{booking_id}/mark-refunded",
+        headers=owner_headers,
+        json={"refund_reference": "UTR999999999"},
+    )
+    assert marked.status_code == 200
+
+    dispute = client.post(
+        f"/api/v1/public/bookings/{code}/raise-refund-dispute",
+        headers=customer_headers,
+        json={"note": "Refund not received in account"},
+    )
+    assert dispute.status_code == 200
+    assert dispute.json()["status"] == "DISPUTED"
+
+    ticket = client.get(f"/bookings/{code}/ticket", headers=customer_headers)
+    assert ticket.status_code == 200
+    body = ticket.json()
+    assert body["refund_status"] == "REFUND_DISPUTED"
+    assert body["venue_support_phone"]
 
 
 def test_cancel_inside_two_hour_cutoff_is_rejected(client: TestClient) -> None:

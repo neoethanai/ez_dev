@@ -112,7 +112,7 @@ def list_owner_bookings(
 @router.post("/bookings/{booking_id}/mark-refunded", response_model=OwnerBookingOut)
 def mark_booking_refunded(
     booking_id: int,
-    payload: MarkRefundedRequest | None = None,
+    payload: MarkRefundedRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> OwnerBookingOut:

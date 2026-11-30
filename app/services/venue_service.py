@@ -512,6 +512,25 @@ def _category_is_blank(category: str) -> bool:
     return not category.strip()
 
 
+PRIVATE_APPOINTMENT_CATEGORIES: frozenset[str] = frozenset(
+    {"CLINIC", "DENTAL", "MEDICAL", "SALON", "SPA", "CONSULTATION"}
+)
+SPORTS_RECREATION_CATEGORIES: frozenset[str] = frozenset(
+    {"TURF", "POOL", "BADMINTON", "TENNIS", "CRICKET", "SPORTS"}
+)
+
+
+def default_player_joins(category: str | None) -> bool:
+    """Private appointment units issue entry passes only; other units allow joins."""
+    key = _category_key(category).upper()
+    if key in PRIVATE_APPOINTMENT_CATEGORIES:
+        return False
+    if key in SPORTS_RECREATION_CATEGORIES:
+        return True
+    # Unknown services are treated as recreation unless the owner opts out.
+    return True
+
+
 def _active_category_rows(
     db: Session, venue_id: int, exclude_facility_id: int | None = None
 ) -> list[tuple[str | None, int]]:
@@ -1092,6 +1111,11 @@ def add_facility(db: Session, owner: User, venue_id: int, payload: FacilityCreat
         payment_mode=getattr(payload, "payment_mode", "BOTH") or "BOTH",
         weekend_price=getattr(payload, "weekend_price", None),
         is_active=True,
+        allow_player_joins=(
+            bool(payload.allow_player_joins)
+            if payload.allow_player_joins is not None
+            else default_player_joins(category)
+        ),
     )
     db.add(facility)
     db.commit()
@@ -1136,6 +1160,7 @@ def bulk_create_facilities(
                 slot_duration_minutes=payload.slot_duration_minutes,
                 payment_mode="BOTH",
                 is_active=True,
+                allow_player_joins=default_player_joins(category),
             )
         )
     db.add_all(facilities)
@@ -1218,6 +1243,8 @@ def bulk_update_category(
             facility.payment_mode = BOOKING_MODE_TO_PAYMENT_MODE[str(data["booking_mode"])]
         if resulting_paid is not None:
             facility.is_paid_booking = resulting_paid
+        if data.get("allow_player_joins") is not None:
+            facility.allow_player_joins = bool(data["allow_player_joins"])
         db.add(facility)
 
     changed: list[str] = []
@@ -1232,6 +1259,8 @@ def bulk_update_category(
         changed.append(f"Booking {data['booking_mode']}")
     if resulting_paid is not None:
         changed.append("Paid" if resulting_paid else "Free")
+    if data.get("allow_player_joins") is not None:
+        changed.append("Joins on" if data["allow_player_joins"] else "Joins off")
     summary = "Category bulk edit: " + (", ".join(changed) or "no field changes")
 
     today = _ist_today()
@@ -1627,6 +1656,10 @@ def update_facility(
         data["category"] = _clean_optional(data["category"])
     will_be_active = bool(data.get("is_active", facility.is_active))
     proposed_category = _category_key(data.get("category", facility.category))
+    if "allow_player_joins" in data and data["allow_player_joins"] is None:
+        data.pop("allow_player_joins")
+    if "category" in data and "allow_player_joins" not in data:
+        data["allow_player_joins"] = default_player_joins(proposed_category)
     if will_be_active:
         _assert_category_quota(
             db,
@@ -1885,6 +1918,7 @@ def list_counter_facilities(db: Session, user: User) -> list[CounterFacilityOut]
             payment_mode=getattr(facility, "payment_mode", None) or "BOTH",
             weekend_price=getattr(facility, "weekend_price", None),
             is_active=facility.is_active,
+            allow_player_joins=bool(getattr(facility, "allow_player_joins", True)),
         )
         for facility, venue in rows
     ]

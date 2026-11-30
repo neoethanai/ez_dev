@@ -12,6 +12,7 @@ from app.schemas.admin import (
     OwnerStatusUpdate,
     VenueStatusUpdate,
 )
+from app.schemas.booking import AdminRefundDisputeOut, AdminRefundDisputeResolveRequest
 from app.schemas.pricing import PricingMutationOut, PricingOverviewOut, PricingPlanCreate
 from app.schemas.subscription import (
     PlanAssignRequest,
@@ -19,7 +20,7 @@ from app.schemas.subscription import (
     SubscriptionOut,
     TrialGrantRequest,
 )
-from app.services import admin_service, subscription_service
+from app.services import admin_service, booking_service, subscription_service
 
 router = APIRouter(tags=["admin"])
 
@@ -152,4 +153,24 @@ def set_facility_status(
 ) -> ModerationOut:
     return admin_service.set_facility_status(
         db=db, admin=current_user, facility_id=facility_id, payload=payload
+    )
+
+
+@router.get("/api/v1/admin/refund-disputes", response_model=list[AdminRefundDisputeOut])
+def list_refund_disputes(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[AdminRefundDisputeOut]:
+    return booking_service.list_admin_refund_disputes(db=db, admin=current_user)
+
+
+@router.post("/api/v1/admin/refund-disputes/{booking_code}/resolve", response_model=AdminRefundDisputeOut)
+def resolve_refund_dispute(
+    booking_code: str,
+    payload: AdminRefundDisputeResolveRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> AdminRefundDisputeOut:
+    return booking_service.admin_resolve_refund_dispute(
+        db=db, admin=current_user, booking_code=booking_code, payload=payload
     )

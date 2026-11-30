@@ -31,6 +31,7 @@ from app.core.database import Base
 from app.main import app as fastapi_app
 from app.models.booking import Booking
 from app.models.slot import Slot
+from app.services import auth_service
 from tests.conftest import TestingSessionLocal, test_engine
 
 DESKTOP_VIEWPORT: dict[str, int] = {"width": 1280, "height": 800}
@@ -273,12 +274,91 @@ def _assert_no_horizontal_overflow(page: Page, label: str) -> None:
     )
 
 
+def _record_dialogs(page: Page, *, accept: bool = True) -> list[str]:
+    """Capture window.confirm prompts and accept (or dismiss) them."""
+    messages: list[str] = []
+
+    def _on_dialog(dialog: Any) -> None:
+        messages.append(dialog.message)
+        if accept:
+            dialog.accept()
+        else:
+            dialog.dismiss()
+
+    page.on("dialog", _on_dialog)
+    return messages
+
+
+def _pick_category(page: Page, category: str) -> None:
+    """Select a category pill in the new category-first booking flow."""
+    tab = page.locator(f'#category-tabs [data-category="{category}"]')
+    expect(tab).to_be_visible(timeout=25_000)
+    tab.click()
+    expect(tab).to_have_class(re.compile(r"bg-indigo-600"), timeout=25_000)
+
+
+def _pick_tomorrow(page: Page) -> None:
+    """Choose tomorrow in the quick-date strip to avoid passed IST slots."""
+    page.locator("#quick-dates button[data-date]").nth(1).click()
+
+
+def _open_time_group(page: Page) -> Any:
+    """Open the first available time group and reveal the unit picker."""
+    group = page.locator("#slot-grid button[data-time-slot]:not([disabled])").first
+    group.wait_for(state="visible", timeout=25_000)
+    group.click()
+    expect(page.locator("#facility-picker")).to_be_visible(timeout=25_000)
+    return group
+
+
+def _add_button(page: Page, viewport: dict[str, int]) -> Any:
+    """Return the viewport-appropriate Add to Cart button."""
+    return page.locator(
+        "#book-btn-mobile" if viewport == MOBILE_VIEWPORT else "#book-btn"
+    )
+
+
+def _reveal_owner_card(page: Page, facility_id: int) -> Any:
+    """Open every ancestor accordion so an owner unit card is interactable."""
+    card = page.locator(f'[data-facility-card="{facility_id}"]')
+    accordions = card.locator("xpath=ancestor::details")
+    for index in range(accordions.count() - 1, -1, -1):
+        accordion = accordions.nth(index)
+        if not accordion.evaluate("(el) => el.open"):
+            accordion.locator("summary").first.click()
+    expect(card).to_be_visible(timeout=25_000)
+    return card
+
+
+def _wait_for_owner_card_button(page: Page, facility_id: int, selector: str) -> Any:
+    """Retry revealing a card until its expected action button is visible."""
+    deadline = time_module.monotonic() + 25.0
+    button: Any = None
+    while time_module.monotonic() < deadline:
+        try:
+            card = _reveal_owner_card(page, facility_id)
+            button = card.locator(selector).first
+            if button.count() and button.is_visible():
+                return button
+        except Exception:
+            pass
+        page.wait_for_timeout(250)
+    raise AssertionError(
+        f"Owner card {facility_id} never exposed visible button {selector}"
+    )
+
+
+
 @pytest.fixture(scope="module")
 def live_server() -> Generator[str, None, None]:
     """Run the app with lifespan on an ephemeral port against the test DB."""
     Base.metadata.drop_all(bind=test_engine)
     Base.metadata.create_all(bind=test_engine)
     fastapi_app.dependency_overrides.clear()
+    # Every E2E test registers fresh OTP users from 127.0.0.1; raise the
+    # per-IP window for this in-process test server so the suite is stable.
+    original_ip_limit = auth_service.OTP_IP_LIMIT
+    auth_service.OTP_IP_LIMIT = 10_000
 
     port = _free_port()
     config = uvicorn.Config(
@@ -309,6 +389,7 @@ def live_server() -> Generator[str, None, None]:
 
     yield base_url
 
+    auth_service.OTP_IP_LIMIT = original_ip_limit
     server.should_exit = True
     thread.join(timeout=15)
 
@@ -407,6 +488,69 @@ def test_desktop_owner_lifecycle(
         assert all(unit["price_per_slot_paise"] == 30_000 for unit in units)
         expect(page.locator("#venues-list")).to_contain_text("₹300", timeout=25_000)
 
+        # --- reverse the bulk price change: Paid ₹300 -> Free ₹0 ---
+        bulk_form = page.locator('[data-category-bulk][data-category="Badminton"]')
+        bulk_form.locator('[name="price"]').fill("0")
+        bulk_form.locator('[name="is_paid_booking"]').evaluate(
+            "(el) => { el.checked = false; el.dispatchEvent(new Event('change', {bubbles: true})); }"
+        )
+        bulk_form.locator('button[type="submit"]').click()
+        expect(page.get_by_text("Updated 2 units", exact=False)).to_be_visible(
+            timeout=25_000
+        )
+        units = _owner_facilities(live_server, token, venue["id"])
+        assert all(
+            unit["price_per_slot_paise"] == 0 and unit["is_paid_booking"] is False
+            for unit in units
+        )
+        expect(page.locator("#venues-list")).to_contain_text("Free", timeout=25_000)
+        # Restore the paid price for the remaining lifecycle checks.
+        bulk_form = page.locator('[data-category-bulk][data-category="Badminton"]')
+        bulk_form.locator('[name="price"]').fill("300")
+        bulk_form.locator('[name="is_paid_booking"]').evaluate(
+            "(el) => { el.checked = true; el.dispatchEvent(new Event('change', {bubbles: true})); }"
+        )
+        bulk_form.locator('button[type="submit"]').click()
+        expect(page.locator("#venues-list")).to_contain_text("₹300", timeout=25_000)
+
+        # --- category player-join toggle: games -> appointments -> games ---
+        assert all(unit["allow_player_joins"] is True for unit in units)
+        expect(page.locator("#venues-list")).to_contain_text("Open Games")
+        bulk_form = page.locator('[data-category-bulk][data-category="Badminton"]')
+        bulk_form.locator('[name="allow_player_joins"]').uncheck()
+        bulk_form.locator('button[type="submit"]').click()
+        expect(page.locator("#venues-list")).to_contain_text(
+            "Appointments", timeout=25_000
+        )
+        units = _owner_facilities(live_server, token, venue["id"])
+        assert all(unit["allow_player_joins"] is False for unit in units)
+
+        bulk_form = page.locator('[data-category-bulk][data-category="Badminton"]')
+        bulk_form.locator('[name="allow_player_joins"]').check()
+        bulk_form.locator('button[type="submit"]').click()
+        expect(page.locator("#venues-list")).to_contain_text(
+            "Open Games", timeout=25_000
+        )
+        units = _owner_facilities(live_server, token, venue["id"])
+        assert all(unit["allow_player_joins"] is True for unit in units)
+
+        # --- inline unit editor also persists the player-join flag ---
+        card = page.locator(f'[data-facility-card="{units[0]["id"]}"]')
+        card.locator("[data-toggle-facility-edit]").click()
+        inline = card.locator("[data-facility-edit-form]")
+        expect(inline).to_be_visible(timeout=25_000)
+        inline.locator('[name="allow_player_joins"]').uncheck()
+        inline.locator('button[type="submit"]').click()
+        expect(page.get_by_text("Unit updated.", exact=False)).to_be_visible(
+            timeout=25_000
+        )
+        updated = next(
+            unit
+            for unit in _owner_facilities(live_server, token, venue["id"])
+            if unit["id"] == units[0]["id"]
+        )
+        assert updated["allow_player_joins"] is False
+
         # --- archive a booked unit, then reactivate it from the UI ---
         target = units[0]
         _seed_past_booking(venue["id"], target["id"], int(me["id"]))
@@ -470,7 +614,7 @@ def test_desktop_owner_lifecycle(
 def test_desktop_customer_lifecycle(
     seeded_venue: dict[str, Any], browser_engine: Browser
 ) -> None:
-    """Desktop 1280x800: category -> date -> slot -> cart with zero errors."""
+    """Desktop 1280x800: mandatory category -> time group -> multi-unit cart."""
     base_url = str(seeded_venue["base_url"])
     venue = seeded_venue["venue"]
     context, page = _new_page(browser_engine, DESKTOP_VIEWPORT)
@@ -482,23 +626,41 @@ def test_desktop_customer_lifecycle(
         expect(page.locator("#category-tabs")).to_contain_text(
             "Badminton", timeout=25_000
         )
+        expect(page.locator("#category-hint")).to_contain_text(
+            "Choose a category", timeout=25_000
+        )
+        expect(page.locator("#slot-grid")).to_contain_text("Choose a category")
 
-        category_tab = page.locator('#category-tabs [data-category="Badminton"]')
-        category_tab.click()
-        expect(category_tab).to_have_class(
-            re.compile(r"bg-indigo-600"), timeout=25_000
-        )
-        # Tomorrow avoids slots already passed in Asia/Kolkata.
-        page.locator("#quick-dates button[data-date]").nth(1).click()
-        page.locator("#slot-grid button[data-slot]:not([disabled])").first.wait_for(
-            state="visible", timeout=25_000
-        )
-        page.locator("#slot-grid button[data-slot]:not([disabled])").first.click()
-        expect(page.locator("#book-btn")).to_be_enabled(timeout=25_000)
+        _pick_category(page, "Badminton")
+        _pick_tomorrow(page)
+        group = _open_time_group(page)
+        expect(group).to_contain_text(re.compile(r"\d+ courts available"))
+        picker = page.locator("#facility-picker")
+        expect(picker).to_contain_text("Court 1 • ₹300.00", timeout=25_000)
+        checkboxes = picker.locator("[data-facility-check]:not([disabled])")
+        expect(checkboxes).to_have_count(2, timeout=25_000)
+        assert checkboxes.first.is_checked()
+        checkboxes.nth(1).check()
 
         page.locator("#book-btn").click()
-        expect(page.locator("#cart-total")).to_have_text("₹300.00", timeout=25_000)
-        expect(page.locator("#cart-items")).to_contain_text("Court 1", timeout=25_000)
+        toast = page.locator("#cart-toast")
+        expect(toast).to_be_visible(timeout=25_000)
+        expect(page.locator("#cart-toast-message")).to_contain_text(
+            "Added Court 1 (", timeout=25_000
+        )
+        expect(page.locator("#cart-toast-message")).to_contain_text(
+            "to cart +1 more", timeout=25_000
+        )
+        expect(page.locator("#cart-toast-view")).to_have_text("View Cart →")
+        expect(page.locator("#cart-badge")).to_be_visible(timeout=25_000)
+        expect(page.locator("#cart-badge")).to_contain_text("Cart • 2 • ₹600.00")
+        expect(page.locator("#cart-total")).to_have_text("₹600.00", timeout=25_000)
+        expect(page.locator("#cart-items")).to_contain_text("Court 1")
+        expect(page.locator("#cart-items")).to_contain_text("Court 2")
+
+        page.locator("#cart-toast-view").click()
+        expect(page.locator("#cart-drawer")).to_be_visible(timeout=25_000)
+        page.locator("#cart-close").click()
 
         _assert_clean(errors, "desktop /book/{slug}")
     finally:
@@ -538,7 +700,7 @@ def test_mobile_owner_has_no_errors_or_overflow(
 def test_mobile_customer_lifecycle_no_overflow(
     seeded_venue: dict[str, Any], browser_engine: Browser
 ) -> None:
-    """Mobile 375x812: full sticky-cart flow with no JS errors or overflow."""
+    """Mobile 375x812: category-first cart flow with no JS errors or overflow."""
     base_url = str(seeded_venue["base_url"])
     venue = seeded_venue["venue"]
     context, page = _new_page(browser_engine, MOBILE_VIEWPORT)
@@ -552,27 +714,296 @@ def test_mobile_customer_lifecycle_no_overflow(
         )
         _assert_no_horizontal_overflow(page, "mobile /book/{slug} (initial)")
 
-        page.locator('#category-tabs [data-category="Badminton"]').click()
-        # Tomorrow avoids slots already passed in Asia/Kolkata.
-        page.locator("#quick-dates button[data-date]").nth(1).click()
-        slot = page.locator("#slot-grid button[data-slot]:not([disabled])").first
-        slot.wait_for(state="visible", timeout=25_000)
-        slot.click()
+        _pick_category(page, "Badminton")
+        _pick_tomorrow(page)
+        _open_time_group(page)
         expect(page.locator("#book-btn-mobile")).to_be_enabled(timeout=25_000)
         expect(page.locator("#mobile-selection-bar")).to_be_visible(timeout=25_000)
+        _assert_no_horizontal_overflow(page, "mobile /book/{slug} (picker open)")
 
         page.locator("#book-btn-mobile").click()
+        expect(page.locator("#cart-toast")).to_be_visible(timeout=25_000)
+        expect(page.locator("#cart-badge")).to_be_visible(timeout=25_000)
+        expect(page.locator("#cart-badge")).to_contain_text("Cart • 1 • ₹300.00")
         expect(page.locator("#cart-total")).to_have_text("₹300.00", timeout=25_000)
 
         page.locator("#cart-toggle").click()
         expect(page.locator("#cart-drawer")).to_be_visible(timeout=25_000)
         expect(page.locator("#cart-items")).to_contain_text("Court 1", timeout=25_000)
-        expect(page.locator("#cart-total")).to_have_text("₹300.00", timeout=25_000)
         _assert_no_horizontal_overflow(page, "mobile /book/{slug} (cart open)")
 
         _assert_clean(errors, "mobile /book/{slug}")
     finally:
         context.close()
+
+
+@pytest.mark.parametrize(
+    ("viewport", "label"),
+    [(DESKTOP_VIEWPORT, "desktop"), (MOBILE_VIEWPORT, "mobile")],
+)
+def test_category_lock_and_single_category_cart(
+    seeded_venue: dict[str, Any], browser_engine: Browser, viewport: dict[str, int], label: str
+) -> None:
+    """Locked categories hide other tabs; a switch clears the existing cart."""
+    base_url = str(seeded_venue["base_url"])
+    venue = seeded_venue["venue"]
+    context, page = _new_page(browser_engine, viewport)
+    errors = _attach_error_collectors(page)
+    dialogs = _record_dialogs(page)
+    try:
+        # --- ?category= locks the selection and hides other categories ---
+        page.goto(
+            f"{base_url}/book/{venue['venue_code']}?category=Badminton",
+            wait_until="domcontentloaded",
+        )
+        expect(page.locator("#category-lock-badge")).to_be_visible(timeout=25_000)
+        expect(page.locator("#category-lock-badge")).to_have_text("Locked to Badminton")
+        expect(page.locator("#category-tabs [data-category]")).to_have_count(1)
+        assert page.locator("#category-tabs [data-category]").first.is_disabled()
+        expect(page.locator("#category-tabs")).not_to_contain_text("Table Tennis")
+        if viewport == MOBILE_VIEWPORT:
+            _assert_no_horizontal_overflow(page, f"{label} /book locked category")
+
+        # --- plain URL: switching with a non-empty cart must prompt and clear ---
+        page.goto(
+            f"{base_url}/book/{venue['venue_code']}", wait_until="domcontentloaded"
+        )
+        _pick_category(page, "Badminton")
+        _pick_tomorrow(page)
+        _open_time_group(page)
+        _add_button(page, viewport).click()
+        expect(page.locator("#cart-badge")).to_contain_text("Cart • 1 • ₹300.00")
+
+        dialogs.clear()
+        page.locator('#category-tabs [data-category="Table Tennis"]').click()
+        assert len(dialogs) == 1, dialogs
+        assert dialogs[0] == "Clear your Badminton cart to switch to Table Tennis?"
+        expect(page.locator("#cart-badge")).to_be_hidden(timeout=25_000)
+        expect(page.locator("#cart-total")).to_have_text("Free", timeout=25_000)
+        tab = page.locator('#category-tabs [data-category="Table Tennis"]')
+        expect(tab).to_have_class(re.compile(r"bg-indigo-600"), timeout=25_000)
+
+        # The new category's cart stays single-category and priced in rupees.
+        _pick_tomorrow(page)
+        _open_time_group(page)
+        expect(page.locator("#facility-picker")).to_contain_text("Table 1 • ₹200.00")
+        _add_button(page, viewport).click()
+        expect(page.locator("#cart-badge")).to_contain_text("Cart • 1 • ₹200.00")
+        expect(page.locator("#cart-items")).to_contain_text("Table 1")
+        expect(page.locator("#cart-items")).not_to_contain_text("Court 1")
+
+        if viewport == MOBILE_VIEWPORT:
+            _assert_no_horizontal_overflow(page, f"{label} /book after switch")
+        _assert_clean(errors, f"{label} /book category lock and switch")
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize(
+    ("viewport", "label"),
+    [(DESKTOP_VIEWPORT, "desktop"), (MOBILE_VIEWPORT, "mobile")],
+)
+def test_public_availability_hides_and_restores_archived_unit(
+    seeded_venue: dict[str, Any], browser_engine: Browser, viewport: dict[str, int], label: str
+) -> None:
+    """Archiving hides a unit publicly; reactivating brings it back."""
+    base_url = str(seeded_venue["base_url"])
+    token = str(seeded_venue["token"])
+    venue = seeded_venue["venue"]
+    target = seeded_venue["badminton"][0]
+    _seed_past_booking(int(venue["id"]), int(target["id"]), int(seeded_venue["user_id"]))
+
+    owner_context, owner_page = _new_page(browser_engine, viewport, token=token)
+    owner_errors = _attach_error_collectors(owner_page)
+    _record_dialogs(owner_page)
+    # Stop the 15s live-sync poll from re-rendering (and collapsing) the
+    # category accordion while the test drives archive/reactivate.
+    owner_page.add_init_script(
+        "(function(){ var real = window.setInterval; window.setInterval = function(fn, ms){"
+        " return ms === 15000 ? 0 : real.apply(window, arguments); }; })();"
+    )
+    customer_context, customer_page = _new_page(browser_engine, viewport)
+    customer_errors = _attach_error_collectors(customer_page)
+    try:
+        owner_page.goto(f"{base_url}/owner", wait_until="domcontentloaded")
+        expect(owner_page.locator("#venues-list")).to_contain_text(
+            venue["name"], timeout=25_000
+        )
+        owner_page.locator('[data-tab="venues"]').click()
+        card = _reveal_owner_card(owner_page, int(target["id"]))
+
+        customer_page.goto(
+            f"{base_url}/book/{venue['venue_code']}?category=Badminton",
+            wait_until="domcontentloaded",
+        )
+        _pick_tomorrow(customer_page)
+        _open_time_group(customer_page)
+        expect(customer_page.locator("#facility-picker")).to_contain_text("Court 1")
+        expect(customer_page.locator("#facility-picker")).to_contain_text("Court 2")
+
+        card.locator("[data-delete-fac]").click()
+        expect(owner_page.get_by_text("Unit archived", exact=False)).to_be_visible(
+            timeout=25_000
+        )
+        reactivate = _wait_for_owner_card_button(
+            owner_page, int(target["id"]), "button.btn-reactivate-facility"
+        )
+        customer_page.reload(wait_until="domcontentloaded")
+        _pick_tomorrow(customer_page)
+        _open_time_group(customer_page)
+        expect(customer_page.locator("#facility-picker")).not_to_contain_text("Court 1")
+        expect(customer_page.locator("#facility-picker")).to_contain_text("Court 2")
+
+        reactivate.click()
+        expect(owner_page.get_by_text("Unit reactivated.", exact=False)).to_be_visible(
+            timeout=25_000
+        )
+        _wait_for_owner_card_button(owner_page, int(target["id"]), "[data-delete-fac]")
+        customer_page.reload(wait_until="domcontentloaded")
+        _pick_tomorrow(customer_page)
+        _open_time_group(customer_page)
+        expect(customer_page.locator("#facility-picker")).to_contain_text("Court 1")
+        expect(customer_page.locator("#facility-picker")).to_contain_text("Court 2")
+
+        if viewport == MOBILE_VIEWPORT:
+            _assert_no_horizontal_overflow(owner_page, f"{label} /owner hide/show")
+            _assert_no_horizontal_overflow(customer_page, f"{label} /book hide/show")
+        _assert_clean(owner_errors, f"{label} /owner hide/show")
+        _assert_clean(customer_errors, f"{label} /book hide/show")
+    finally:
+        customer_context.close()
+        owner_context.close()
+
+
+def _book_first_available(
+    base_url: str, token: str, facility_id: int, day: date
+) -> dict[str, Any]:
+    """Reserve the first available slot through the public booking API."""
+    slots = _request(
+        base_url, "GET", f"/facilities/{facility_id}/slots?slot_date={day.isoformat()}"
+    )
+    available = [slot for slot in slots if slot.get("status") == "available"]
+    assert available, slots
+    booking = _request(
+        base_url,
+        "POST",
+        "/bookings",
+        token=token,
+        payload={"slot_id": available[0]["id"], "payment_method": "PAY_AT_VENUE"},
+    )
+    return dict(booking)
+
+
+@pytest.mark.parametrize(
+    ("viewport", "label"),
+    [(DESKTOP_VIEWPORT, "desktop"), (MOBILE_VIEWPORT, "mobile")],
+)
+def test_ticket_joinable_vs_private_appointment(
+    seeded_venue: dict[str, Any], browser_engine: Browser, viewport: dict[str, int], label: str
+) -> None:
+    """Joinable passes expose Open Game controls; private passes never do."""
+    base_url = str(seeded_venue["base_url"])
+    token = str(seeded_venue["token"])
+    venue = seeded_venue["venue"]
+    booker_token, _ = _register(base_url, "user")
+    joiner_token, joiner_phone = _register(base_url, "user")
+    private_token, _ = _register(base_url, "user")
+    tomorrow = _ist_today() + timedelta(days=1)
+
+    _request(
+        base_url,
+        "PATCH",
+        f"/venues/{venue['id']}/facilities/{seeded_venue['table_tennis'][0]['id']}",
+        token=token,
+        payload={"allow_player_joins": False},
+    )
+    sports_booking = _book_first_available(
+        base_url, booker_token, int(seeded_venue["badminton"][0]["id"]), tomorrow
+    )
+    private_booking = _book_first_available(
+        base_url, private_token, int(seeded_venue["table_tennis"][0]["id"]), tomorrow
+    )
+    _request(
+        base_url,
+        "POST",
+        f"/bookings/{sports_booking['id']}/open-game",
+        token=booker_token,
+        payload={"is_open_game": True, "players_needed": 2, "skill_level": "Intermediate"},
+    )
+
+    joiner_context, joiner_page = _new_page(
+        browser_engine,
+        viewport,
+        token=joiner_token,
+        role="user",
+        full_name="E2E Joiner",
+    )
+    joiner_errors = _attach_error_collectors(joiner_page)
+    private_context, private_page = _new_page(
+        browser_engine,
+        viewport,
+        token=private_token,
+        role="user",
+        full_name="E2E Private Booker",
+    )
+    private_errors = _attach_error_collectors(private_page)
+    try:
+        joiner_page.goto(
+            f"{base_url}/ticket/{sports_booking['booking_code']}",
+            wait_until="domcontentloaded",
+        )
+        expect(joiner_page.locator("#ticket-pass-title")).to_have_text(
+            "ENTRY PASS", timeout=25_000
+        )
+        expect(joiner_page.locator("#ticket-share")).to_have_text(
+            "Share Entry Pass on WhatsApp", timeout=25_000
+        )
+        invite = joiner_page.locator("#og-invite")
+        expect(invite).to_be_visible(timeout=25_000)
+        expect(invite.locator("#og-invite-join")).to_have_text("Join Game")
+        invite.locator("#og-invite-join").click()
+        expect(joiner_page.locator("#ticket-roster")).to_be_visible(timeout=25_000)
+        expect(joiner_page.locator("#ticket-player-count")).to_have_text(
+            "1 joined", timeout=25_000
+        )
+        expect(joiner_page.locator("#ticket-roster-list")).to_contain_text(joiner_phone)
+        expect(joiner_page.locator("#og-leave")).to_be_visible(timeout=25_000)
+
+        private_page.goto(
+            f"{base_url}/ticket/{private_booking['booking_code']}?join=1",
+            wait_until="domcontentloaded",
+        )
+        expect(private_page.locator("#ticket-pass-title")).to_have_text(
+            "APPOINTMENT ENTRY PASS", timeout=25_000
+        )
+        expect(private_page.locator("#ticket-pass-kind")).to_have_text(
+            "Appointment Pass", timeout=25_000
+        )
+        expect(private_page.locator("#ticket-share")).to_have_text(
+            "Share Appointment Pass on WhatsApp", timeout=25_000
+        )
+        expect(private_page.locator("#ticket-open-game")).to_be_hidden()
+        expect(private_page.locator("#og-invite")).to_be_hidden()
+        expect(private_page.locator("#ticket-roster")).to_be_hidden()
+        expect(private_page.locator("#og-join")).to_be_hidden()
+
+        ticket = _request(
+            base_url,
+            "GET",
+            f"/bookings/{private_booking['booking_code']}/ticket",
+            token=private_token,
+        )
+        assert ticket["allow_player_joins"] is False
+        assert ticket["participants"] == []
+
+        if viewport == MOBILE_VIEWPORT:
+            _assert_no_horizontal_overflow(joiner_page, f"{label} /ticket open game")
+            _assert_no_horizontal_overflow(private_page, f"{label} /ticket appointment")
+        _assert_clean(joiner_errors, f"{label} /ticket open game")
+        _assert_clean(private_errors, f"{label} /ticket appointment")
+    finally:
+        private_context.close()
+        joiner_context.close()
 
 
 def _configure_direct_upi(base_url: str, owner_token: str, venue_id: int) -> None:
@@ -619,12 +1050,10 @@ def test_checkout_claim_and_owner_approval_dom(
         expect(customer_page.locator("#category-tabs")).to_contain_text(
             "Badminton", timeout=25_000
         )
-        customer_page.locator('#category-tabs [data-category="Badminton"]').click()
-        customer_page.locator("#quick-dates button[data-date]").nth(1).click()
-        slot = customer_page.locator("#slot-grid button[data-slot]:not([disabled])").first
-        slot.wait_for(state="visible", timeout=25_000)
-        slot.click()
-        customer_page.locator("#book-btn").click()
+        _pick_category(customer_page, "Badminton")
+        _pick_tomorrow(customer_page)
+        _open_time_group(customer_page)
+        _add_button(customer_page, viewport).click()
         cart_button = "#cart-open" if viewport == DESKTOP_VIEWPORT else "#cart-toggle"
         customer_page.locator(cart_button).click()
         expect(customer_page.locator("#cart-drawer")).to_be_visible(timeout=25_000)

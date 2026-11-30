@@ -33,6 +33,7 @@ class ClaimUpiIn(BaseModel):
     """UTR is optional: a customer may not have a reference for every UPI app."""
 
     utr: str | None = Field(default=None, max_length=12)
+    customer_refund_upi: str | None = Field(default=None, max_length=100)
 
     @field_validator("utr")
     @classmethod
@@ -43,6 +44,12 @@ class ClaimUpiIn(BaseModel):
         if len(cleaned) != 12 or not cleaned.isalnum():
             raise ValueError("UTR must be 12 alphanumeric characters")
         return cleaned
+
+    @field_validator("customer_refund_upi")
+    @classmethod
+    def normalize_customer_refund_upi(cls, value: str | None) -> str | None:
+        cleaned = (value or "").strip()
+        return cleaned or None
 
 
 class PaymentVerificationOut(BaseModel):

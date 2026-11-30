@@ -135,7 +135,7 @@
     EzziBook · Privacy Policy v1.0 · OTP login and booking notifications with your consent
   </footer>
 
-  <script src="/static/app.js?v=30"></script>
+  <script src="/static/app.js?v=32"></script>
   <script>
     (function () {
       var results = document.getElementById('venue-results');
@@ -250,11 +250,16 @@
         var venueCode = String(booking.venue_code || '');
         var manage = canManageBooking(booking);
         var compact = 'rounded-md border px-2.5 py-1 text-[11px] font-semibold';
+        var rs = String(booking.refund_status || booking.payment_status || '').toUpperCase();
+        var canDispute = ['REFUND_DUE','PARTIAL_REFUND_DUE','REFUNDED','REFUND_DISPUTED'].indexOf(rs) >= 0;
         var rescheduleButton = manage && booking.can_reschedule
           ? '<button type="button" data-reschedule-code="' + EZB.esc(code) + '" class="' + compact + ' border-indigo-300 text-indigo-700 hover:bg-indigo-50">Reschedule</button>'
           : '';
         var cancelButton = manage && booking.can_cancel
           ? '<button type="button" data-cancel-code="' + EZB.esc(code) + '" class="' + compact + ' border-rose-300 text-rose-700 hover:bg-rose-50">Cancel</button>'
+          : '';
+        var disputeButton = canDispute
+          ? '<button type="button" data-dispute-code="' + EZB.esc(code) + '" class="' + compact + ' border-amber-300 text-amber-700 hover:bg-amber-50">' + (rs === 'REFUND_DISPUTED' ? 'Update Follow-up' : 'Report Refund Issue') + '</button>'
           : '';
         var summary = [
           booking.facility_name || ('Facility #' + booking.facility_id),
@@ -275,6 +280,7 @@
           '    <a href="' + (venueCode ? '/book/' + encodeURIComponent(venueCode) : '/') + '" class="' + compact + ' border-slate-300 text-slate-700 hover:bg-slate-50">Book Again</a>',
           rescheduleButton,
           cancelButton,
+          disputeButton,
           '  </div>',
           '</article>',
         ].join('');
@@ -338,20 +344,18 @@
           return;
         }
         var cancelButton = event.target.closest('[data-cancel-code]');
-        if (!cancelButton) {
+        if (cancelButton) {
+          var cBooking = myBookings.find(function (item) { return item.booking_code === cancelButton.dataset.cancelCode; });
+          if (cBooking) EZB.openCancelBookingModal(cBooking, { onSuccess: loadMyBookings });
           return;
         }
-        cancelButton.disabled = true;
-        try {
-          await EZB.api('/api/v1/bookings/' + encodeURIComponent(cancelButton.dataset.cancelCode) + '/cancel', {
-            method: 'POST',
-            body: JSON.stringify({ reason: 'Cancelled by customer' }),
-          });
-          EZB.toast('Booking cancelled.', 'success');
-          await loadMyBookings();
-        } catch (error) {
-          EZB.toast(error.message);
-          cancelButton.disabled = false;
+        var disputeButton = event.target.closest('[data-dispute-code]');
+        if (disputeButton) {
+          var dBooking = myBookings.find(function (item) { return item.booking_code === disputeButton.dataset.disputeCode; });
+          if (dBooking) {
+            try { await EZB.raiseRefundDispute(dBooking, { onSuccess: loadMyBookings }); } catch (e) { EZB.toast(e.message); }
+          }
+          return;
         }
       });
 

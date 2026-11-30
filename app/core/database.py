@@ -32,6 +32,10 @@ def ensure_schema(bind: Engine) -> None:
     # followup_templates_json) and the customer_followup_logs table are handled
     # by the non-destructive create_all / ADD COLUMN IF NOT EXISTS loop below.
     inspector = inspect(bind)
+    facility_columns = {column["name"] for column in inspector.get_columns("facilities")}
+    # The join flag needs a category-aware backfill, so add it before the generic
+    # column loop and only when upgrading a database that predates the milestone.
+    _ensure_player_join_columns(bind, needs_backfill="allow_player_joins" not in facility_columns)
     for table in Base.metadata.sorted_tables:
         existing_columns = {column["name"] for column in inspector.get_columns(table.name)}
         for column in table.columns:
@@ -45,6 +49,7 @@ def ensure_schema(bind: Engine) -> None:
     _ensure_onboarding_columns(bind)
     _ensure_direct_payment_columns(bind)
     _ensure_checkout_payment_columns(bind)
+    _ensure_booking_refund_columns(bind)
     _ensure_unique_phone_index(bind, inspector)
     _ensure_indexes(bind)
     _widen_participant_status(bind)
@@ -139,6 +144,52 @@ def _ensure_checkout_payment_columns(bind: Engine) -> None:
     with bind.begin() as connection:
         for statement in statements:
             connection.execute(text(statement))
+
+
+def _ensure_booking_refund_columns(bind: Engine) -> None:
+    """Add refund reconciliation columns idempotently for existing bookings tables."""
+    statements: tuple[str, ...] = (
+        "ALTER TABLE bookings ADD COLUMN IF NOT EXISTS customer_refund_upi VARCHAR(100)",
+        "ALTER TABLE bookings ADD COLUMN IF NOT EXISTS refund_reference VARCHAR(100)",
+        "ALTER TABLE bookings ADD COLUMN IF NOT EXISTS refunded_at TIMESTAMPTZ",
+        "ALTER TABLE bookings ADD COLUMN IF NOT EXISTS refund_escalated_at TIMESTAMPTZ",
+        "ALTER TABLE bookings ADD COLUMN IF NOT EXISTS refund_escalation_note VARCHAR(300)",
+    )
+    with bind.begin() as connection:
+        for statement in statements:
+            connection.execute(text(statement))
+
+
+def _ensure_player_join_columns(bind: Engine, needs_backfill: bool) -> None:
+    """Add the per-unit join flag non-destructively, with a one-time backfill.
+
+    Existing rows in private appointment categories become entry-pass-only;
+    owner overrides are never rewritten on later restarts.
+    """
+    private_keywords = (
+        "clinic",
+        "dental",
+        "medical",
+        "salon",
+        "spa",
+        "consultation",
+    )
+    predicates = " OR ".join(
+        f"lower(coalesce(category, '')) LIKE '%{keyword}%'" for keyword in private_keywords
+    )
+    with bind.begin() as connection:
+        connection.execute(
+            text(
+                "ALTER TABLE facilities ADD COLUMN IF NOT EXISTS "
+                "allow_player_joins BOOLEAN DEFAULT true"
+            )
+        )
+        if needs_backfill:
+            connection.execute(
+                text(
+                    f"UPDATE facilities SET allow_player_joins = false WHERE ({predicates})"
+                )
+            )
 
 
 def _widen_participant_status(bind: Engine) -> None:

@@ -205,6 +205,7 @@ class FacilityCreate(BaseModel):
     slot_duration_minutes: int = 60
     payment_mode: PaymentMode = "BOTH"
     weekend_price: Decimal | None = None
+    allow_player_joins: bool | None = None
 
 
 class FacilityUpdate(BaseModel):
@@ -217,6 +218,7 @@ class FacilityUpdate(BaseModel):
     payment_mode: PaymentMode | None = None
     weekend_price: Decimal | None = None
     is_active: bool | None = None
+    allow_player_joins: bool | None = None
 
 
 class FacilityOut(BaseModel):
@@ -231,6 +233,7 @@ class FacilityOut(BaseModel):
     payment_mode: str = "BOTH"
     weekend_price: Decimal | None = None
     is_active: bool
+    allow_player_joins: bool = True
 
 
 class CategoryBulkUpdate(BaseModel):
@@ -246,6 +249,7 @@ class CategoryBulkUpdate(BaseModel):
     slot_duration_minutes: int | None = Field(default=None, ge=15, le=1440)
     booking_mode: BookingMode | None = None
     is_paid_booking: bool | None = None
+    allow_player_joins: bool | None = None
     update_existing_available_slots: bool = True
 
     @field_validator("category")
@@ -344,6 +348,7 @@ class CounterFacilityOut(BaseModel):
     payment_mode: str = "BOTH"
     weekend_price: Decimal | None = None
     is_active: bool
+    allow_player_joins: bool = True
 
 
 class WhatsAppLinkOut(BaseModel):

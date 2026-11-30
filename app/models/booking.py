@@ -57,6 +57,12 @@ class Booking(Base):
     checked_in_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     cancellation_reason: Mapped[str | None] = mapped_column(String(300), nullable=True)
     cancelled_by: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # Refund tracking / reconciliation (idempotent via ensure_schema ADD COLUMN IF NOT EXISTS).
+    customer_refund_upi: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    refund_reference: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    refunded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    refund_escalated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    refund_escalation_note: Mapped[str | None] = mapped_column(String(300), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 

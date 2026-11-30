@@ -91,6 +91,10 @@ class Facility(Base):
     )
     weekend_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # Sports/recreation units can host Open Games; private appointments cannot.
+    allow_player_joins: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true", nullable=False
+    )
 
 
 class FacilityScheduleLog(Base):

@@ -35,6 +35,11 @@ class BookingOut(PublicPaymentOptionsOut):
     payment_status: str = "PAID"
     upi_utr: str | None = None
     payment_claimed_at: datetime | None = None
+    customer_refund_upi: str | None = None
+    refund_reference: str | None = None
+    refunded_at: datetime | None = None
+    refund_escalated_at: datetime | None = None
+    refund_escalation_note: str | None = None
     gateway_order_id: str | None = None
     confirmation_sent_via: str | None = None
     payout_mode: str | None = None
@@ -99,6 +104,12 @@ class TicketItemOut(BaseModel):
     amount_paise: int
 
 
+class TicketParticipantOut(BaseModel):
+    """A joined player shown in the host's Open Game roster."""
+
+    player_name: str
+
+
 class TicketOut(BaseModel):
     """Mobile pass data; secret pass fields are omitted for unauthorized viewers."""
 
@@ -108,6 +119,7 @@ class TicketOut(BaseModel):
     venue_address: str
     venue_city: str
     venue_contact_phone: str | None = None
+    venue_support_phone: str | None = None
     venue_latitude: float | None = None
     venue_longitude: float | None = None
     google_maps_url: str | None = None
@@ -118,7 +130,13 @@ class TicketOut(BaseModel):
     end_time: time
     amount_paise: int
     payment_status: str = "PAID"
+    refund_status: str | None = None
     payment_method: str = "ONLINE"
+    customer_refund_upi: str | None = None
+    refund_reference: str | None = None
+    refunded_at: datetime | None = None
+    refund_escalated_at: datetime | None = None
+    refund_escalation_note: str | None = None
     qr_payload: str | None = None
     ticket_url: str | None = None
     checked_in_at: datetime | None = None
@@ -135,6 +153,8 @@ class TicketOut(BaseModel):
     skill_level: SkillLevel | None = None
     players_joined: int = 0
     spots_remaining: int = 0
+    allow_player_joins: bool = True
+    participants: list[TicketParticipantOut] = Field(default_factory=list)
     can_cancel: bool = False
     can_reschedule: bool = False
     reschedule_cutoff_at: datetime | None = None
@@ -185,6 +205,11 @@ class OwnerBookingOut(BaseModel):
     payment_status: str
     upi_utr: str | None = None
     payment_claimed_at: datetime | None = None
+    customer_refund_upi: str | None = None
+    refund_reference: str | None = None
+    refunded_at: datetime | None = None
+    refund_escalated_at: datetime | None = None
+    refund_escalation_note: str | None = None
     checked_in_at: datetime | None = None
     cancellation_reason: str | None = None
     cancelled_by: str | None = None
@@ -213,8 +238,9 @@ class OwnerBookingActionRequest(BaseModel):
 
 
 class MarkRefundedRequest(BaseModel):
-    refund_reference: str | None = Field(default=None, max_length=100)
+    refund_reference: str = Field(min_length=1, max_length=100)
     utr: str | None = Field(default=None, max_length=100)
+    auto_razorpay_refund: bool = False
 
 
 class WalkInBookingRequest(BaseModel):
@@ -226,6 +252,7 @@ class WalkInBookingRequest(BaseModel):
 
 class CustomerCancelRequest(BaseModel):
     reason: str | None = Field(default=None, max_length=300)
+    customer_refund_upi: str | None = Field(default=None, max_length=100)
 
 
 class RescheduleRequest(BaseModel):
@@ -248,6 +275,11 @@ class RefundDisputeCreateRequest(BaseModel):
     reason: str = Field(min_length=1, max_length=300)
 
 
+class RaiseRefundDisputeRequest(BaseModel):
+    note: str | None = Field(default=None, max_length=300)
+    reason: str | None = Field(default=None, max_length=300)
+
+
 class RefundDisputeOut(BaseModel):
     id: int
     booking_id: int
@@ -261,5 +293,32 @@ class RefundDisputeOut(BaseModel):
     resolved_at: datetime | None = None
 
 
+class AdminRefundDisputeOut(BaseModel):
+    booking_id: int
+    booking_code: str
+    venue_id: int
+    venue_name: str | None = None
+    customer_name: str | None = None
+    customer_phone: str | None = None
+    amount_paise: int
+    payment_status: str
+    refund_status: str
+    upi_utr: str | None = None
+    customer_refund_upi: str | None = None
+    refund_reference: str | None = None
+    refunded_at: datetime | None = None
+    refund_escalated_at: datetime | None = None
+    refund_escalation_note: str | None = None
+    resolution_note: str | None = None
+    created_at: datetime | None = None
+    resolved_at: datetime | None = None
+
+
 class RefundDisputeResolveRequest(BaseModel):
     resolution_note: str | None = Field(default=None, max_length=300)
+
+
+class AdminRefundDisputeResolveRequest(BaseModel):
+    resolution_note: str | None = Field(default=None, max_length=300)
+    mark_refunded: bool = False
+    refund_reference: str | None = Field(default=None, max_length=100)
