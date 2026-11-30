@@ -433,20 +433,35 @@ def test_customer_today_booking_shows_in_owner_bookings(client: TestClient):
 
 
 @pytest.mark.parametrize(
-    ("payment_method", "expected_status"),
+    ("facility_mode", "payment_method", "expected_status"),
     [
-        ("PAY_AT_VENUE", "confirmed"),
-        ("ONLINE", "pending_payment"),
+        ("PAY_AT_VENUE", "PAY_AT_VENUE", "confirmed"),
+        ("BOTH", "ONLINE", "pending_payment"),
     ],
 )
 def test_book_html_payload_booking_visible_in_owner_today_and_all(
-    client: TestClient, payment_method: str, expected_status: str
+    client: TestClient,
+    facility_mode: str,
+    payment_method: str,
+    expected_status: str,
 ) -> None:
-    """BK60403-style regression: the exact book.html payload must be listable."""
+    """BK60403-style regression: the exact book.html cart payload must be listable."""
     book_html = BOOK_HTML.read_text(encoding="utf-8")
     assert (
-        "body: JSON.stringify({ slot_id: selectedSlot.id, booking_source: source, "
-        "payment_method: payMethod })" in book_html
+        "body: JSON.stringify({\n"
+        "              venue_slug: venueCode,\n"
+        "              customer_name: name,\n"
+        "              customer_phone: phone,\n"
+        "              items: cartItems.map(function (item) {\n"
+        "                return {\n"
+        "                  facility_id: item.facility_id,\n"
+        "                  booking_date: item.booking_date,\n"
+        "                  start_time: item.start_time,\n"
+        "                  duration_minutes: item.duration_minutes,\n"
+        "                };\n"
+        "              }),\n"
+        "              booking_source: source,\n"
+        "            })" in book_html
     )
 
     app_js = APP_JS.read_text(encoding="utf-8")
@@ -458,30 +473,48 @@ def test_book_html_payload_booking_visible_in_owner_today_and_all(
     owner = _register(client, "+919100000017", "owner")
     venue = _create_active_venue(client, owner, "Book Page Venue")
     facility = _create_facility(
-        client, owner, venue["id"], price_per_slot_paise=5000, payment_mode="BOTH"
+        client,
+        owner,
+        venue["id"],
+        price_per_slot_paise=5000,
+        payment_mode=facility_mode,
     )
     today_ist = datetime.now(ZoneInfo("Asia/Kolkata")).date()
-    slot = _create_slot(
+    _create_slot(
         client, owner, facility["id"], slot_date=today_ist, start="11:00", end="12:00"
     )
 
     customer_token = _register(client, "+919100000018", "user")
-    # This is the exact body book.html sends from its "Book Slot" button.
+    # This is the exact body book.html sends from its cart checkout button.
     payload = {
-        "slot_id": slot["id"],
+        "venue_slug": venue["venue_code"],
+        "customer_name": "Book Page Customer",
+        "customer_phone": "+919100000018",
+        "items": [
+            {
+                "facility_id": facility["id"],
+                "booking_date": today_ist.isoformat(),
+                "start_time": "11:00",
+                "duration_minutes": 60,
+            }
+        ],
         "booking_source": "web",
-        "payment_method": payment_method,
     }
     created = client.post(
-        "/bookings", json=payload, headers={"Authorization": f"Bearer {customer_token}"}
+        "/api/v1/public/bookings/cart",
+        json=payload,
+        headers={"Authorization": f"Bearer {customer_token}"},
     )
     assert created.status_code == 201
-    booking = created.json()
+    result = created.json()
+    assert result["payment_method"] == payment_method
+    assert result["payment_status"] == "PENDING"
+    booking = result["bookings"][0]
     assert booking["status"] == expected_status
     assert booking["payment_method"] == payment_method
     assert booking["payment_status"] == "PENDING"
 
-    ticket = client.get(f"/bookings/{booking['booking_code']}/ticket")
+    ticket = client.get(f"/bookings/{result['cart_group_code']}/ticket")
     assert ticket.status_code == 200
     assert ticket.json()["payment_method"] == payment_method
     assert ticket.json()["payment_status"] == "PENDING"

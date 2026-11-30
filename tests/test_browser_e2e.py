@@ -303,22 +303,25 @@ def _pick_tomorrow(page: Page) -> None:
 
 
 def _open_time_group(page: Page) -> Any:
-    """Open the first available time group and reveal the unit picker."""
+    """Tap the first available time and reveal the unit modal / bottom sheet."""
     group = page.locator("#slot-grid button[data-time-slot]:not([disabled])").first
     group.wait_for(state="visible", timeout=25_000)
     group.click()
-    expect(page.locator("#facility-picker")).to_be_visible(timeout=25_000)
+    expect(page.locator("#facility-modal")).to_be_visible(timeout=25_000)
     return group
 
 
 def _add_button(page: Page, viewport: dict[str, int]) -> Any:
-    """Return the viewport-appropriate Add to Cart button."""
-    return page.locator(
-        "#book-btn-mobile" if viewport == MOBILE_VIEWPORT else "#book-btn"
-    )
+    """The Add to Cart CTA now lives inside the facility modal at both sizes."""
+    return page.locator("#facility-modal-add")
 
 
-def _reveal_owner_card(page: Page, facility_id: int) -> Any:
+def _human_date(value: date) -> str:
+    """Render a date exactly as the selected-date badge does."""
+    return f"{value.strftime('%a')}, {value.day} {value.strftime('%b')} {value.year}"
+
+
+def _reveal_owner_card(page: Page, facility_id: int, timeout_ms: int = 25_000) -> Any:
     """Open every ancestor accordion so an owner unit card is interactable."""
     card = page.locator(f'[data-facility-card="{facility_id}"]')
     accordions = card.locator("xpath=ancestor::details")
@@ -326,19 +329,21 @@ def _reveal_owner_card(page: Page, facility_id: int) -> Any:
         accordion = accordions.nth(index)
         if not accordion.evaluate("(el) => el.open"):
             accordion.locator("summary").first.click()
-    expect(card).to_be_visible(timeout=25_000)
+    expect(card).to_be_visible(timeout=timeout_ms)
     return card
 
 
 def _wait_for_owner_card_button(page: Page, facility_id: int, selector: str) -> Any:
     """Retry revealing a card until its expected action button is visible."""
     deadline = time_module.monotonic() + 25.0
-    button: Any = None
     while time_module.monotonic() < deadline:
         try:
-            card = _reveal_owner_card(page, facility_id)
+            # Use a short inner timeout so a list re-render can be retried instead
+            # of consuming the whole deadline on one collapsed accordion.
+            card = _reveal_owner_card(page, facility_id, timeout_ms=2_000)
             button = card.locator(selector).first
-            if button.count() and button.is_visible():
+            if button.count():
+                button.wait_for(state="visible", timeout=1_000)
                 return button
         except Exception:
             pass
@@ -611,7 +616,7 @@ def test_desktop_owner_lifecycle(
         context.close()
 
 
-def test_desktop_customer_lifecycle(
+def test_book_desktop_customer_lifecycle(
     seeded_venue: dict[str, Any], browser_engine: Browser
 ) -> None:
     """Desktop 1280x800: mandatory category -> time group -> multi-unit cart."""
@@ -633,16 +638,30 @@ def test_desktop_customer_lifecycle(
 
         _pick_category(page, "Badminton")
         _pick_tomorrow(page)
+        tomorrow = _ist_today() + timedelta(days=1)
+        expect(page.locator("#selected-date-badge")).to_have_text(
+            "Selected: " + _human_date(tomorrow), timeout=25_000
+        )
         group = _open_time_group(page)
-        expect(group).to_contain_text(re.compile(r"\d+ courts available"))
-        picker = page.locator("#facility-picker")
-        expect(picker).to_contain_text("Court 1 • ₹300.00", timeout=25_000)
-        checkboxes = picker.locator("[data-facility-check]:not([disabled])")
-        expect(checkboxes).to_have_count(2, timeout=25_000)
+        expect(group).to_contain_text(re.compile(r"\d+ available"))
+        modal = page.locator("#facility-modal")
+        summary = page.locator("#facility-modal-summary")
+        expect(summary).to_contain_text("Badminton", timeout=25_000)
+        expect(summary).to_contain_text(_human_date(tomorrow), timeout=25_000)
+        expect(summary).to_contain_text("–", timeout=25_000)
+        expect(modal.locator("[data-facility-check]:not([disabled])")).to_have_count(
+            2, timeout=25_000
+        )
+        expect(modal).to_contain_text("Court 1 • ₹300.00", timeout=25_000)
+        checkboxes = modal.locator("[data-facility-check]:not([disabled])")
         assert checkboxes.first.is_checked()
         checkboxes.nth(1).check()
+        expect(page.locator("#facility-modal-total")).to_have_text(
+            "₹600.00", timeout=25_000
+        )
 
-        page.locator("#book-btn").click()
+        page.locator("#facility-modal-add").click()
+        expect(modal).to_be_hidden(timeout=25_000)
         toast = page.locator("#cart-toast")
         expect(toast).to_be_visible(timeout=25_000)
         expect(page.locator("#cart-toast-message")).to_contain_text(
@@ -697,7 +716,7 @@ def test_mobile_owner_has_no_errors_or_overflow(
         context.close()
 
 
-def test_mobile_customer_lifecycle_no_overflow(
+def test_book_mobile_customer_lifecycle_no_overflow(
     seeded_venue: dict[str, Any], browser_engine: Browser
 ) -> None:
     """Mobile 375x812: category-first cart flow with no JS errors or overflow."""
@@ -716,12 +735,22 @@ def test_mobile_customer_lifecycle_no_overflow(
 
         _pick_category(page, "Badminton")
         _pick_tomorrow(page)
+        expect(page.locator("#selected-date-badge")).to_contain_text(
+            "Selected: " + _human_date(_ist_today() + timedelta(days=1)),
+            timeout=25_000,
+        )
         _open_time_group(page)
-        expect(page.locator("#book-btn-mobile")).to_be_enabled(timeout=25_000)
-        expect(page.locator("#mobile-selection-bar")).to_be_visible(timeout=25_000)
-        _assert_no_horizontal_overflow(page, "mobile /book/{slug} (picker open)")
+        modal = page.locator("#facility-modal")
+        expect(modal.locator("#facility-modal-add")).to_be_visible(timeout=25_000)
+        expect(modal.locator("#facility-modal-cancel")).to_have_text("Cancel / Close")
+        expect(modal).to_contain_text("Court 1 • ₹300.00", timeout=25_000)
+        checkboxes = modal.locator("[data-facility-check]:not([disabled])")
+        expect(checkboxes).to_have_count(2, timeout=25_000)
+        assert checkboxes.first.is_checked()
+        _assert_no_horizontal_overflow(page, "mobile /book/{slug} (sheet open)")
 
-        page.locator("#book-btn-mobile").click()
+        page.locator("#facility-modal-add").click()
+        expect(modal).to_be_hidden(timeout=25_000)
         expect(page.locator("#cart-toast")).to_be_visible(timeout=25_000)
         expect(page.locator("#cart-badge")).to_be_visible(timeout=25_000)
         expect(page.locator("#cart-badge")).to_contain_text("Cart • 1 • ₹300.00")
@@ -741,7 +770,62 @@ def test_mobile_customer_lifecycle_no_overflow(
     ("viewport", "label"),
     [(DESKTOP_VIEWPORT, "desktop"), (MOBILE_VIEWPORT, "mobile")],
 )
-def test_category_lock_and_single_category_cart(
+def test_book_selected_date_badge_and_future_date_strip(
+    seeded_venue: dict[str, Any], browser_engine: Browser, viewport: dict[str, int], label: str
+) -> None:
+    """The date badge is always visible and the 6-pill strip follows the picker."""
+    base_url = str(seeded_venue["base_url"])
+    venue = seeded_venue["venue"]
+    context, page = _new_page(browser_engine, viewport)
+    errors = _attach_error_collectors(page)
+    try:
+        page.goto(
+            f"{base_url}/book/{venue['venue_code']}", wait_until="domcontentloaded"
+        )
+        expect(page.locator("#selected-date-badge")).to_have_text(
+            "Selected: " + _human_date(_ist_today()), timeout=25_000
+        )
+        assert page.locator("#facility-select").count() == 0
+        assert page.locator("#quick-dates [data-date]").count() == 6
+
+        picked = _ist_today() + timedelta(days=3)
+        picked_iso = picked.isoformat()
+        page.locator("#slot-date").evaluate(
+            "(el, value) => { el.value = value; el.dispatchEvent(new Event('change', {bubbles: true})); }",
+            picked_iso,
+        )
+        expect(page.locator("#selected-date-badge")).to_have_text(
+            "Selected: " + _human_date(picked), timeout=25_000
+        )
+        first_pill = page.locator("#quick-dates [data-date]").first
+        expect(first_pill).to_have_attribute("data-date", picked_iso, timeout=25_000)
+        expect(first_pill).to_have_class(re.compile(r"bg-indigo-600"), timeout=25_000)
+        expect(first_pill).to_have_attribute("aria-pressed", "true")
+
+        # Quick-pill taps keep the badge and active pill in sync.
+        page.locator("#quick-dates [data-date]").nth(2).click()
+        third_iso = (picked + timedelta(days=2)).isoformat()
+        expect(page.locator("#selected-date-badge")).to_have_text(
+            "Selected: " + _human_date(picked + timedelta(days=2)), timeout=25_000
+        )
+        expect(page.locator("#quick-dates [data-date]").nth(2)).to_have_attribute(
+            "data-date", third_iso
+        )
+        expect(page.locator("#quick-dates [data-date]").nth(2)).to_have_class(
+            re.compile(r"bg-indigo-600")
+        )
+        if viewport == MOBILE_VIEWPORT:
+            _assert_no_horizontal_overflow(page, f"{label} /book date strip")
+        _assert_clean(errors, f"{label} /book date badge")
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize(
+    ("viewport", "label"),
+    [(DESKTOP_VIEWPORT, "desktop"), (MOBILE_VIEWPORT, "mobile")],
+)
+def test_book_category_lock_and_single_category_cart(
     seeded_venue: dict[str, Any], browser_engine: Browser, viewport: dict[str, int], label: str
 ) -> None:
     """Locked categories hide other tabs; a switch clears the existing cart."""
@@ -786,7 +870,7 @@ def test_category_lock_and_single_category_cart(
         # The new category's cart stays single-category and priced in rupees.
         _pick_tomorrow(page)
         _open_time_group(page)
-        expect(page.locator("#facility-picker")).to_contain_text("Table 1 • ₹200.00")
+        expect(page.locator("#facility-modal-options")).to_contain_text("Table 1 • ₹200.00")
         _add_button(page, viewport).click()
         expect(page.locator("#cart-badge")).to_contain_text("Cart • 1 • ₹200.00")
         expect(page.locator("#cart-items")).to_contain_text("Table 1")
@@ -803,7 +887,7 @@ def test_category_lock_and_single_category_cart(
     ("viewport", "label"),
     [(DESKTOP_VIEWPORT, "desktop"), (MOBILE_VIEWPORT, "mobile")],
 )
-def test_public_availability_hides_and_restores_archived_unit(
+def test_book_availability_hides_and_restores_archived_unit(
     seeded_venue: dict[str, Any], browser_engine: Browser, viewport: dict[str, int], label: str
 ) -> None:
     """Archiving hides a unit publicly; reactivating brings it back."""
@@ -826,10 +910,11 @@ def test_public_availability_hides_and_restores_archived_unit(
     customer_errors = _attach_error_collectors(customer_page)
     try:
         owner_page.goto(f"{base_url}/owner", wait_until="domcontentloaded")
+        owner_page.locator('[data-tab="venues"]').click()
+        owner_page.wait_for_load_state("networkidle")
         expect(owner_page.locator("#venues-list")).to_contain_text(
             venue["name"], timeout=25_000
         )
-        owner_page.locator('[data-tab="venues"]').click()
         card = _reveal_owner_card(owner_page, int(target["id"]))
 
         customer_page.goto(
@@ -838,32 +923,42 @@ def test_public_availability_hides_and_restores_archived_unit(
         )
         _pick_tomorrow(customer_page)
         _open_time_group(customer_page)
-        expect(customer_page.locator("#facility-picker")).to_contain_text("Court 1")
-        expect(customer_page.locator("#facility-picker")).to_contain_text("Court 2")
+        expect(customer_page.locator("#facility-modal-options")).to_contain_text("Court 1")
+        expect(customer_page.locator("#facility-modal-options")).to_contain_text("Court 2")
 
         card.locator("[data-delete-fac]").click()
         expect(owner_page.get_by_text("Unit archived", exact=False)).to_be_visible(
             timeout=25_000
         )
+        owner_page.reload(wait_until="domcontentloaded")
+        owner_page.locator('[data-tab="venues"]').click()
+        # Let both the init load and the tab-triggered reload finish before
+        # opening accordions; otherwise a re-render can collapse them again.
+        owner_page.wait_for_load_state("networkidle")
         reactivate = _wait_for_owner_card_button(
             owner_page, int(target["id"]), "button.btn-reactivate-facility"
         )
         customer_page.reload(wait_until="domcontentloaded")
         _pick_tomorrow(customer_page)
         _open_time_group(customer_page)
-        expect(customer_page.locator("#facility-picker")).not_to_contain_text("Court 1")
-        expect(customer_page.locator("#facility-picker")).to_contain_text("Court 2")
+        expect(customer_page.locator("#facility-modal-options")).not_to_contain_text("Court 1")
+        expect(customer_page.locator("#facility-modal-options")).to_contain_text("Court 2")
 
         reactivate.click()
         expect(owner_page.get_by_text("Unit reactivated.", exact=False)).to_be_visible(
             timeout=25_000
         )
+        owner_page.reload(wait_until="domcontentloaded")
+        owner_page.locator('[data-tab="venues"]').click()
+        # Let both the init load and the tab-triggered reload finish before
+        # opening accordions; otherwise a re-render can collapse them again.
+        owner_page.wait_for_load_state("networkidle")
         _wait_for_owner_card_button(owner_page, int(target["id"]), "[data-delete-fac]")
         customer_page.reload(wait_until="domcontentloaded")
         _pick_tomorrow(customer_page)
         _open_time_group(customer_page)
-        expect(customer_page.locator("#facility-picker")).to_contain_text("Court 1")
-        expect(customer_page.locator("#facility-picker")).to_contain_text("Court 2")
+        expect(customer_page.locator("#facility-modal-options")).to_contain_text("Court 1")
+        expect(customer_page.locator("#facility-modal-options")).to_contain_text("Court 2")
 
         if viewport == MOBILE_VIEWPORT:
             _assert_no_horizontal_overflow(owner_page, f"{label} /owner hide/show")
@@ -1026,7 +1121,7 @@ def _configure_direct_upi(base_url: str, owner_token: str, venue_id: int) -> Non
     ("viewport", "label"),
     [(DESKTOP_VIEWPORT, "desktop"), (MOBILE_VIEWPORT, "mobile")],
 )
-def test_checkout_claim_and_owner_approval_dom(
+def test_book_checkout_claim_and_owner_approval_dom(
     seeded_venue: dict[str, Any],
     browser_engine: Browser,
     viewport: dict[str, int],

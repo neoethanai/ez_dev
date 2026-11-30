@@ -116,7 +116,10 @@
           <p id="category-hint" class="mt-2 hidden text-xs font-semibold text-amber-700"></p>
         </div>
 
-        <p class="mt-4 text-[10px] font-black uppercase tracking-widest text-indigo-600">Step 2 · Date</p>
+        <div class="mt-4 flex flex-wrap items-center gap-2">
+          <p class="text-[10px] font-black uppercase tracking-widest text-indigo-600">Step 2 · Date</p>
+          <span id="selected-date-badge" class="rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-700">Selected: —</span>
+        </div>
         <div id="quick-dates-row" class="mt-2 flex items-center gap-1.5">
           <button id="quick-dates-prev" type="button" aria-label="Scroll dates left" aria-controls="quick-dates" class="grid h-7 w-7 shrink-0 place-items-center rounded-full border border-slate-200 bg-white text-lg leading-none text-slate-600 hover:bg-indigo-50 sm:h-8 sm:w-8">‹</button>
           <div id="quick-dates" class="flex min-w-0 flex-1 overflow-x-auto pb-1"></div>
@@ -124,13 +127,7 @@
         </div>
 
         <p class="mt-5 text-[10px] font-black uppercase tracking-widest text-indigo-600">Step 3 · Time &amp; units</p>
-        <div class="form-wrapper mt-2">
-          <label for="facility-select" class="block text-xs font-semibold uppercase tracking-wide text-slate-500">Unit (optional filter)</label>
-          <select id="facility-select" class="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100">
-            <option value="">Choose a facility</option>
-          </select>
-          <input id="slot-date" type="date" aria-label="Pick date" class="sr-only">
-        </div>
+        <input id="slot-date" type="date" aria-label="Pick date" class="sr-only">
 
         <div class="mt-5 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-500">
           <span><span class="mr-1 inline-block h-2.5 w-2.5 rounded-full bg-emerald-500"></span>Available</span>
@@ -142,17 +139,6 @@
         </div>
         <div id="time-tabs" class="mt-4 flex flex-wrap gap-2"></div>
         <div id="slot-grid" class="mt-3 grid gap-2"></div>
-        <div id="facility-picker" class="mt-3 hidden rounded-xl border border-indigo-200 bg-indigo-50/60 p-3">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="min-w-0">
-              <p class="text-[10px] font-black uppercase tracking-widest text-indigo-600">Choose units</p>
-              <p id="facility-picker-title" class="truncate text-sm font-bold text-slate-900"></p>
-            </div>
-            <button id="facility-picker-close" type="button" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50">Close</button>
-          </div>
-          <div id="facility-picker-options" class="mt-3 grid max-h-72 gap-2 overflow-y-auto pr-1 sm:grid-cols-2"></div>
-          <p id="facility-picker-hint" class="mt-2 text-[11px] text-slate-500">Select one or more units, then add them to your cart.</p>
-        </div>
       </section>
 
       <aside class="space-y-5 lg:col-span-2">
@@ -223,6 +209,31 @@
     </aside>
   </div>
 
+  <div id="facility-modal" role="dialog" aria-modal="true" aria-labelledby="facility-modal-heading" class="fixed inset-0 z-[75] hidden items-end justify-center sm:items-center">
+    <div id="facility-modal-backdrop" class="absolute inset-0 bg-slate-950/60"></div>
+    <div class="relative z-10 flex max-h-[88vh] w-full flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl sm:max-w-md sm:rounded-2xl">
+      <div class="shrink-0 border-b border-slate-200 bg-indigo-50/70 px-4 py-3 sm:px-5">
+        <div class="flex items-start justify-between gap-3">
+          <div class="min-w-0">
+            <p class="text-[10px] font-black uppercase tracking-widest text-indigo-600">Choose units</p>
+            <h2 id="facility-modal-heading" class="mt-0.5 truncate text-base font-bold text-slate-900">Select your units</h2>
+            <p id="facility-modal-summary" class="mt-1 truncate text-xs font-semibold text-indigo-800"></p>
+          </div>
+          <button id="facility-modal-close" type="button" aria-label="Close unit picker" class="grid h-8 w-8 shrink-0 place-items-center rounded-full text-slate-500 hover:bg-white">✕</button>
+        </div>
+      </div>
+      <div id="facility-modal-options" class="min-h-0 flex-1 space-y-2 overflow-y-auto px-4 py-3 sm:px-5"></div>
+      <div class="shrink-0 border-t border-slate-200 bg-white px-4 py-3 sm:px-5">
+        <div class="flex items-center justify-between gap-3 text-sm">
+          <span id="facility-modal-hint" class="min-w-0 truncate text-xs text-slate-500">Select one or more units.</span>
+          <strong id="facility-modal-total" class="shrink-0 text-base font-black text-indigo-700">₹0</strong>
+        </div>
+        <button id="facility-modal-add" type="button" class="mt-2 w-full rounded-xl bg-emerald-600 px-4 py-3 text-sm font-bold text-white hover:bg-emerald-700">Add to Cart</button>
+        <button id="facility-modal-cancel" type="button" class="mt-2 w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-600 hover:bg-slate-50">Cancel / Close</button>
+      </div>
+    </div>
+  </div>
+
   <div id="bookings-drawer" class="fixed inset-0 z-[60] hidden">
     <div id="drawer-backdrop" class="absolute inset-0 bg-slate-950/60"></div>
     <aside class="absolute right-0 top-0 flex h-full w-full max-w-md flex-col overflow-y-auto bg-white p-5 shadow-2xl">
@@ -252,21 +263,20 @@
     <img id="photo-lightbox-img" src="" alt="Venue photo preview" class="rounded-xl shadow-2xl">
   </div>
 
-  <script src="/static/app.js?v=32"></script>
+  <script src="/static/app.js?v=33"></script>
   <script>
     (function () {
       var segments = location.pathname.split('/').filter(Boolean);
       var venueCode = segments[1] || '';
       var params = new URLSearchParams(location.search);
       var source = params.get('source') === 'whatsapp' ? 'whatsapp' : 'web';
-      var preselectedFacilityId = params.get('facility_id') || '';
+      var facilityFilterId = params.get('facility_id') || '';
       var preselectedCategory = params.get('category') || '';
       var whatsappPhone = params.get('phone') || '';
       var waToken = params.get('wa_token') || '';
       var waPhone = waToken ? decodeWaTokenPhone(waToken) : whatsappPhone;
 
       var venue = null;
-      var slots = [];
       var selectedSlot = null;
       var cartItems = [];
       var cartCategory = '';
@@ -276,19 +286,19 @@
       var timeGroups = [];
       var openTimeSlot = '';
       var selectedByTime = Object.create(null);
+      var quickDatesStart = '';
       var cartToastTimer = null;
       var currentBooking = null;
       var currentTicket = null;
       var allBookings = [];
-      var selectedPaymentMethod = 'ONLINE';
       var userNoShowCount = 0;
       var bookingsLimit = 10;
       var bookingsOffset = 0;
       var bookingsComplete = false;
 
       var venueHeader = document.getElementById('venue-header');
-      var facilitySelect = document.getElementById('facility-select');
       var slotDate = document.getElementById('slot-date');
+      var selectedDateBadge = document.getElementById('selected-date-badge');
       var quickDates = document.getElementById('quick-dates');
       var quickDatesPrev = document.getElementById('quick-dates-prev');
       var quickDatesNext = document.getElementById('quick-dates-next');
@@ -298,10 +308,11 @@
       var categoryTabs = document.getElementById('category-tabs');
       var categoryLockBadge = document.getElementById('category-lock-badge');
       var categoryHint = document.getElementById('category-hint');
-      var facilityPicker = document.getElementById('facility-picker');
-      var facilityPickerTitle = document.getElementById('facility-picker-title');
-      var facilityPickerOptions = document.getElementById('facility-picker-options');
-      var facilityPickerHint = document.getElementById('facility-picker-hint');
+      var facilityModal = document.getElementById('facility-modal');
+      var facilityModalSummary = document.getElementById('facility-modal-summary');
+      var facilityModalOptions = document.getElementById('facility-modal-options');
+      var facilityModalHint = document.getElementById('facility-modal-hint');
+      var facilityModalTotal = document.getElementById('facility-modal-total');
       var cartBadge = document.getElementById('cart-badge');
       var cartBadgeCount = document.getElementById('cart-badge-count');
       var cartBadgeTotal = document.getElementById('cart-badge-total');
@@ -339,6 +350,18 @@
 
       slotDate.value = istTodayISO();
       slotDate.min = slotDate.value;
+      quickDatesStart = slotDate.value;
+
+      function humanDateLabel(iso) {
+        if (!iso) return '—';
+        var parts = new Intl.DateTimeFormat('en-GB', {
+          timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short', year: 'numeric'
+        }).formatToParts(new Date(iso + 'T00:00:00Z'));
+        var value = function (type) {
+          return parts.filter(function (part) { return part.type === type; })[0].value;
+        };
+        return value('weekday') + ', ' + value('day') + ' ' + value('month') + ' ' + value('year');
+      }
 
       function quickDateLabel(iso, index) {
         if (index === 0) return 'Today';
@@ -354,19 +377,22 @@
 
       function renderQuickDates() {
         var today = new Date(istTodayISO() + 'T00:00:00Z');
+        var start = new Date((quickDatesStart || slotDate.value || istTodayISO()) + 'T00:00:00Z');
         var pills = [];
-        for (var offset = 0; offset < 7; offset += 1) {
-          var day = new Date(today.getTime() + offset * 86400000);
+        for (var offset = 0; offset < 6; offset += 1) {
+          var day = new Date(start.getTime() + offset * 86400000);
           var iso = day.toISOString().slice(0, 10);
           var active = slotDate.value === iso;
+          var dayOffset = Math.round((day.getTime() - today.getTime()) / 86400000);
           pills.push(
-            '<button type="button" data-date="' + iso + '" class="' +
+            '<button type="button" data-date="' + iso + '" aria-pressed="' + (active ? 'true' : 'false') + '" class="' +
             (active ? 'border-indigo-600 bg-indigo-600 text-white' : 'border-slate-200 bg-white text-slate-700 hover:bg-indigo-50') +
             ' shrink-0 rounded-full border font-semibold">' +
-            quickDateLabel(iso, offset) + '</button>'
+            quickDateLabel(iso, dayOffset) + '</button>'
           );
         }
         quickDates.innerHTML = pills.join('');
+        selectedDateBadge.textContent = 'Selected: ' + humanDateLabel(slotDate.value);
       }
 
       var TIME_TABS = [
@@ -468,17 +494,9 @@
         openTimeSlot = '';
         selectedSlot = null;
         renderCart();
-        renderFacilityPicker();
+        closeFacilityModal();
         updateSelection();
         renderGrid();
-      }
-
-      function unitNoun(category) {
-        var value = String(category || '').toLowerCase();
-        if (/badminton|tennis|court/.test(value)) return 'courts';
-        if (/turf|cricket|football|ground|pitch/.test(value)) return 'pitches';
-        if (/pool|table/.test(value)) return 'tables';
-        return 'units';
       }
 
       function renderCart() {
@@ -522,12 +540,12 @@
       }
 
       function addSelectedToCart() {
-        if (!activeCategory) { EZB.toast('Choose a category first.'); return; }
-        if (!openTimeSlot) { EZB.toast('Choose a time first.'); return; }
+        if (!activeCategory) { EZB.toast('Choose a category first.'); return false; }
+        if (!openTimeSlot) { EZB.toast('Choose a time first.'); return false; }
         var additions = selectedItemsForTime(openTimeSlot);
-        if (!additions.length) { EZB.toast('Select at least one unit.'); return; }
+        if (!additions.length) { EZB.toast('Select at least one unit.'); return false; }
         if (cartItems.length && cartCategory && cartCategory !== activeCategory) {
-          if (!window.confirm('Clear your ' + cartCategory + ' cart to switch to ' + activeCategory + '?')) return;
+          if (!window.confirm('Clear your ' + cartCategory + ' cart to switch to ' + activeCategory + '?')) return false;
           cartItems = [];
           cartCategory = '';
         }
@@ -549,17 +567,17 @@
             added.push(item);
           }
         });
-        if (!added.length) { EZB.toast('Those units are already in your cart.'); return; }
+        if (!added.length) { EZB.toast('Those units are already in your cart.'); return false; }
         if (!cartCategory) cartCategory = activeCategory;
         var picked = selectedByTime[openTimeSlot] || Object.create(null);
         added.forEach(function (item) { delete picked[String(item.slot_id)]; });
         selectedByTime[openTimeSlot] = picked;
         renderCart();
-        renderFacilityPicker();
         updateSelection();
         var first = added[0];
         var suffix = added.length > 1 ? ' +' + (added.length - 1) + ' more' : '';
         showCartToast('Added ' + first.facility_name + ' (' + EZB.timeShort(first.start_time) + '–' + EZB.timeShort(first.end_time) + ') to cart' + suffix);
+        return true;
       }
 
       async function checkoutCart() {
@@ -605,7 +623,7 @@
           openTimeSlot = '';
           selectedSlot = null;
           renderCart();
-          renderFacilityPicker();
+          closeFacilityModal();
           updateSelection();
           closeCart();
           await loadGrid();
@@ -791,7 +809,9 @@
         if (event.target === photoLightbox) closePhotoLightbox();
       });
       document.addEventListener('keydown', function (event) {
-        if (event.key === 'Escape') closePhotoLightbox();
+        if (event.key !== 'Escape') return;
+        closePhotoLightbox();
+        if (!facilityModal.classList.contains('hidden')) dismissFacilityModal();
       });
 
       function renderVenueHeader() {
@@ -860,58 +880,10 @@
         var names = picked.map(function (item) { return EZB.esc(item.facility_name); }).join(', ');
         selectionDetail.innerHTML = [
           '<p class="font-semibold text-slate-800">' + EZB.esc(activeCategory || 'Category') + ' · ' + EZB.esc(timeLabel) + '</p>',
-          '<p class="mt-1">' + EZB.esc(slotDate.value) + ' · ' + (picked.length ? picked.length + ' unit' + (picked.length === 1 ? '' : 's') + ' selected' : 'No units selected') + '</p>',
+          '<p class="mt-1">' + EZB.esc(humanDateLabel(slotDate.value)) + ' · ' + (picked.length ? picked.length + ' unit' + (picked.length === 1 ? '' : 's') + ' selected' : 'No units selected') + '</p>',
           names ? '<p class="mt-1 truncate text-xs text-slate-500">' + names + '</p>' : '',
           '<p class="mt-2 text-base font-bold text-indigo-700">' + (total === 0 ? 'Free' : EZB.money(total)) + '</p>'
         ].join('');
-      }
-
-      function renderSlots() {
-        var visible = slots.filter(function (slot) { return !slot.is_passed || showPassedSlots.checked; });
-        if (timeFilter !== 'all') {
-          visible = visible.filter(function (slot) { return slotPartOfDay(slot.start_time) === timeFilter; });
-        }
-        if (!visible.length) {
-          slotGrid.innerHTML = '<div class="col-span-full rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">No upcoming slots in this time window. Try another filter or day.</div>';
-          return;
-        }
-        slotGrid.innerHTML = visible.map(function (slot) {
-          var bookable = slot.status === 'available' && !slot.is_passed;
-          var style = slot.is_passed
-            ? 'cursor-not-allowed border-slate-200 bg-slate-50 opacity-60'
-            : slot.status === 'available'
-              ? 'border-emerald-300 bg-emerald-50 hover:ring-2 hover:ring-emerald-300'
-              : slot.status === 'blocked'
-                ? 'cursor-not-allowed border-slate-300 bg-slate-100 opacity-70'
-                : 'cursor-not-allowed border-blue-300 bg-blue-50';
-          var active = selectedSlot && selectedSlot.id === slot.id ? 'ring-2 ring-indigo-500' : '';
-          var label = slot.is_passed ? 'Passed' : EZB.esc(slot.status);
-          return [
-            '<button type="button" data-slot="' + slot.id + '" title="' + label + '" ' + (bookable ? '' : 'disabled') + ' class="slot-chip rounded-xl border text-left transition ' + style + ' ' + active + '">',
-            '  <span class="block truncate font-bold leading-tight">' + EZB.timeShort(slot.start_time) + ' – ' + EZB.timeShort(slot.end_time) + '</span>',
-            '  <span class="mt-1 block truncate font-semibold text-slate-700">' + (slot.effective_price_paise === 0 ? 'Free' : EZB.money(slot.effective_price_paise)) + '</span>',
-            '</button>',
-          ].join('');
-        }).join('');
-      }
-
-      async function loadSlots() {
-        selectedSlot = null;
-        updateSelection();
-        var facilityId = facilitySelect.value;
-        if (!facilityId || !slotDate.value) {
-          slots = [];
-          renderSlots();
-          return;
-        }
-        try {
-          slots = await EZB.api('/facilities/' + facilityId + '/slots?slot_date=' + encodeURIComponent(slotDate.value));
-          renderSlots();
-        } catch (error) {
-          slots = [];
-          renderSlots();
-          EZB.toast(error.message);
-        }
       }
 
       function isPassed(dateIso, timeValue) {
@@ -924,7 +896,7 @@
         (gridData ? gridData.categories : []).forEach(function (category) {
           if (activeCategory && category.name !== activeCategory) return;
           category.facilities.forEach(function (facility) {
-            if (facilitySelect.value && String(facility.id) !== facilitySelect.value) return;
+            if (facilityFilterId && String(facility.id) !== facilityFilterId) return;
             facility.slots.forEach(function (slot) {
               if (timeFilter !== 'all' && slotPartOfDay(slot.start_time) !== timeFilter) return;
               if (slot.is_passed && !showPassedSlots.checked) return;
@@ -988,34 +960,67 @@
           return '<button type="button" data-time-slot="' + EZB.esc(group.key) + '" data-slot="' + EZB.esc(firstSlot.slot_id || '') + '"' + (bookable ? '' : ' disabled') +
             ' class="slot-chip rounded-xl border text-left transition ' + style + '">' +
             '<span class="block truncate font-bold leading-tight">' + EZB.timeShort(group.start_time) + ' – ' + EZB.timeShort(group.end_time) + '</span>' +
-            '<span class="mt-1 block truncate text-xs font-semibold text-slate-600">' + free + ' ' + EZB.esc(unitNoun(activeCategory)) + ' available</span>' +
+            '<span class="mt-1 block truncate text-xs font-semibold text-slate-600">' + free + ' available</span>' +
             '</button>';
         }).join('');
       }
 
-      function renderFacilityPicker() {
+      function closeFacilityModal() {
+        facilityModal.classList.add('hidden');
+        facilityModal.classList.remove('flex');
+      }
+
+      function openFacilityModal() {
+        facilityModal.classList.remove('hidden');
+        facilityModal.classList.add('flex');
+      }
+
+      function selectedFacilitySlots(group) {
+        var picked = selectedByTime[openTimeSlot] || Object.create(null);
+        return group.slots.filter(function (slot) {
+          return !!picked[String(slot.slot_id)] && slot.available && !slot.is_passed;
+        });
+      }
+
+      function updateFacilityModalTotals(group) {
+        var chosen = selectedFacilitySlots(group);
+        var total = chosen.reduce(function (sum, slot) { return sum + (Number(slot.price_paise) || 0); }, 0);
+        facilityModalHint.textContent = chosen.length
+          ? chosen.length + ' unit' + (chosen.length === 1 ? '' : 's') + ' selected'
+          : 'Select one or more units to continue.';
+        facilityModalTotal.textContent = total === 0 ? 'Free' : EZB.money(total);
+      }
+
+      function renderFacilityModal() {
         var group = timeGroups.find(function (item) { return item.key === openTimeSlot; });
         if (!group) {
-          facilityPicker.classList.add('hidden');
+          closeFacilityModal();
           return;
         }
+        facilityModalSummary.textContent = (activeCategory || 'Category') + ' · ' + humanDateLabel(slotDate.value) +
+          ' · ' + EZB.timeShort(group.start_time) + ' – ' + EZB.timeShort(group.end_time);
         var picked = selectedByTime[openTimeSlot] || Object.create(null);
-        facilityPickerTitle.textContent = EZB.timeShort(group.start_time) + ' – ' + EZB.timeShort(group.end_time) + ' · ' + activeCategory;
-        facilityPickerOptions.innerHTML = group.slots.map(function (slot) {
+        facilityModalOptions.innerHTML = group.slots.map(function (slot) {
           var allowed = slot.available && !slot.is_passed;
           var checked = !!picked[String(slot.slot_id)];
           var status = slot.is_passed ? 'Passed' : slot.available ? 'Available' : EZB.esc(slot.status || 'Unavailable');
           var price = slot.price_paise === 0 ? 'Free' : EZB.money(slot.price_paise);
-          return '<label class="flex min-w-0 items-start gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs' + (allowed ? ' cursor-pointer hover:border-indigo-300' : ' cursor-not-allowed opacity-60') + '">' +
-            '<input type="checkbox" data-facility-check="' + EZB.esc(slot.slot_id) + '"' + (checked ? ' checked' : '') + (allowed ? '' : ' disabled') + ' class="mt-0.5 shrink-0 accent-indigo-600">' +
-            '<span class="min-w-0"><span class="block truncate font-semibold text-slate-800">' + EZB.esc(slot.facility_name) + ' • ' + EZB.esc(price) + '</span>' +
+          return '<label class="flex min-w-0 items-start gap-3 rounded-xl border ' + (checked ? 'border-indigo-400 bg-indigo-50' : 'border-slate-200 bg-white') +
+            ' px-3 py-3 text-sm' + (allowed ? ' cursor-pointer hover:border-indigo-300' : ' cursor-not-allowed opacity-60') + '">' +
+            '<input type="checkbox" data-facility-check="' + EZB.esc(slot.slot_id) + '"' + (checked ? ' checked' : '') + (allowed ? '' : ' disabled') + ' class="mt-0.5 h-4 w-4 shrink-0 accent-indigo-600">' +
+            '<span class="min-w-0 flex-1"><span class="block truncate font-semibold text-slate-900">' + EZB.esc(slot.facility_name) + ' • ' + EZB.esc(price) + '</span>' +
             '<span class="block truncate text-[11px] text-slate-500">' + EZB.esc(status) + '</span></span></label>';
         }).join('');
-        var count = Object.keys(picked).length;
-        facilityPickerHint.textContent = count
-          ? count + ' unit' + (count === 1 ? '' : 's') + ' selected. Add them to your cart below.'
-          : 'Select one or more units, then add them to your cart.';
-        facilityPicker.classList.remove('hidden');
+        updateFacilityModalTotals(group);
+        openFacilityModal();
+      }
+
+      function dismissFacilityModal() {
+        closeFacilityModal();
+        openTimeSlot = '';
+        selectedSlot = null;
+        renderGrid();
+        updateSelection();
       }
 
       function openTimeGroup(key) {
@@ -1027,12 +1032,13 @@
         if (!selectedByTime[key]) selectedByTime[key] = Object.create(null);
         var picked = selectedByTime[key];
         if (!Object.keys(picked).length) {
-          var first = group.slots.find(function (slot) { return slot.available && !slot.is_passed; });
-          if (first) picked[String(first.slot_id)] = true;
+          var available = group.slots.filter(function (slot) { return slot.available && !slot.is_passed; });
+          // A lone unit is auto-checked; with 2+ the first is preselected and the rest stay multi-selectable.
+          available.slice(0, 1).forEach(function (slot) { picked[String(slot.slot_id)] = true; });
         }
         renderGrid();
-        renderFacilityPicker();
         updateSelection();
+        renderFacilityModal();
       }
 
       async function loadGrid() {
@@ -1042,7 +1048,7 @@
         if (!activeCategory) {
           openTimeSlot = '';
           renderGrid();
-          renderFacilityPicker();
+          closeFacilityModal();
           updateSelection();
           return;
         }
@@ -1063,13 +1069,13 @@
           });
           buildTimeGroups();
           renderGrid();
-          renderFacilityPicker();
+          renderFacilityModal();
           updateSelection();
         } catch (error) {
           gridData = null;
           timeGroups = [];
           slotGrid.innerHTML = '<div class="col-span-full rounded-xl border border-rose-200 bg-rose-50 p-6 text-center text-sm text-rose-700">' + EZB.esc(error.message) + '</div>';
-          facilityPicker.classList.add('hidden');
+          closeFacilityModal();
           updateSelection();
         }
       }
@@ -1078,24 +1084,14 @@
         try {
           venue = await EZB.api('/venues/code/' + encodeURIComponent(venueCode));
           renderVenueHeader();
-          facilitySelect.innerHTML = '<option value="">Choose a facility</option>' + venue.facilities.map(function (facility) {
-            var price = facility.is_paid_booking && facility.price_per_slot_paise > 0 ? ' · ' + EZB.money(facility.price_per_slot_paise) : ' · Free';
-            var category = facility.category || facility.sport_or_category;
-            return '<option value="' + facility.id + '">' + EZB.esc(facility.name) + ' (' + EZB.esc(category) + ')' + price + '</option>';
-          }).join('');
           renderCategoryTabs();
           if (venue.facilities.length) {
-            var matched = venue.facilities.find(function (facility) {
-              return String(facility.id) === preselectedFacilityId && (!activeCategory || (facility.category || 'Other') === activeCategory);
-            });
-            facilitySelect.value = matched ? String(matched.id) : '';
             await loadGrid();
           } else {
             slotGrid.innerHTML = '<div class="col-span-full rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">No facilities available yet.</div>';
           }
         } catch (error) {
           venueHeader.innerHTML = '<h1 class="text-xl font-bold">Venue not found</h1><p class="mt-2 text-sm text-slate-500">' + EZB.esc(error.message) + '</p>';
-          facilitySelect.innerHTML = '<option value="">No facilities</option>';
         }
       }
 
@@ -1530,53 +1526,6 @@
         );
       }
 
-      async function bookSelectedSlot() {
-        if (!selectedSlot) {
-          return;
-        }
-        if (!EZB.session().token) {
-          if (waToken) {
-            var continued = await continueWithWhatsApp();
-            if (!continued) {
-              return;
-            }
-          } else {
-            EZB.openAuthModal({
-              roleLocked: 'user',
-              initialPhone: waPhone || whatsappPhone,
-              onSuccess: function () {
-                renderAuthNav();
-                bookSelectedSlot();
-              },
-            });
-            return;
-          }
-        }
-        bookButtons.forEach(function (button) { button.disabled = true; });
-        try {
-          await refreshUserNoShow();
-          var payMethod = (selectedSlot.effective_price_paise === 0) ? null : selectedPaymentMethod;
-          if (payMethod === 'PAY_AT_VENUE' && userNoShowCount >= 2) {
-            EZB.toast('Online prepayment is required due to prior no-shows.');
-            bookButtons.forEach(function (button) { button.disabled = false; });
-            updateSelection();
-            return;
-          }
-          var booking = await EZB.api('/bookings', {
-            method: 'POST',
-            body: JSON.stringify({ slot_id: selectedSlot.id, booking_source: source, payment_method: payMethod }),
-          });
-          currentBooking = booking;
-          currentTicket = null;
-          await renderReceipt();
-          await loadSlots();
-          EZB.toast('Slot reserved!', 'success');
-        } catch (error) {
-          EZB.toast(error.message);
-          updateSelection();
-        }
-      }
-
       bookButtons.forEach(function (button) {
         button.addEventListener('click', addSelectedToCart);
       });
@@ -1606,16 +1555,13 @@
         if (!categorySwitchAllowed(nextCategory)) return;
         if (cartItems.length) clearCartForSwitch();
         activeCategory = nextCategory;
-        facilitySelect.value = '';
+        facilityFilterId = '';
         renderCategoryTabs();
         loadGrid();
       });
 
-      facilitySelect.addEventListener('change', function () {
-        renderGrid();
-        loadGrid();
-      });
       slotDate.addEventListener('change', function () {
+        quickDatesStart = slotDate.value || istTodayISO();
         renderQuickDates();
         loadGrid();
       });
@@ -1656,53 +1602,15 @@
         renderTimeTabs();
         buildTimeGroups();
         renderGrid();
-        renderFacilityPicker();
+        renderFacilityModal();
         updateSelection();
       });
       showPassedSlots.addEventListener('change', function () {
         buildTimeGroups();
         renderGrid();
-        renderFacilityPicker();
+        renderFacilityModal();
         updateSelection();
       });
-
-      function normalizeSelectedSlot(slot, facility) {
-        if (!slot) return null;
-        var id = slot.id != null ? slot.id : slot.slot_id;
-        return {
-          id: id,
-          slot_id: id,
-          facility_id: slot.facility_id || (facility ? facility.id : null),
-          facility_name: slot.facility_name || (facility ? facility.name : ''),
-          start_time: slot.start_time,
-          end_time: slot.end_time,
-          duration_minutes: slot.duration_minutes || 60,
-          effective_price_paise: slot.effective_price_paise != null ? slot.effective_price_paise : (slot.price_paise || 0),
-          available: slot.available != null ? slot.available : slot.status === 'available',
-          is_passed: !!slot.is_passed,
-        };
-      }
-
-      function findClickedSlot(slotId) {
-        var legacy = null;
-        slots.forEach(function (slot) {
-          if (Number(slot.id) === slotId) legacy = slot;
-        });
-        if (legacy) return { slot: normalizeSelectedSlot(legacy, null), fromGrid: false };
-        var gridSlot = null;
-        var gridFacility = null;
-        (gridData ? gridData.categories : []).forEach(function (category) {
-          category.facilities.forEach(function (facility) {
-            facility.slots.forEach(function (slot) {
-              if (Number(slot.slot_id) === slotId) {
-                gridSlot = slot;
-                gridFacility = facility;
-              }
-            });
-          });
-        });
-        return { slot: normalizeSelectedSlot(gridSlot, gridFacility), fromGrid: !!gridData };
-      }
 
       slotGrid.addEventListener('click', function (event) {
         var button = event.target.closest('[data-time-slot]');
@@ -1710,22 +1618,23 @@
         openTimeGroup(button.dataset.timeSlot);
       });
 
-      facilityPicker.addEventListener('change', function (event) {
+      facilityModalOptions.addEventListener('change', function (event) {
         var checkbox = event.target.closest('[data-facility-check]');
         if (!checkbox) return;
         var key = String(checkbox.dataset.facilityCheck);
         if (!selectedByTime[openTimeSlot]) selectedByTime[openTimeSlot] = Object.create(null);
         if (checkbox.checked) selectedByTime[openTimeSlot][key] = true;
         else delete selectedByTime[openTimeSlot][key];
-        renderFacilityPicker();
+        renderFacilityModal();
         updateSelection();
       });
-      document.getElementById('facility-picker-close').addEventListener('click', function () {
-        openTimeSlot = '';
-        selectedSlot = null;
-        facilityPicker.classList.add('hidden');
-        renderGrid();
-        updateSelection();
+      facilityModal.addEventListener('click', function (event) {
+        if (event.target === facilityModal || event.target.id === 'facility-modal-backdrop') dismissFacilityModal();
+      });
+      document.getElementById('facility-modal-close').addEventListener('click', dismissFacilityModal);
+      document.getElementById('facility-modal-cancel').addEventListener('click', dismissFacilityModal);
+      document.getElementById('facility-modal-add').addEventListener('click', function () {
+        if (addSelectedToCart()) closeFacilityModal();
       });
 
       function isUpcomingBooking(booking) {

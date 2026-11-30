@@ -240,4 +240,4 @@ def test_public_terms_and_login_pages_are_served(client: TestClient) -> None:
     login = client.get("/login")
     assert login.status_code == 200, login.text
     assert "Login / Register" in login.text
-    assert "app.js?v=32" in login.text
+    assert "app.js?v=33" in login.text
