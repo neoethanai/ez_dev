@@ -79,6 +79,10 @@ class SlotOut(BaseModel):
 class SlotGenerateOut(BaseModel):
     created_count: int
     deleted_count: int
+    # Explicit summary keys used by the owner UI: newly inserted vs. skipped
+    # (already existing/booked) slot positions. Kept alongside the legacy keys.
+    created: int = 0
+    skipped: int = 0
     slots: list[SlotOut]
 
 

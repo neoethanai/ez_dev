@@ -4,6 +4,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, status
 from sqlalchemy import and_, func, or_, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -60,14 +61,22 @@ def _require_owner(owner: User) -> None:
         )
 
 
-def _get_managed_facility(db: Session, owner: User, facility_id: int) -> tuple[Facility, Venue]:
-    """Fetch a facility in the caller's counter scope, locking its row."""
-    row = db.execute(
+def _get_managed_facility(
+    db: Session,
+    owner: User,
+    facility_id: int,
+    *,
+    lock: bool = True,
+) -> tuple[Facility, Venue]:
+    """Fetch a facility in the caller's counter scope, optionally locking its row."""
+    stmt = (
         select(Facility, Venue)
         .join(Venue, Facility.venue_id == Venue.id)
         .where(Facility.id == facility_id, staff_service.venue_access_clause(db, owner))
-        .with_for_update(of=Facility)
-    ).first()
+    )
+    if lock:
+        stmt = stmt.with_for_update(of=Facility)
+    row = db.execute(stmt).first()
     if row is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -124,14 +133,27 @@ def _slot_in_closed_window(slot: Slot, payload: SlotGenerateRequest) -> bool:
     return slot.start_time < payload.break_end and slot.end_time > payload.break_start
 
 
-def _schedule_targets(db: Session, facility: Facility, apply_to_category: bool) -> list[Facility]:
-    """One unit by default, or every active unit in the same category on request."""
+def _schedule_targets(
+    db: Session,
+    facility: Facility,
+    apply_to_category: bool,
+    *,
+    lock: bool = False,
+) -> list[Facility]:
+    """One unit by default, or every active unit in the same category on request.
+
+    Category writes lock every affected unit in ascending id order. Two owners
+    generating from different units of the same category must acquire the locks
+    in the same order, otherwise they deadlock (or race into duplicate slots and
+    turn a routine Generate Slots click into a 500).
+    """
     if not apply_to_category:
         return [facility]
     category_key = " ".join(str(facility.category or "").split()).casefold()
-    targets = list(
-        db.execute(
-            select(Facility)
+    target_ids = {
+        int(value)
+        for value in db.execute(
+            select(Facility.id)
             .where(
                 Facility.venue_id == facility.venue_id,
                 Facility.is_active.is_(True),
@@ -139,10 +161,17 @@ def _schedule_targets(db: Session, facility: Facility, apply_to_category: bool) 
             )
             .order_by(Facility.id)
         ).scalars().all()
+    }
+    # The selected unit is always part of the batch, even when archived.
+    target_ids.add(int(facility.id))
+    stmt = (
+        select(Facility)
+        .where(Facility.id.in_(sorted(target_ids)))
+        .order_by(Facility.id)
     )
-    if all(target.id != facility.id for target in targets):
-        targets.insert(0, facility)
-    return targets
+    if lock:
+        stmt = stmt.with_for_update(of=Facility)
+    return list(db.execute(stmt).scalars().all())
 
 
 def _generation_summary(facility: Facility, payload: SlotGenerateRequest) -> str:
@@ -168,21 +197,31 @@ def generate_slots(
     apply_to_category: bool = False,
 ) -> SlotGenerateOut:
     _validate_date_range(payload.start_date, payload.end_date)
-    facility, venue = _get_managed_facility(db=db, owner=owner, facility_id=facility_id)
+    # For category-wide writes the primary row is locked together with every
+    # other unit (in id order) by _schedule_targets; locking it here first would
+    # allow two concurrent batches to acquire the same locks in reverse order.
+    facility, venue = _get_managed_facility(
+        db=db,
+        owner=owner,
+        facility_id=facility_id,
+        lock=not apply_to_category,
+    )
     if not venue.is_paid_active:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Venue registration payment is not active",
         )
 
-    targets = _schedule_targets(db, facility, apply_to_category)
+    targets = _schedule_targets(db, facility, apply_to_category, lock=apply_to_category)
     actor_name = schedule_actor_name(owner)
     all_slots: list[SlotOut] = []
     deleted_count = 0
+    skipped_count = 0
     for target in targets:
-        created_slots, deleted, slots = _generate_slots_for_facility(db, target, payload)
+        created, deleted, skipped, slots = _generate_slots_for_facility(db, target, payload)
         all_slots.extend(slots)
         deleted_count += deleted
+        skipped_count += skipped
         record_schedule_log(
             db,
             venue_id=venue.id,
@@ -193,10 +232,21 @@ def generate_slots(
             date_to=payload.end_date,
             summary=_generation_summary(target, payload),
         )
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        # Defensive fallback: slot inserts use ON CONFLICT DO NOTHING, so a
+        # constraint error here means another writer changed data mid-batch.
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Slots changed while generating; no duplicate was created. Please retry.",
+        ) from exc
     return SlotGenerateOut(
         created_count=len(all_slots),
         deleted_count=deleted_count,
+        created=len(all_slots),
+        skipped=skipped_count,
         slots=all_slots,
     )
 
@@ -205,8 +255,14 @@ def _generate_slots_for_facility(
     db: Session,
     facility: Facility,
     payload: SlotGenerateRequest,
-) -> tuple[int, int, list[SlotOut]]:
-    """Generate slots for one unit; caller owns the transaction and audit log."""
+) -> tuple[int, int, int, list[SlotOut]]:
+    """Generate slots for one unit; caller owns the transaction and audit log.
+
+    Returns ``(created, deleted, skipped, slots)``. Already-booked/existing
+    positions are counted as skipped rather than inserted again, and the insert
+    itself is conflict-safe so concurrent writers can never turn this into a
+    duplicate-key 500.
+    """
     duration_minutes = facility.slot_duration_minutes
     if duration_minutes <= 0:
         raise HTTPException(
@@ -232,63 +288,98 @@ def _generate_slots_for_facility(
     weekend_price_paise = _weekend_price_paise(facility, payload)
     skip_weekdays = set(payload.skip_weekdays)
 
-    new_slots: list[Slot] = []
+    candidates: list[tuple[date, time, time, int | None]] = []
     current_date: date = payload.start_date
     while current_date <= payload.end_date:
-        if current_date.weekday() in skip_weekdays:
-            current_date += timedelta(days=1)
-            continue
+        if current_date.weekday() not in skip_weekdays:
+            is_weekend = current_date.weekday() >= 5
+            custom_price = weekend_price_paise if is_weekend else None
 
-        is_weekend = current_date.weekday() >= 5
-        custom_price = weekend_price_paise if is_weekend else None
+            slot_start_dt = datetime.combine(current_date, payload.open_time)
+            day_end = datetime.combine(current_date, payload.close_time)
+            break_start_dt = (
+                datetime.combine(current_date, payload.break_start)
+                if payload.break_start is not None
+                else None
+            )
+            break_end_dt = (
+                datetime.combine(current_date, payload.break_end)
+                if payload.break_end is not None
+                else None
+            )
 
-        slot_start_dt = datetime.combine(current_date, payload.open_time)
-        day_end = datetime.combine(current_date, payload.close_time)
-        break_start_dt = (
-            datetime.combine(current_date, payload.break_start)
-            if payload.break_start is not None
-            else None
-        )
-        break_end_dt = (
-            datetime.combine(current_date, payload.break_end)
-            if payload.break_end is not None
-            else None
-        )
+            while True:
+                slot_end_dt = slot_start_dt + timedelta(minutes=duration_minutes)
+                if slot_end_dt > day_end:
+                    break
 
-        while True:
-            slot_end_dt = slot_start_dt + timedelta(minutes=duration_minutes)
-            if slot_end_dt > day_end:
-                break
-
-            overlaps_break = False
-            if break_start_dt is not None and break_end_dt is not None:
-                overlaps_break = slot_start_dt < break_end_dt and slot_end_dt > break_start_dt
-
-            start_t: time = slot_start_dt.time()
-            key = (current_date, start_t)
-            if not overlaps_break and key not in existing:
-                new_slots.append(
-                    Slot(
-                        facility_id=facility.id,
-                        slot_date=current_date,
-                        start_time=start_t,
-                        end_time=slot_end_dt.time(),
-                        status="available",
-                        custom_price_paise=custom_price,
-                    )
+                overlaps_break = (
+                    break_start_dt is not None
+                    and break_end_dt is not None
+                    and slot_start_dt < break_end_dt
+                    and slot_end_dt > break_start_dt
                 )
-                existing.add(key)
-            slot_start_dt = slot_end_dt
+                if not overlaps_break:
+                    candidates.append(
+                        (
+                            current_date,
+                            slot_start_dt.time(),
+                            slot_end_dt.time(),
+                            custom_price,
+                        )
+                    )
+                slot_start_dt = slot_end_dt
         current_date += timedelta(days=1)
+
+    new_candidates = [
+        candidate
+        for candidate in candidates
+        if (candidate[0], candidate[1]) not in existing
+    ]
+    skipped_existing = len(candidates) - len(new_candidates)
 
     for slot in stale_available:
         db.delete(slot)
     if stale_available:
         db.flush()
-    db.add_all(new_slots)
-    db.flush()
-    created_slots = [_slot_to_out(slot, facility.price_per_slot_paise) for slot in new_slots]
-    return len(created_slots), len(stale_available), created_slots
+
+    previous_max_id = int(db.execute(select(func.max(Slot.id))).scalar() or 0)
+    if new_candidates:
+        values = [
+            {
+                "facility_id": facility.id,
+                "slot_date": slot_date,
+                "start_time": start_time,
+                "end_time": end_time,
+                "status": "available",
+                "custom_price_paise": custom_price,
+            }
+            for slot_date, start_time, end_time, custom_price in new_candidates
+        ]
+        # ON CONFLICT DO NOTHING keeps a concurrent insert from becoming a 500.
+        # rowcount is driver-dependent for this statement, so the authoritative
+        # inserted count comes from the id-based read below.
+        db.execute(
+            pg_insert(Slot)
+            .values(values)
+            .on_conflict_do_nothing(
+                index_elements=["facility_id", "slot_date", "start_time"]
+            )
+        )
+
+    created_rows = db.execute(
+        select(Slot).where(
+            Slot.facility_id == facility.id,
+            Slot.id > previous_max_id,
+            Slot.slot_date >= payload.start_date,
+            Slot.slot_date <= payload.end_date,
+        )
+    ).scalars().all()
+    created_slots = [
+        _slot_to_out(slot, facility.price_per_slot_paise) for slot in created_rows
+    ]
+    skipped = skipped_existing + (len(new_candidates) - len(created_slots))
+    return len(created_slots), len(stale_available), skipped, created_slots
 
 
 def create_manual_slot(
@@ -453,8 +544,13 @@ def bulk_update_slot_prices(
     apply_to_category: bool = False,
 ) -> BulkActionOut:
     _validate_date_range(payload.start_date, payload.end_date)
-    facility, venue = _get_managed_facility(db=db, owner=owner, facility_id=facility_id)
-    targets = _schedule_targets(db, facility, apply_to_category)
+    facility, venue = _get_managed_facility(
+        db=db,
+        owner=owner,
+        facility_id=facility_id,
+        lock=not apply_to_category,
+    )
+    targets = _schedule_targets(db, facility, apply_to_category, lock=apply_to_category)
     actor_name = schedule_actor_name(owner)
     summary = format_rupees(payload.price_paise)
     if payload.start_time is not None and payload.end_time is not None:
@@ -501,8 +597,13 @@ def block_slots_range(
     apply_to_category: bool = False,
 ) -> BulkActionOut:
     _validate_date_range(payload.start_date, payload.end_date)
-    facility, venue = _get_managed_facility(db=db, owner=owner, facility_id=facility_id)
-    targets = _schedule_targets(db, facility, apply_to_category)
+    facility, venue = _get_managed_facility(
+        db=db,
+        owner=owner,
+        facility_id=facility_id,
+        lock=not apply_to_category,
+    )
+    targets = _schedule_targets(db, facility, apply_to_category, lock=apply_to_category)
     actor_name = schedule_actor_name(owner)
 
     total = 0

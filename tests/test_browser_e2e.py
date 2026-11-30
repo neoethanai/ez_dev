@@ -480,11 +480,8 @@ def test_desktop_owner_lifecycle(
         bulk_form = page.locator('[data-category-bulk][data-category="Badminton"]')
         expect(bulk_form).to_be_visible(timeout=25_000)
         bulk_form.locator('[name="price"]').fill("300")
-        # The UI auto-checks "Paid" on the price change event; set it
-        # deterministically in case that listener has not fired yet.
-        bulk_form.locator('[name="is_paid_booking"]').evaluate(
-            "(el) => { el.checked = true; el.dispatchEvent(new Event('change', {bubbles: true})); }"
-        )
+        # Paid/Free is an explicit choice; "Keep current" is the default.
+        bulk_form.locator('[name="is_paid_booking"]').select_option("paid")
         bulk_form.locator('button[type="submit"]').click()
         expect(page.get_by_text("Updated 2 units", exact=False)).to_be_visible(
             timeout=25_000
@@ -496,9 +493,7 @@ def test_desktop_owner_lifecycle(
         # --- reverse the bulk price change: Paid ₹300 -> Free ₹0 ---
         bulk_form = page.locator('[data-category-bulk][data-category="Badminton"]')
         bulk_form.locator('[name="price"]').fill("0")
-        bulk_form.locator('[name="is_paid_booking"]').evaluate(
-            "(el) => { el.checked = false; el.dispatchEvent(new Event('change', {bubbles: true})); }"
-        )
+        bulk_form.locator('[name="is_paid_booking"]').select_option("free")
         bulk_form.locator('button[type="submit"]').click()
         expect(page.get_by_text("Updated 2 units", exact=False)).to_be_visible(
             timeout=25_000
@@ -512,9 +507,7 @@ def test_desktop_owner_lifecycle(
         # Restore the paid price for the remaining lifecycle checks.
         bulk_form = page.locator('[data-category-bulk][data-category="Badminton"]')
         bulk_form.locator('[name="price"]').fill("300")
-        bulk_form.locator('[name="is_paid_booking"]').evaluate(
-            "(el) => { el.checked = true; el.dispatchEvent(new Event('change', {bubbles: true})); }"
-        )
+        bulk_form.locator('[name="is_paid_booking"]').select_option("paid")
         bulk_form.locator('button[type="submit"]').click()
         expect(page.locator("#venues-list")).to_contain_text("₹300", timeout=25_000)
 

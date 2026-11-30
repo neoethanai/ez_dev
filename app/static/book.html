@@ -263,7 +263,7 @@
     <img id="photo-lightbox-img" src="" alt="Venue photo preview" class="rounded-xl shadow-2xl">
   </div>
 
-  <script src="/static/app.js?v=33"></script>
+  <script src="/static/app.js?v=35"></script>
   <script>
     (function () {
       var segments = location.pathname.split('/').filter(Boolean);
@@ -329,7 +329,8 @@
       var timeFilter = 'all';
       var showPassedSlots = document.getElementById('show-passed-slots');
       var selectionDetail = document.getElementById('selection-detail');
-      var bookButtons = [document.getElementById('book-btn'), document.getElementById('book-btn-mobile')];
+      var sidebarAddButton = document.getElementById('book-btn');
+      var bookButtons = [sidebarAddButton, document.getElementById('book-btn-mobile')];
       var receiptCard = document.getElementById('receipt-card');
       var drawer = document.getElementById('bookings-drawer');
       var bookingsList = document.getElementById('bookings-list');
@@ -968,11 +969,15 @@
       function closeFacilityModal() {
         facilityModal.classList.add('hidden');
         facilityModal.classList.remove('flex');
+        // The modal is now the single Add to Cart trigger.
+        sidebarAddButton.classList.remove('hidden');
       }
 
       function openFacilityModal() {
         facilityModal.classList.remove('hidden');
         facilityModal.classList.add('flex');
+        // Avoid a duplicate purple Add to Cart button in the sidebar.
+        sidebarAddButton.classList.add('hidden');
       }
 
       function selectedFacilitySlots(group) {

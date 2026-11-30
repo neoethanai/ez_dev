@@ -190,7 +190,7 @@
             <div><label class="text-xs text-slate-500">Break end</label><input name="break_end" type="time" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm"></div>
           </div>
           <div><label class="text-xs text-slate-500">Weekend Sat—Sun Price (₹, e.g. 600)</label><input name="weekend_price" type="number" min="0" step="0.01" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm"></div>
-          <label class="flex items-start gap-2 text-xs text-slate-600"><input type="checkbox" name="apply_to_category" class="category-apply-toggle mt-0.5 rounded border-slate-300"> <span>Apply to all units in this category</span></label>
+          <input type="hidden" name="apply_to_category" value="0">
           <button type="submit" class="w-full rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700">Generate Slots</button>
         </form>
 
@@ -205,7 +205,7 @@
             <div><label class="text-xs text-slate-500">End time (opt)</label><input name="end_time" type="time" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm"></div>
           </div>
           <div><label class="text-xs text-slate-500">New price (₹, e.g. 500)</label><input name="price" type="number" min="0" step="0.01" required class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm"></div>
-          <label class="flex items-start gap-2 text-xs text-slate-600"><input type="checkbox" name="apply_to_category" class="category-apply-toggle mt-0.5 rounded border-slate-300"> <span>Apply to all units in this category</span></label>
+          <input type="hidden" name="apply_to_category" value="0">
           <button type="submit" class="w-full rounded-xl bg-amber-500 px-4 py-2.5 text-sm font-semibold text-white hover:bg-amber-600">Update Prices</button>
         </form>
 
@@ -218,7 +218,7 @@
             <div><label class="text-xs text-slate-500">End date</label><input name="end_date" type="date" required class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm"></div>
           </div>
           <div><label class="text-xs text-slate-500">Reason</label><input name="reason" type="text" required maxlength="200" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm" placeholder="Holiday / Maintenance"></div>
-          <label class="flex items-start gap-2 text-xs text-slate-600"><input type="checkbox" name="apply_to_category" class="category-apply-toggle mt-0.5 rounded border-slate-300"> <span>Apply to all units in this category</span></label>
+          <input type="hidden" name="apply_to_category" value="0">
           <button type="submit" class="w-full rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-rose-700">Block Slots</button>
         </form>
       </div>
@@ -523,7 +523,7 @@
     <img id="photo-lightbox-img" src="" alt="Venue photo preview" class="rounded-xl shadow-2xl">
   </div>
 
-  <script src="/static/app.js?v=33"></script>
+  <script src="/static/app.js?v=35"></script>
 
   <script>
   (function () {
@@ -810,8 +810,8 @@
       var end = addDaysIso(start, Math.max(1, days) - 1);
       var form = $('bulk-gen-form');
       if (form) {
-        var applyBox = form.querySelector('[name="apply_to_category"]');
-        if (applyBox) applyBox.checked = !!applyToCategory;
+        var applyInput = form.querySelector('[name="apply_to_category"]');
+        if (applyInput) applyInput.value = applyToCategory ? '1' : '0';
         form.querySelector('[name="start_date"]').value = start;
         form.querySelector('[name="end_date"]').value = end;
         form.querySelector('[name="start_date"]').dispatchEvent(new Event('change'));
@@ -1671,27 +1671,23 @@
       return f ? facilityOptionLabel(f) : '—';
     }
 
+    // The top Facility selector is the single source of truth: "All <Category>"
+    // means category-wide. The hidden flag only carries alert-jump intent.
     function categoryApplySelected(form) {
-      var box = form && form.querySelector('[name="apply_to_category"]');
-      return state.slotAllCategory || !!(box && box.checked);
+      if (state.slotAllCategory) return true;
+      var input = form && form.querySelector('[name="apply_to_category"]');
+      return !!input && input.value === '1';
     }
 
-    function clearCategoryApplyBoxes() {
-      document.querySelectorAll('.category-apply-toggle').forEach(function(box){
-        box.checked = false;
-        box.disabled = false;
-        box.title = '';
+    function clearCategoryApplyFlags() {
+      document.querySelectorAll('#bulk-gen-form [name="apply_to_category"], #bulk-price-form [name="apply_to_category"], #block-range-form [name="apply_to_category"]').forEach(function(input){
+        input.value = '0';
       });
     }
 
     function syncFacilityContext() {
       var all = slotAllContext();
       document.querySelectorAll('[data-facility-label]').forEach(function(el){ el.textContent = facilityText(); });
-      document.querySelectorAll('.category-apply-toggle').forEach(function(box){
-        box.checked = !!all || box.checked;
-        box.disabled = !!all;
-        box.title = all ? 'Automatically applied when All ' + all.category + ' is selected' : '';
-      });
       var context = $('slot-schedule-context');
       if (context) {
         if (all) {
@@ -1731,7 +1727,7 @@
         state.slotCategoryKey = sel.value;
         // A chosen category defaults to managing the whole category when it has units to group.
         state.slotAllCategory = !!sel.value && visibleSlotFacilities().length >= 2;
-        clearCategoryApplyBoxes();
+        clearCategoryApplyFlags();
         // Let ensureFacilitySelect() choose the first unit (or "All <Category>").
         state.selectedFacilityId = null;
         ensureFacilitySelect();
@@ -1749,7 +1745,7 @@
       if (currentFacility && state.slotCategoryKey && facilityCategoryKey(currentFacility) !== state.slotCategoryKey) {
         state.slotCategoryKey = facilityCategoryKey(currentFacility);
         state.slotAllCategory = false;
-        clearCategoryApplyBoxes();
+        clearCategoryApplyFlags();
       }
       renderSlotCategoryFilter();
       var visible = visibleSlotFacilities();
@@ -1775,7 +1771,7 @@
       var primary = groups.length ? groups[0].items[0] : null;
       var canManageCategory = !!state.slotCategoryKey && visible.length >= 2 && !!primary;
       if (!canManageCategory) state.slotAllCategory = false;
-      if (wasAll && !state.slotAllCategory) clearCategoryApplyBoxes();
+      if (wasAll && !state.slotAllCategory) clearCategoryApplyFlags();
       if (state.slotAllCategory) {
         current = primary.id;
       } else if (!visible.some(function(f){ return f.id === current; })) {
@@ -1801,7 +1797,7 @@
           state.slotAllCategory = false;
           state.selectedFacilityId = Number(sel.value) || null;
         }
-        if (wasAllSelected && !state.slotAllCategory) clearCategoryApplyBoxes();
+        if (wasAllSelected && !state.slotAllCategory) clearCategoryApplyFlags();
         syncFacilityContext();
         loadSlots();
         loadScheduleOverview();
@@ -1987,7 +1983,6 @@
       var weekend = uniformValue(group.items, function(f){ return f.weekend_price == null ? '' : (Number(f.weekend_price) / 100).toFixed(2); });
       var duration = uniformValue(group.items, function(f){ return String(f.slot_duration_minutes || 60); });
       var mode = uniformValue(group.items, function(f){ return bookingModeFromPayment(f.payment_mode); }) || 'BOTH';
-      var paid = group.items.every(function(f){ return f.is_paid_booking !== false; });
       var joins = group.items.every(function(f){ return f.allow_player_joins !== false; });
       return '<form data-category-bulk data-venue="'+venueId+'" data-category="'+esc(group.label)+'" class="mb-3 rounded-xl border border-indigo-200 bg-white p-3 shadow-sm">' +
         '<div class="flex flex-wrap items-center justify-between gap-2"><p class="text-xs font-bold uppercase tracking-wide text-indigo-800">Bulk Edit Pricing &amp; Rules</p>' +
@@ -1997,11 +1992,11 @@
           '<label class="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Weekend (₹)<input name="weekend_price" type="number" min="0" step="0.01" value="'+esc(weekend)+'" placeholder="Blank = none" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-normal normal-case tracking-normal text-slate-900"></label>' +
           '<label class="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Duration (min)<input name="duration" type="number" min="15" max="1440" value="'+esc(duration)+'" placeholder="Keep current" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-normal normal-case tracking-normal text-slate-900"></label>' +
           '<label class="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Booking Mode<select name="booking_mode" class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-normal normal-case tracking-normal text-slate-900"><option value="BOTH"'+(mode==='BOTH'?' selected':'')+'>Both</option><option value="ONLINE"'+(mode==='ONLINE'?' selected':'')+'>Online</option><option value="WALK_IN"'+(mode==='WALK_IN'?' selected':'')+'>Walk-in</option></select></label>' +
-          '<label class="flex items-center gap-2 text-xs font-semibold text-slate-600"><input name="is_paid_booking" type="checkbox"'+(paid?' checked':'')+' class="rounded border-slate-300"> Paid / Free</label>' +
+          '<label class="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Paid / Free<select name="is_paid_booking" class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-normal normal-case tracking-normal text-slate-900"><option value="">Keep current</option><option value="paid">Paid</option><option value="free">Free</option></select></label>' +
           '<label class="flex items-center gap-2 text-xs font-semibold text-slate-600"><input name="allow_player_joins" type="checkbox"'+(joins?' checked':'')+' class="rounded border-slate-300"> Allow Player Joins</label>' +
           '<label class="flex items-center gap-2 text-xs font-semibold text-slate-600"><input name="update_existing_available_slots" type="checkbox" checked class="rounded border-slate-300"> Also update existing available slots</label>' +
         '</div>' +
-        '<div class="mt-2 flex flex-wrap items-center justify-between gap-2"><p class="text-[11px] text-slate-500">Blank price or duration keeps the current value. Existing paid slots are not touched.</p>' +
+        '<div class="mt-2 flex flex-wrap items-center justify-between gap-2"><p class="text-[11px] text-slate-500">Blank price/duration and &quot;Keep current&quot; leave values unchanged. Existing paid slots are not touched.</p>' +
           '<button type="submit" class="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700">Apply to '+group.items.length+' units</button></div>' +
       '</form>';
     }
@@ -2605,11 +2600,6 @@
     }, true);
 
     $('venues-list').addEventListener('change', async function(e){
-      var bulkPriceInput = e.target.closest('[data-category-bulk] [name="price"]');
-      if (bulkPriceInput && Number(bulkPriceInput.value) > 0) {
-        var paidBox = bulkPriceInput.closest('form').querySelector('[name="is_paid_booking"]');
-        if (paidBox) paidBox.checked = true;
-      }
       var categorySelect = e.target.closest('[data-facility-category]');
       if (categorySelect) { syncFacilityCategoryChoice(categorySelect.closest('form')); return; }
       var photoInput = e.target.closest('[data-photo-input]');
@@ -2668,13 +2658,14 @@
         var priceText = String(bfd.get('price') || '').trim();
         var weekendText = String(bfd.get('weekend_price') || '').trim();
         var durationText = String(bfd.get('duration') || '').trim();
+        var paidChoice = String(bfd.get('is_paid_booking') || '');
         var body = {
           category: bulkForm.dataset.category,
           booking_mode: bfd.get('booking_mode') || 'BOTH',
-          is_paid_booking: !!bfd.get('is_paid_booking'),
           allow_player_joins: !!bfd.get('allow_player_joins'),
           update_existing_available_slots: !!bfd.get('update_existing_available_slots')
         };
+        if (paidChoice) body.is_paid_booking = paidChoice === 'paid';
         if (priceText !== '') body.price_per_slot = Math.round(Number(priceText) * 100);
         body.weekend_price_per_slot = weekendText === '' ? null : Math.round(Number(weekendText) * 100);
         if (durationText !== '') body.slot_duration_minutes = Number(durationText);
@@ -2867,7 +2858,7 @@
       };
       try {
         var res = await EZB.api('/facilities/' + fid + '/slots/generate', { method:'POST', body: JSON.stringify(body) });
-        EZB.toast('Generated ' + res.created_count + ' slot(s) (removed ' + res.deleted_count + ' break/off slot(s)).', 'success');
+        EZB.toast('Generated ' + res.created + ' slot(s) (skipped ' + res.skipped + ' existing, removed ' + res.deleted_count + ' break/off slot(s)).', 'success');
         $('slot-view-date').value = body.start_date;
         await loadSlots();
         await loadScheduleOverview();
