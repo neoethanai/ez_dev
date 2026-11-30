@@ -19,6 +19,8 @@ class Settings(BaseSettings):
     # Business number used in wa.me deep links; digits with country code, no "+".
     WHATSAPP_BUSINESS_NUMBER: str = ""
     FRONTEND_BASE_URL: str = "http://localhost:8000"
+    # Optional public origin for customer-facing WhatsApp links; defaults to FRONTEND_BASE_URL.
+    PUBLIC_BASE_URL: str = ""
     # Phone number that is automatically granted the super-admin role on OTP verify.
     ADMIN_PHONE: str = ""
     # Persistent venue photo directory (mounted as a volume in docker-compose.yml).

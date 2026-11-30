@@ -225,7 +225,7 @@ def test_mark_refunded_transitions_booking_and_resolves_disputes(client: TestCli
     mark_response = client.post(
         f"/api/v1/owner/bookings/{booking_id}/mark-refunded",
         headers=owner_h,
-        json={"refund_reference": "UTR123456"},
+        json={"refund_reference": "UTR123456789"},
     )
     assert mark_response.status_code == 200, mark_response.text
     assert mark_response.json()["payment_status"] == "REFUNDED"
@@ -233,11 +233,13 @@ def test_mark_refunded_transitions_booking_and_resolves_disputes(client: TestCli
     disputes = client.get("/api/v1/owner/refund-disputes", headers=owner_h).json()
     assert len(disputes) == 1
     assert disputes[0]["status"] == "RESOLVED"
-    assert "UTR123456" in (disputes[0]["resolution_note"] or "")
+    assert "UTR123456789" in (disputes[0]["resolution_note"] or "")
     assert disputes[0]["resolved_at"] is not None
 
     repeat = client.post(
-        f"/api/v1/owner/bookings/{booking_id}/mark-refunded", headers=owner_h
+        f"/api/v1/owner/bookings/{booking_id}/mark-refunded",
+        headers=owner_h,
+        json={"refund_reference": "UTR123456789"},
     )
     assert repeat.status_code == 200
     assert repeat.json()["payment_status"] == "REFUNDED"
@@ -246,6 +248,8 @@ def test_mark_refunded_transitions_booking_and_resolves_disputes(client: TestCli
     active = _pay_at_venue_booking(client, customer, pending_slot)
     active_id = _owner_booking(client, owner, active["booking_code"])["id"]
     invalid = client.post(
-        f"/api/v1/owner/bookings/{active_id}/mark-refunded", headers=owner_h
+        f"/api/v1/owner/bookings/{active_id}/mark-refunded",
+        headers=owner_h,
+        json={"refund_reference": "UTR123456789"},
     )
     assert invalid.status_code == 409

@@ -55,10 +55,19 @@ async def receive_whatsapp_webhook(
                 sender = message.get("from")
                 text = message.get("text", {})
                 body = text.get("body") if isinstance(text, dict) else None
-                if isinstance(sender, str) and isinstance(body, str):
+                button_id: str | None = None
+                interactive = message.get("interactive")
+                if isinstance(interactive, dict):
+                    for reply_key in ("button_reply", "list_reply"):
+                        reply = interactive.get(reply_key)
+                        if isinstance(reply, dict) and isinstance(reply.get("id"), str):
+                            button_id = reply["id"]
+                            break
+                if isinstance(sender, str) and (isinstance(body, str) or button_id):
                     whatsapp_service.handle_incoming_whatsapp_message(
                         db=db,
                         sender_phone=sender,
-                        message_text=body,
+                        message_text=body or "",
+                        button_id=button_id,
                     )
     return {"status": "ok"}

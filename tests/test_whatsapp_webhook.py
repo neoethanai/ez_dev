@@ -1,0 +1,336 @@
+import json
+from datetime import date, datetime, time, timedelta
+from typing import Any
+
+from fastapi.testclient import TestClient
+
+from app.core.config import settings
+from app.models.booking import Booking
+from app.models.slot import Slot
+from app.models.user import User
+from app.models.venue import Facility, Venue
+from app.services import whatsapp_service
+from tests.conftest import TestingSessionLocal
+
+CUSTOMER_PHONE = "+919999990009"
+IST_CREATED = datetime(2026, 11, 20, 10, 0)
+
+
+def _capture(monkeypatch: Any) -> dict[str, list[Any]]:
+    """Capture interactive Cloud API payloads and text mirrors without network calls."""
+    state: dict[str, list[Any]] = {"texts": [], "payloads": []}
+    monkeypatch.setattr(settings, "APP_ENV", "production")
+    monkeypatch.setattr(settings, "WHATSAPP_ACCESS_TOKEN", "test-token")
+    monkeypatch.setattr(settings, "WHATSAPP_PHONE_NUMBER_ID", "1234567890")
+
+    def fake_text(phone: str, text: str) -> dict[str, Any]:
+        state["texts"].append((phone, text))
+        return {"status": "ok"}
+
+    def fake_payload(payload: dict[str, Any]) -> dict[str, Any]:
+        state["payloads"].append(payload)
+        return {"status": "ok"}
+
+    monkeypatch.setattr(whatsapp_service, "send_whatsapp_text", fake_text)
+    monkeypatch.setattr(whatsapp_service, "_send_cloud_api_payload", fake_payload)
+    whatsapp_service.clear_whatsapp_selections()
+    return state
+
+
+def _post_text(client: TestClient, phone: str, text: str) -> None:
+    response = client.post(
+        "/webhooks/whatsapp",
+        json={
+            "object": "whatsapp_business_account",
+            "entry": [
+                {
+                    "changes": [
+                        {
+                            "value": {
+                                "messaging_product": "whatsapp",
+                                "messages": [{"from": phone, "text": {"body": text}}],
+                            }
+                        }
+                    ]
+                }
+            ],
+        },
+    )
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
+def _post_button(client: TestClient, phone: str, button_id: str) -> None:
+    response = client.post(
+        "/webhooks/whatsapp",
+        json={
+            "entry": [
+                {
+                    "changes": [
+                        {
+                            "value": {
+                                "messages": [
+                                    {
+                                        "from": phone,
+                                        "interactive": {
+                                            "type": "button_reply",
+                                            "button_reply": {"id": button_id, "title": "x"},
+                                        },
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            ]
+        },
+    )
+    assert response.status_code == 200
+
+
+def _seed_user(db: Any, phone: str, role: str = "user") -> User:
+    user = User(phone=phone, full_name=phone, role=role, is_verified=True)
+    db.add(user)
+    db.flush()
+    return user
+
+
+def _seed_venue(
+    db: Any, name: str, code: str, index: int, categories: tuple[str, ...]
+) -> Venue:
+    owner = _seed_user(db, f"+91970000{index:04d}", role="owner")
+    venue = Venue(
+        owner_id=owner.id,
+        name=name,
+        venue_code=code,
+        address="1 Main Road",
+        city="Pune",
+        is_paid_active=True,
+    )
+    db.add(venue)
+    db.flush()
+    for category in categories:
+        db.add(
+            Facility(
+                venue_id=venue.id,
+                name=f"{category} 1",
+                sport_or_category=category,
+                category=category,
+                is_paid_booking=True,
+                price_per_slot_paise=30000,
+            )
+        )
+    db.flush()
+    return venue
+
+
+def _seed_booking(
+    db: Any,
+    customer: User,
+    venue: Venue,
+    code: str,
+    created_at: datetime,
+    slot_date: date,
+    payment_status: str = "PAID",
+    status: str = "CONFIRMED",
+) -> Booking:
+    facility = db.query(Facility).filter(Facility.venue_id == venue.id).first()
+    slot = Slot(
+        facility_id=facility.id,
+        slot_date=slot_date,
+        start_time=time(9, 0),
+        end_time=time(10, 0),
+        status="booked",
+    )
+    db.add(slot)
+    db.flush()
+    booking = Booking(
+        booking_code=code,
+        user_id=customer.id,
+        slot_id=slot.id,
+        facility_id=facility.id,
+        venue_id=venue.id,
+        slot_date=slot_date,
+        start_time=time(9, 0),
+        customer_name=customer.full_name,
+        customer_phone=customer.phone,
+        booking_source="WEB",
+        amount_paise=30000,
+        status=status,
+        payment_status=payment_status,
+        created_at=created_at,
+    )
+    db.add(booking)
+    db.flush()
+    return booking
+
+
+def _buttons(payloads: list[dict[str, Any]]) -> list[dict[str, str]]:
+    return [
+        button["reply"]
+        for payload in payloads
+        if payload["interactive"]["type"] == "button"
+        for button in payload["interactive"]["action"]["buttons"]
+    ]
+
+
+def _lists(payloads: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        payload["interactive"]
+        for payload in payloads
+        if payload["interactive"]["type"] == "list"
+    ]
+
+
+def _rows(interactive: dict[str, Any]) -> list[dict[str, str]]:
+    return [row for section in interactive["action"]["sections"] for row in section["rows"]]
+
+
+def test_brand_new_user_is_prompted_for_venue_code_without_leaking_venues(
+    client: TestClient, monkeypatch: Any
+) -> None:
+    state = _capture(monkeypatch)
+    with TestingSessionLocal() as db:
+        _seed_venue(db, "Hidden Arena", "HIDDEN01", 1, ("Pool",))
+        db.commit()
+
+    _post_text(client, "+919000000001", "Hi")
+
+    texts = [text for _, text in state["texts"]]
+    assert any("Venue Code" in text and "QR standee" in text for text in texts)
+    assert not any("Hidden Arena" in text for text in texts)
+    assert not any("Hidden Arena" in json.dumps(payload) for payload in state["payloads"])
+    buttons = _buttons(state["payloads"])
+    assert len(buttons) <= 3
+    assert [button["title"] for button in buttons] == ["Need Help"]
+    assert all(len(button["title"]) <= 20 for button in buttons)
+
+
+def test_venue_code_scopes_session_to_that_venue_categories_and_passes(
+    client: TestClient, monkeypatch: Any
+) -> None:
+    state = _capture(monkeypatch)
+    with TestingSessionLocal() as db:
+        venue = _seed_venue(db, "Shakti Club", "SHAKTI01", 2, ("Pool", "Turf", "Badminton"))
+        _seed_venue(db, "Unvisited Venue", "UNSEEN01", 3, ("Squash",))
+        db.commit()
+        venue_id = venue.id
+
+    phone = "+919000000002"
+    _post_text(client, phone, "Hi SHAKTI01")
+
+    assert whatsapp_service.current_venue_id(phone) == venue_id
+    bodies = [payload["interactive"]["body"]["text"] for payload in state["payloads"]]
+    assert any("Welcome to Shakti Club!" in body for body in bodies)
+    texts = [text for _, text in state["texts"]]
+    assert not any("Unvisited Venue" in text for text in texts)
+    assert not any("Unvisited Venue" in json.dumps(payload) for payload in state["payloads"])
+
+    buttons = _buttons(state["payloads"])
+    assert {"Book Badminton", "Book Pool", "My Passes & Refunds"}.issubset(
+        {button["title"] for button in buttons}
+    )
+    assert all(len(button["title"]) <= 20 for button in buttons)
+    category_rows = _rows(_lists(state["payloads"])[0])
+    assert [row["title"] for row in category_rows] == [
+        "Book Badminton", "Book Pool", "Book Turf"
+    ]
+    assert all(len(row["title"]) <= 24 for row in category_rows)
+    assert all("Unvisited Venue" not in row["title"] for row in category_rows)
+
+
+def test_returning_user_with_seven_plus_venues_gets_capped_menus(
+    client: TestClient, monkeypatch: Any
+) -> None:
+    state = _capture(monkeypatch)
+    with TestingSessionLocal() as db:
+        customer = _seed_user(db, CUSTOMER_PHONE)
+        for index in range(1, 9):
+            venue = _seed_venue(db, f"Venue {index}", f"VN{9000 + index}", 10 + index, ("Pool",))
+            created = IST_CREATED + timedelta(days=index)
+            _seed_booking(
+                db,
+                customer,
+                venue,
+                f"BK{index:04d}",
+                created,
+                date(2026, 12, 1) + timedelta(days=index),
+            )
+        refund_venue = db.query(Venue).filter(Venue.venue_code == "VN9001").first()
+        db.query(Booking).filter(Booking.booking_code == "BK0001").one().payment_status = (
+            "REFUND_DUE"
+        )
+        _seed_venue(db, "Never Visited", "NEVER01", 99, ("Pool",))
+        db.commit()
+        assert refund_venue is not None
+
+    _post_text(client, CUSTOMER_PHONE, "high")
+
+    menu_buttons = _buttons(state["payloads"])
+    assert len(menu_buttons) == 3
+    assert [button["id"] for button in menu_buttons] == [
+        "MENU_PASSES", "BOOK_PAST_VENUES", "NEW_VENUE_CODE"
+    ]
+    assert all(len(button["title"]) <= 20 for button in menu_buttons)
+
+    _post_button(client, CUSTOMER_PHONE, "BOOK_PAST_VENUES")
+    venue_lists = _lists(state["payloads"])
+    venue_rows = _rows(venue_lists[-1])
+    assert len(venue_rows) == 5
+    assert all(len(row["title"]) <= 24 for row in venue_rows)
+    assert "Venue 8" in venue_rows[0]["title"]
+    assert all(f"Venue {index}" not in json.dumps(venue_lists[-1]) for index in range(1, 4))
+    assert "Never Visited" not in json.dumps(venue_lists[-1])
+
+    _post_button(client, CUSTOMER_PHONE, "MENU_PASSES")
+    pass_lists = _lists(state["payloads"])
+    pass_rows = _rows(pass_lists[-1])
+    assert len(pass_rows) == 5
+    assert all(len(row["title"]) <= 24 for row in pass_rows)
+    assert "BK0001" in pass_rows[0]["title"]
+    assert "/my-bookings" in pass_lists[-1]["body"]["text"]
+
+    _post_button(client, CUSTOMER_PHONE, "PASS:BK0001")
+    cta = state["payloads"][-1]["interactive"]
+    assert cta["type"] == "cta_url"
+    assert cta["action"]["parameters"]["url"].endswith("/ticket/BK0001")
+    assert all(len(button["title"]) <= 20 for button in _buttons(state["payloads"]))
+
+
+def test_refund_keyword_opens_passes_and_invalid_code_offers_history(
+    client: TestClient, monkeypatch: Any
+) -> None:
+    state = _capture(monkeypatch)
+    with TestingSessionLocal() as db:
+        customer = _seed_user(db, "+919000000004")
+        venue = _seed_venue(db, "Past Club", "PAST01", 40, ("Pool",))
+        _seed_booking(
+            db,
+            customer,
+            venue,
+            "BK7777",
+            IST_CREATED,
+            date(2026, 12, 15),
+            payment_status="REFUND_DUE",
+        )
+        db.commit()
+
+    phone = "+919000000004"
+    _post_text(client, phone, "where is my refund?")
+
+    cta = state["payloads"][-1]["interactive"]
+    assert cta["type"] == "cta_url"
+    assert cta["action"]["parameters"]["url"].endswith("/ticket/BK7777")
+
+    state["texts"].clear()
+    state["payloads"].clear()
+    _post_text(client, phone, "Hi NOSUCHCODE")
+
+    assert state["texts"][-1][1] == whatsapp_service.INVALID_VENUE_REPLY
+    assert "We couldn't find that Venue Code" in whatsapp_service.INVALID_VENUE_REPLY
+    assert {button["id"] for button in _buttons(state["payloads"])} == {
+        "MENU_PASSES", "BOOK_PAST_VENUES"
+    }
+    assert all(
+        len(button["title"]) <= 20 for button in _buttons(state["payloads"])
+    )
