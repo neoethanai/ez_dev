@@ -12,6 +12,7 @@ from app.core.config import uploads_root
 from app.routers.admin import router as admin_router
 from app.routers.auth import router as auth_router
 from app.routers.bookings import router as bookings_router
+from app.routers.invoices import router as invoices_router
 from app.routers.owner import router as owner_router
 from app.routers.slots import router as slots_router
 from app.routers.venues import api_v1_router as venues_api_v1_router
@@ -41,6 +42,7 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
 app = FastAPI(lifespan=lifespan)
 
 app.include_router(admin_router)
+app.include_router(invoices_router)
 app.include_router(auth_router)
 # Compatibility aliases: older clients call /api/v1/auth/* for profile edits and signup.
 app.include_router(auth_router, prefix="/api/v1", include_in_schema=False)

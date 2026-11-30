@@ -39,7 +39,8 @@
     <div id="plan-cards" class="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3"></div>
 
     <form id="pricing-form" class="mt-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
-      <h2 class="text-lg font-bold">Update platform pricing</h2>
+      <h2 class="text-lg font-bold">Platform Pricing &amp; GST Configuration</h2>
+      <p class="mt-1 text-xs text-slate-500">Every supplier and tax value used on invoices is controlled here. Nothing is hardcoded.</p>
       <div class="mt-4 grid gap-3 sm:grid-cols-2">
         <label class="text-sm font-medium">First venue fee (₹)
           <input name="first_venue_rupees" type="number" required min="1" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5">
@@ -69,8 +70,99 @@
           <input name="notice_message" type="text" maxlength="300" placeholder="e.g. New rates take effect next month" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5">
         </label>
       </div>
+
+      <div class="mt-6 border-t border-slate-200 pt-5">
+        <h3 class="text-sm font-bold uppercase tracking-wide text-slate-600">GST &amp; invoice settings (Rule 46)</h3>
+        <div class="mt-3 grid gap-3 sm:grid-cols-2">
+          <label class="flex items-center gap-2 text-sm font-medium sm:col-span-2">
+            <input name="gst_enabled" type="checkbox" class="h-4 w-4 rounded border-slate-300">
+            GST enabled (uncheck to issue a Bill of Supply)
+          </label>
+          <label class="text-sm font-medium sm:col-span-2">Supplier legal name (as per GST REG-06)
+            <input name="supplier_legal_name" type="text" maxlength="200" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5">
+          </label>
+          <label class="text-sm font-medium sm:col-span-2">Supplier trade name (optional; duplicates are hidden on print)
+            <input name="supplier_trade_name" type="text" maxlength="200" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5">
+          </label>
+          <label class="text-sm font-medium">Supplier GSTIN (15 characters)
+            <input name="supplier_gstin" type="text" maxlength="15" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5 uppercase">
+          </label>
+          <label class="text-sm font-medium">Supplier state code
+            <select name="supplier_state_code" class="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5"></select>
+          </label>
+          <label class="text-sm font-medium sm:col-span-2">Registered supplier address
+            <input name="supplier_address" type="text" maxlength="500" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5">
+          </label>
+          <label class="text-sm font-medium">SAC code
+            <input name="sac_code" type="text" maxlength="20" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5">
+          </label>
+          <label class="text-sm font-medium">GST rate (%)
+            <input name="gst_rate_percent" type="number" min="0" max="100" step="0.01" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5">
+          </label>
+          <label class="text-sm font-medium">Invoice prefix (max 5 uppercase letters/digits)
+            <input name="invoice_prefix" type="text" maxlength="5" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5 uppercase">
+          </label>
+          <label class="text-sm font-medium">Assisted Setup fee (₹)
+            <input name="assisted_setup_fee_rupees" type="number" min="0" step="0.01" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5">
+          </label>
+          <label class="flex items-center gap-2 text-sm font-medium sm:col-span-2">
+            <input name="gst_inclusive" type="checkbox" class="h-4 w-4 rounded border-slate-300">
+            Prices include GST (back-calculate taxable value instead of adding tax)
+          </label>
+        </div>
+      </div>
       <button type="submit" class="mt-5 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-semibold text-white hover:bg-indigo-700">Publish &amp; Notify Owners</button>
     </form>
+
+    <section id="invoices-panel" class="mt-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+      <div class="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h2 class="text-lg font-bold">GST Invoices &amp; Monthly CA Export</h2>
+          <p id="invoice-summary" class="mt-1 text-xs text-slate-500">Loading invoices...</p>
+        </div>
+        <div class="flex flex-wrap items-end gap-2">
+          <label class="text-xs font-medium text-slate-500">Month
+            <input id="invoice-month" type="month" class="mt-1 rounded-xl border border-slate-300 px-3 py-2 text-sm">
+          </label>
+          <button id="invoice-reload" type="button" class="rounded-xl border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">Reload</button>
+          <button id="invoice-export" type="button" class="rounded-xl bg-emerald-600 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-700">Download CA GST CSV</button>
+        </div>
+      </div>
+      <form id="manual-invoice-form" class="mt-5 rounded-xl border border-indigo-200 bg-indigo-50/60 p-4">
+        <h3 class="text-sm font-bold text-indigo-900">Record Assisted Setup / SaaS Invoice</h3>
+        <div class="mt-3 grid gap-3 sm:grid-cols-2">
+          <label class="text-xs font-medium text-slate-600 sm:col-span-2">Recipient legal name
+            <input name="recipient_legal_name" type="text" required maxlength="200" class="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5">
+          </label>
+          <label class="text-xs font-medium text-slate-600">Recipient GSTIN (optional)
+            <input name="recipient_gstin" type="text" maxlength="15" class="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 uppercase">
+          </label>
+          <label class="text-xs font-medium text-slate-600">Place of supply state code
+            <select name="recipient_state_code" class="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5">
+              <option value="">Derive from GSTIN / supplier state</option>
+            </select>
+          </label>
+          <label class="text-xs font-medium text-slate-600">Amount (₹, blank = live assisted setup fee)
+            <input name="amount_rupees" type="number" min="0" step="0.01" class="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5">
+          </label>
+          <label class="text-xs font-medium text-slate-600">Venue ID (optional)
+            <input name="venue_id" type="number" min="1" class="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5">
+          </label>
+          <label class="text-xs font-medium text-slate-600 sm:col-span-2">Description
+            <input name="description" type="text" maxlength="255" placeholder="Assisted Razorpay gateway setup" class="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5">
+          </label>
+        </div>
+        <button type="submit" class="mt-4 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700">Record Assisted Setup / SaaS Invoice</button>
+      </form>
+      <div class="mt-5 overflow-x-auto">
+        <table class="w-full text-left text-sm">
+          <thead class="text-xs uppercase tracking-wider text-slate-400">
+            <tr><th class="py-2 pr-3">Invoice No.</th><th class="py-2 pr-3">Date</th><th class="py-2 pr-3">Recipient</th><th class="py-2 pr-3">Taxable</th><th class="py-2 pr-3">GST</th><th class="py-2 pr-3">Total</th><th class="py-2 text-right">Actions</th></tr>
+          </thead>
+          <tbody id="invoice-rows" class="divide-y divide-slate-100"></tbody>
+        </table>
+      </div>
+    </section>
 
     <section class="mt-8 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
       <div class="flex flex-wrap items-end justify-between gap-3">
@@ -120,7 +212,7 @@
     </section>
   </main>
 
-  <script src="/static/app.js?v=27"></script>
+  <script src="/static/app.js?v=29"></script>
   <script>
     (function () {
       var form = document.getElementById('pricing-form');
@@ -134,7 +226,39 @@
       var ownerNext = document.getElementById('owner-next');
       var pageLabel = document.getElementById('owner-page-label');
       var auditRows = document.getElementById('audit-rows');
+      var manualInvoiceForm = document.getElementById('manual-invoice-form');
+      var invoiceMonth = document.getElementById('invoice-month');
+      var invoiceRows = document.getElementById('invoice-rows');
+      var invoiceSummary = document.getElementById('invoice-summary');
+      var GST_STATES = [
+        ['01', 'Jammu & Kashmir'], ['02', 'Himachal Pradesh'], ['03', 'Punjab'], ['04', 'Chandigarh'],
+        ['05', 'Uttarakhand'], ['06', 'Delhi'], ['07', 'Rajasthan'], ['08', 'Uttar Pradesh'],
+        ['09', 'Bihar'], ['10', 'Jharkhand'], ['11', 'West Bengal'], ['12', 'Sikkim'],
+        ['13', 'Arunachal Pradesh'], ['14', 'Nagaland'], ['15', 'Manipur'], ['16', 'Mizoram'],
+        ['17', 'Tripura'], ['18', 'Meghalaya'], ['19', 'Assam'], ['20', 'Goa'],
+        ['21', 'Gujarat'], ['22', 'Daman & Diu'], ['23', 'Dadra & Nagar Haveli'], ['24', 'Chhattisgarh'],
+        ['27', 'Maharashtra'], ['28', 'Andhra Pradesh'], ['29', 'Karnataka'], ['30', 'Tamil Nadu'],
+        ['31', 'Kerala'], ['32', 'Chhattisgarh'], ['33', 'Puducherry'], ['34', 'Andaman & Nicobar'],
+        ['35', 'Andhra Pradesh'], ['36', 'Telangana'], ['37', 'Other UT']
+      ];
       var SOLO_SWITCH_BLOCKED_DETAIL = 'Cannot switch to Solo Plan while more than 1 active venue or facility exists. Disable extra facilities first.';
+
+      function populateStateSelects() {
+        var selects = [
+          form.elements['supplier_state_code'],
+          manualInvoiceForm.elements['recipient_state_code']
+        ];
+        selects.forEach(function (select) {
+          if (!select) return;
+          var keep = select.value;
+          select.innerHTML = '<option value="">Select state code</option>' + GST_STATES.map(function (entry) {
+            return '<option value="' + entry[0] + '">' + entry[0] + ' - ' + EZB.esc(entry[1]) + '</option>';
+          }).join('');
+          if (keep) select.value = keep;
+        });
+      }
+      populateStateSelects();
+      invoiceMonth.value = new Date(Date.now() + (5.5 * 60 * 60 * 1000)).toISOString().slice(0, 7);
 
       var overviewState = { q: '', status: 'all', page: 1, pageSize: 20, expanded: {} };
       var currentOverview = { owners: [], recent_actions: [], total_matching_owners: 0, page: 1, page_size: 20 };
@@ -193,6 +317,17 @@
         form.elements['additional_venue_rupees'].value = String(plan.additional_venue_paise / 100);
         form.elements['additional_venue_included_facilities'].value = String(plan.additional_venue_included_facilities);
         form.elements['extra_facility_rupees'].value = String(plan.extra_facility_paise / 100);
+        form.elements['gst_enabled'].checked = !!plan.gst_enabled;
+        form.elements['supplier_legal_name'].value = String(plan.supplier_legal_name || '');
+        form.elements['supplier_trade_name'].value = String(plan.supplier_trade_name || '');
+        form.elements['supplier_gstin'].value = String(plan.supplier_gstin || '');
+        form.elements['supplier_address'].value = String(plan.supplier_address || '');
+        form.elements['supplier_state_code'].value = String(plan.supplier_state_code || '');
+        form.elements['sac_code'].value = String(plan.sac_code || '');
+        form.elements['gst_rate_percent'].value = String(plan.gst_rate_percent || '0');
+        form.elements['gst_inclusive'].checked = !!plan.gst_inclusive;
+        form.elements['invoice_prefix'].value = String(plan.invoice_prefix || '');
+        form.elements['assisted_setup_fee_rupees'].value = String(plan.assisted_setup_fee_inr || '0');
       }
 
       function statusBadge(active) {
@@ -328,6 +463,83 @@
         renderOverview(await EZB.api(`/admin/overview?${overviewParams().toString()}`));
       }
 
+      function invoiceMonthValue() {
+        return invoiceMonth.value || new Date(Date.now() + (5.5 * 60 * 60 * 1000)).toISOString().slice(0, 7);
+      }
+
+      function renderInvoices(data) {
+        var summary = data.summary || {};
+        invoiceSummary.textContent = String(data.month || '') + ' · ' +
+          (summary.invoice_count || 0) + ' invoices · Taxable ' + EZB.money(summary.taxable_value_paise || 0) +
+          ' · GST ' + EZB.money(summary.tax_amount_paise || 0) +
+          ' · Total ' + EZB.money(summary.total_paise || 0);
+        invoiceRows.innerHTML = (data.invoices || []).map(function (row) {
+          var tax = Number(row.cgst_amount_paise || 0) + Number(row.sgst_amount_paise || 0) + Number(row.igst_amount_paise || 0);
+          return [
+            '<tr>',
+            '  <td class="py-2.5 pr-3 font-semibold">' + EZB.esc(row.invoice_number) + '</td>',
+            '  <td class="py-2.5 pr-3">' + EZB.esc(row.invoice_date) + '</td>',
+            '  <td class="py-2.5 pr-3">' + EZB.esc(row.recipient_legal_name) + '</td>',
+            '  <td class="py-2.5 pr-3">' + EZB.money(row.taxable_value_paise) + '</td>',
+            '  <td class="py-2.5 pr-3">' + EZB.money(tax) + '</td>',
+            '  <td class="py-2.5 pr-3">' + EZB.money(row.total_paise) + '</td>',
+            '  <td class="py-2.5 text-right"><button type="button" data-print-invoice="' + row.id + '" class="rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50">Print Invoice</button></td>',
+            '</tr>',
+          ].join('');
+        }).join('') || '<tr><td colspan="7" class="py-6 text-center text-xs text-slate-400">No invoices for this month.</td></tr>';
+      }
+
+      async function loadInvoices() {
+        var data = await EZB.api('/api/v1/admin/invoices?month=' + encodeURIComponent(invoiceMonthValue()));
+        renderInvoices(data);
+      }
+
+      async function fetchInvoiceFile(path) {
+        var token = EZB.session().token || '';
+        var response = await fetch(path, { headers: { Authorization: 'Bearer ' + token } });
+        if (!response.ok) {
+          throw new Error('Download failed (' + response.status + ')');
+        }
+        return response;
+      }
+
+      async function downloadCsv() {
+        try {
+          var response = await fetchInvoiceFile('/api/v1/admin/invoices/export-csv?month=' + encodeURIComponent(invoiceMonthValue()));
+          var blob = await response.blob();
+          var url = URL.createObjectURL(blob);
+          var link = document.createElement('a');
+          link.href = url;
+          link.download = 'gstr1_' + invoiceMonthValue() + '.csv';
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+          window.setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+          EZB.toast('CA GST CSV downloaded.', 'success');
+        } catch (error) {
+          EZB.toast(error.message);
+        }
+      }
+
+      async function printInvoice(invoiceId) {
+        // Open the window synchronously so the browser keeps the user gesture.
+        var opened = window.open('', '_blank');
+        try {
+          var response = await fetchInvoiceFile('/api/v1/admin/invoices/' + encodeURIComponent(invoiceId) + '/print');
+          var markup = await response.text();
+          if (!opened) {
+            EZB.toast('Allow pop-ups to open the printable invoice.');
+            return;
+          }
+          opened.document.open();
+          opened.document.write(markup);
+          opened.document.close();
+        } catch (error) {
+          if (opened) opened.close();
+          EZB.toast(error.message);
+        }
+      }
+
       async function load() {
         try {
           var pricing = await EZB.api('/admin/pricing');
@@ -336,6 +548,7 @@
             soloPlanCard(pricing.solo_plan);
           fillForm(pricing.current_plan);
           await loadOverview();
+          await loadInvoices();
         } catch (error) {
           EZB.toast(error.message);
         }
@@ -494,6 +707,17 @@
           additional_venue_paise: Math.round(Number(form.elements['additional_venue_rupees'].value) * 100),
           additional_venue_included_facilities: Number(form.elements['additional_venue_included_facilities'].value),
           extra_facility_paise: Math.round(Number(form.elements['extra_facility_rupees'].value) * 100),
+          gst_enabled: form.elements['gst_enabled'].checked,
+          supplier_legal_name: form.elements['supplier_legal_name'].value.trim() || null,
+          supplier_trade_name: form.elements['supplier_trade_name'].value.trim() || null,
+          supplier_gstin: form.elements['supplier_gstin'].value.trim() || null,
+          supplier_address: form.elements['supplier_address'].value.trim() || null,
+          supplier_state_code: form.elements['supplier_state_code'].value || null,
+          sac_code: form.elements['sac_code'].value.trim(),
+          gst_rate_percent: Number(form.elements['gst_rate_percent'].value || 0),
+          gst_inclusive: form.elements['gst_inclusive'].checked,
+          invoice_prefix: form.elements['invoice_prefix'].value.trim(),
+          assisted_setup_fee_inr: Number(form.elements['assisted_setup_fee_rupees'].value || 0),
         };
         if (mode === 'scheduled') {
           var scheduled = form.elements['effective_from'].value;
@@ -507,6 +731,43 @@
           var result = await EZB.api('/admin/pricing', { method: 'POST', body: JSON.stringify(payload) });
           EZB.toast(result.message + ' (' + result.notified_owners + ' owners)', 'success');
           await load();
+        } catch (error) {
+          EZB.toast(error.message);
+        }
+      });
+
+      invoiceMonth.addEventListener('change', function () {
+        loadInvoices().catch(function (error) { EZB.toast(error.message); });
+      });
+      document.getElementById('invoice-reload').addEventListener('click', function () {
+        loadInvoices().catch(function (error) { EZB.toast(error.message); });
+      });
+      document.getElementById('invoice-export').addEventListener('click', downloadCsv);
+      invoiceRows.addEventListener('click', function (event) {
+        var button = event.target.closest('[data-print-invoice]');
+        if (button) printInvoice(button.getAttribute('data-print-invoice'));
+      });
+      manualInvoiceForm.addEventListener('submit', async function (event) {
+        event.preventDefault();
+        var amountRaw = manualInvoiceForm.elements['amount_rupees'].value.trim();
+        var venueRaw = manualInvoiceForm.elements['venue_id'].value.trim();
+        var payload = {
+          purpose: 'ASSISTED_SETUP',
+          recipient_legal_name: manualInvoiceForm.elements['recipient_legal_name'].value.trim(),
+          recipient_gstin: manualInvoiceForm.elements['recipient_gstin'].value.trim() || null,
+          recipient_state_code: manualInvoiceForm.elements['recipient_state_code'].value || null,
+          description: manualInvoiceForm.elements['description'].value.trim() || null,
+        };
+        if (amountRaw) payload.amount_paise = Math.round(Number(amountRaw) * 100);
+        if (venueRaw) payload.venue_id = Number(venueRaw);
+        try {
+          var issued = await EZB.api('/api/v1/admin/invoices/manual', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+          });
+          EZB.toast('Invoice ' + issued.invoice_number + ' recorded.', 'success');
+          manualInvoiceForm.reset();
+          await loadInvoices();
         } catch (error) {
           EZB.toast(error.message);
         }

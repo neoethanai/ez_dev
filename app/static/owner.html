@@ -521,11 +521,11 @@
     <img id="photo-lightbox-img" src="" alt="Venue photo preview" class="rounded-xl shadow-2xl">
   </div>
 
-  <script src="/static/app.js?v=27"></script>
+  <script src="/static/app.js?v=29"></script>
 
   <script>
   (function () {
-    var state = { venues: [], facilities: [], presets: [], selectedFacilityId: null, slotCategoryKey: '', slotAllCategory: false, bookings: [], bookingOffset: 0, bookingFilter: 'today', bookingSearch: '', bookingFacilityId: '', bookingStatusFilter: 'all', bookingTotal: 0, ledgerStartDate: '', ledgerEndDate: '', slotModal: null, isStaff: false, staffByVenue: {}, extraFacilityFeePaise: null, platformNotice: '', followupVenueId: null, followups: null, seenBookingIds: Object.create(null), syncInFlight: false, quotaError: null, scheduleAlerts: [], scheduleAlertsHidden: false, scheduleAlertsShowAll: false, scheduleOverview: null, scheduleHistoryLogs: [], scheduleHistoryShowAll: false, scheduleHistoryFilter: 'all' };
+    var state = { venues: [], facilities: [], presets: [], selectedFacilityId: null, slotCategoryKey: '', slotAllCategory: false, bookings: [], bookingOffset: 0, bookingFilter: 'today', bookingSearch: '', bookingFacilityId: '', bookingStatusFilter: 'all', bookingTotal: 0, ledgerStartDate: '', ledgerEndDate: '', slotModal: null, isStaff: false, staffByVenue: {}, extraFacilityFeePaise: null, gstEnabled: false, gstRatePercent: 0, gstInclusive: false, assistedSetupFeePaise: null, assistedSetupFeeInr: null, supportWhatsappNumber: '', platformNotice: '', followupVenueId: null, followups: null, seenBookingIds: Object.create(null), syncInFlight: false, quotaError: null, scheduleAlerts: [], scheduleAlertsHidden: false, scheduleAlertsShowAll: false, scheduleOverview: null, scheduleHistoryLogs: [], scheduleHistoryShowAll: false, scheduleHistoryFilter: 'all' };
     var NOTICE_DISMISS_KEY = 'ezzibook_platform_notice_dismissed';
     // Keep this identical to WALK_IN_ROUTE in app/routers/owner.py (plus the router prefix).
     var WALK_IN_ENDPOINT = '/api/v1/owner/facilities/{facility_id}/slots/{slot_id}/walk-in';
@@ -540,11 +540,51 @@
     }
     function unlockUpgradeNote() {
       var price = unlockPriceLabel();
+      var gstNote = state.extraFacilityFeePaise == null ? '' : gstBreakdown(state.extraFacilityFeePaise);
       return (price ? 'Upgrade once to add +1 category (' + price + '). ' : 'Upgrade once to add +1 category. ')
-        + 'Existing units stay unchanged.';
+        + 'Existing units stay unchanged.' + (gstNote ? ' ' + gstNote : '');
     }
     function unlockButtonLabel() {
       return unlockPriceLabel() ? 'Pay ' + unlockPriceLabel() + ' Now to Unlock +1 Facility' : 'Pay Now to Unlock +1 Facility';
+    }
+
+    // GST figures are always derived from the live plan sent by the backend.
+    function taxSplit(basePaise) {
+      var total = Number(basePaise || 0);
+      var rate = Number(state.gstRatePercent || 0);
+      if (!state.gstEnabled || rate <= 0) return { taxable: total, tax: 0, total: total, rate: 0 };
+      if (state.gstInclusive) {
+        var taxable = Math.round(total * 100 / (100 + rate));
+        return { taxable: taxable, tax: total - taxable, total: total, rate: rate };
+      }
+      var tax = Math.round(total * rate / 100);
+      return { taxable: total, tax: tax, total: total + tax, rate: rate };
+    }
+
+    function gstBreakdown(basePaise) {
+      if (!state.gstEnabled) return '';
+      var split = taxSplit(basePaise);
+      return 'GST ' + split.rate + '% (' + (state.gstInclusive ? 'inclusive' : 'extra') + '): taxable ' +
+        money(split.taxable) + ' + tax ' + money(split.tax) + ' = ' + money(split.total);
+    }
+
+    function assistedFeeLabel() {
+      return state.assistedSetupFeePaise == null ? '' : money(state.assistedSetupFeePaise);
+    }
+
+    function paymentBadge(v) {
+      if (v && v.razorpay_key_id) {
+        return { label: 'Instant Auto-Confirm Active', cls: 'border-emerald-200 bg-emerald-50 text-emerald-700' };
+      }
+      if (v && (v.upi_id || v.payment_mode === 'BOTH' || v.payment_mode === 'PAY_AT_VENUE')) {
+        return { label: 'Direct UPI / Pay-at-Venue Active', cls: 'border-sky-200 bg-sky-50 text-sky-700' };
+      }
+      return { label: 'Payment Setup Needed', cls: 'border-amber-200 bg-amber-50 text-amber-700' };
+    }
+
+    function assistedSetupUrl(v) {
+      var text = 'Hi EzziBook Team, I want Assisted Razorpay Gateway Setup (' + assistedFeeLabel() + ' one-time) for my venue ' + v.name + ' (' + v.venue_code + ').';
+      return 'https://wa.me/' + state.supportWhatsappNumber + '?text=' + encodeURIComponent(text);
     }
 
     function renderPlatformNotice(message) {
@@ -566,6 +606,14 @@
         if (livePrice != null && Number.isFinite(Number(livePrice))) {
           state.extraFacilityFeePaise = Number(livePrice);
         }
+        state.gstEnabled = !!(info && info.gst_enabled);
+        state.gstRatePercent = Number((info && info.gst_rate_percent) || 0);
+        state.gstInclusive = !!(info && info.gst_inclusive);
+        if (info && info.assisted_setup_fee_paise != null) {
+          state.assistedSetupFeePaise = Number(info.assisted_setup_fee_paise);
+        }
+        state.assistedSetupFeeInr = info && info.assisted_setup_fee_inr != null ? info.assisted_setup_fee_inr : null;
+        state.supportWhatsappNumber = String((info && info.whatsapp_support_number) || '').replace(/\D/g, '');
         renderPlatformNotice(info && info.notice_message ? info.notice_message : '');
         if (state.venues.length) renderVenues();
       } catch(err) {
@@ -1866,7 +1914,8 @@
     }
 
     function categoryBulkBar(group, venueId) {
-      if (state.isStaff) return '';
+      var active_count = group.items.filter(function(f){ return f.is_active !== false; }).length;
+      if (state.isStaff || active_count === 0) return '';
       var price = uniformValue(group.items, function(f){ return ((Number(f.price_per_slot_paise) || 0) / 100).toFixed(2); });
       var weekend = uniformValue(group.items, function(f){ return f.weekend_price == null ? '' : (Number(f.weekend_price) / 100).toFixed(2); });
       var duration = uniformValue(group.items, function(f){ return String(f.slot_duration_minutes || 60); });
@@ -1997,6 +2046,48 @@
       '</div>';
     }
 
+    function renderPaymentCard(v) {
+      var badge = paymentBadge(v);
+      var payAtVenue = v.payment_mode === 'BOTH' || v.payment_mode === 'PAY_AT_VENUE';
+      var assistedFee = assistedFeeLabel() || 'the live assisted setup fee';
+      var assistedGst = gstBreakdown(state.assistedSetupFeePaise || 0);
+      var assisted = v.razorpay_key_id ? '' :
+        '<div class="mt-3 rounded-xl border border-indigo-200 bg-indigo-50 p-3">' +
+          '<p class="break-words text-xs text-indigo-900">Don\'t have Razorpay yet? Get Assisted Razorpay KYC &amp; Webhook Setup for ' + esc(assistedFee) + ' (one-time) for instant 1-tap confirmation.</p>' +
+          (assistedGst ? '<p class="mt-1 break-words text-[11px] font-semibold text-indigo-800">' + esc(assistedGst) + '</p>' : '') +
+          '<a href="'+esc(assistedSetupUrl(v))+'" target="_blank" rel="noopener" class="mt-2 inline-block rounded-lg bg-indigo-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-800">Request Assisted Setup (' + esc(assistedFee) + ') -&gt;</a>' +
+        '</div>';
+      return '<details class="ezb-accordion rounded-xl border border-slate-200" data-payment-card="'+v.id+'">' +
+        '<summary class="ezb-summary"><span>Direct-to-Venue Payments (0% Commission)</span>' +
+          '<span class="ezb-count-badge whitespace-nowrap border '+badge.cls+'" data-payment-status>'+badge.label+'</span></summary>' +
+        '<div class="ezb-accordion-body">' +
+          '<p class="break-words text-xs text-slate-600">Customer payments settle 100% directly to you (0% commission to EzziBook). Connect your own Razorpay for 1-tap instant confirmation on Mobile &amp; Laptop—or start immediately with your UPI ID.</p>' +
+          '<form data-payment-form="'+v.id+'" class="mt-3 grid gap-3 lg:grid-cols-2">' +
+            '<div class="min-w-0 rounded-xl border border-slate-200 p-3">' +
+              '<p class="text-xs font-bold uppercase tracking-wide text-slate-700">Instant Auto-Confirm Gateway (Recommended — Venue\'s Own Razorpay)</p>' +
+              '<label class="mt-2 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">Venue Razorpay Key ID' +
+                '<input name="razorpay_key_id" value="'+esc(v.razorpay_key_id||'')+'" placeholder="rzp_live_... or rzp_test_..." maxlength="100" class="mt-1 w-full min-w-0 rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-normal normal-case tracking-normal text-slate-900"></label>' +
+              '<label class="mt-2 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">Venue Razorpay Key Secret' +
+                '<input name="razorpay_key_secret" type="password" autocomplete="new-password" placeholder="'+(v.has_razorpay_secret?'Saved — leave blank to keep':'rzp secret')+'" maxlength="200" class="mt-1 w-full min-w-0 rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-normal normal-case tracking-normal text-slate-900"></label>' +
+              assisted +
+            '</div>' +
+            '<div class="min-w-0 rounded-xl border border-slate-200 p-3">' +
+              '<p class="text-xs font-bold uppercase tracking-wide text-slate-700">Day-1 Direct UPI / Counter Fallback</p>' +
+              '<label class="mt-2 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">Venue UPI ID (VPA)' +
+                '<input name="upi_id" value="'+esc(v.upi_id||v.owner_upi_id||'')+'" placeholder="shaktisports@okicici" maxlength="100" class="mt-1 w-full min-w-0 rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-normal normal-case tracking-normal text-slate-900"></label>' +
+              '<label class="mt-2 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">Payee Display Name' +
+                '<input name="upi_payee_name" value="'+esc(v.upi_payee_name||v.name||'')+'" placeholder="Venue name shown in UPI apps" maxlength="100" class="mt-1 w-full min-w-0 rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-normal normal-case tracking-normal text-slate-900"></label>' +
+              '<label class="mt-3 flex items-start gap-2 text-xs text-slate-700"><input name="pay_at_venue" type="checkbox"'+(payAtVenue?' checked':'')+' class="mt-0.5">Also allow Pay at Venue (Cash / Counter)</label>' +
+              (state.venues.length >= 2
+                ? '<label class="mt-2 flex items-start gap-2 text-xs text-slate-700"><input name="apply_to_all" type="checkbox" class="mt-0.5">Also apply these payment settings to all my venues</label>'
+                : '') +
+              '<button type="submit" data-save-payment="'+v.id+'" class="mt-3 w-full rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-800">Save Payment Settings</button>' +
+            '</div>' +
+          '</form>' +
+        '</div>' +
+      '</details>';
+    }
+
     function renderVenues() {
       var el = $('venues-list');
       if (!state.venues.length) { el.innerHTML = '<div class="rounded-xl border border-dashed border-slate-300 p-8 text-center text-sm text-slate-500">No venues yet.</div>'; return; }
@@ -2044,6 +2135,7 @@
                 '<summary class="ezb-summary"><span>Photos &amp; House Rules</span><span class="ezb-count-badge whitespace-nowrap">'+photoCount+'/5 photos</span></summary>' +
                 '<div class="ezb-accordion-body">' + renderVenueExtras(v) + '</div>' +
               '</details>' +
+              renderPaymentCard(v) +
               '<details class="ezb-accordion rounded-xl border border-slate-200">' +
                 '<summary class="ezb-summary"><span>Counter Staff</span><span class="ezb-count-badge whitespace-nowrap">'+staffCount+' assigned</span></summary>' +
                 '<div class="ezb-accordion-body">' +
@@ -2470,6 +2562,33 @@
     });
 
     $('venues-list').addEventListener('submit', async function(e){
+      var paymentForm = e.target.closest('[data-payment-form]');
+      if (paymentForm) {
+        e.preventDefault();
+        var pfd = new FormData(paymentForm);
+        var razorpayId = String(pfd.get('razorpay_key_id') || '').trim() || null;
+        var upiId = String(pfd.get('upi_id') || '').trim() || null;
+        var payAtVenue = !!pfd.get('pay_at_venue');
+        var body = {
+          venue_id: Number(paymentForm.dataset.paymentForm),
+          razorpay_key_id: razorpayId,
+          razorpay_key_secret: String(pfd.get('razorpay_key_secret') || '').trim() || null,
+          upi_id: upiId,
+          upi_payee_name: String(pfd.get('upi_payee_name') || '').trim() || null,
+          payment_mode: payAtVenue ? (razorpayId || upiId ? 'BOTH' : 'PAY_AT_VENUE') : 'ONLINE_ONLY',
+          apply_to_all_venues: !!pfd.get('apply_to_all')
+        };
+        try {
+          var saved = await EZB.api('/api/v1/venues/payment-settings', {
+            method:'PATCH', body: JSON.stringify(body)
+          });
+          EZB.toast((saved.updated_count || 1) > 1
+            ? 'Payment settings saved for ' + saved.updated_count + ' venues.'
+            : 'Payment settings saved.', 'success');
+          await loadVenues();
+        } catch(err) { EZB.toast(err.message); }
+        return;
+      }
       var bulkForm = e.target.closest('[data-category-bulk]');
       if (bulkForm) {
         e.preventDefault();

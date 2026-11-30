@@ -57,11 +57,14 @@ from app.schemas.venue import (
     FollowUpLogOut,
     FollowUpSettingsUpdate,
     FollowUpsOut,
+    PaymentSettingsUpdateOut,
     ScheduleAlertOut,
     ScheduleOverviewOut,
     UnblockRangeOut,
     UpcomingHolidayOut,
     VenueCreate,
+    VenueOut,
+    VenuePaymentSettingsUpdate,
     VenuePresetCategoryOut,
     VenuePresetOut,
     VenueStaffCreate,
@@ -78,7 +81,7 @@ from app.services.pricing_service import (
     get_current_pricing,
     venue_fee_and_quota,
 )
-from app.services import auth_service, staff_service, subscription_service
+from app.services import auth_service, invoice_service, staff_service, subscription_service
 
 
 OWNER_REGISTRATION_PURPOSE = "owner_venue_registration"
@@ -93,6 +96,7 @@ BOOKING_MODE_TO_PAYMENT_MODE: dict[str, str] = {
     "BOTH": "BOTH",
 }
 PAYOUT_MODE_OWNER_UPI = "owner_upi_manual"
+PAYOUT_MODE_GATEWAY_DIRECT = "gateway_direct"
 WHATSAPP_DEFAULT_COUNTRY_CODE = "91"
 FOLLOWUP_DEFAULT_RECALL_DAYS = 15
 FOLLOWUP_DEFAULT_SNOOZE_DAYS = 7
@@ -141,6 +145,56 @@ def _clean_optional(value: str | None) -> str | None:
         return None
     cleaned = value.strip()
     return cleaned or None
+
+
+DIRECT_PAYMENT_FIELDS: tuple[str, ...] = (
+    "razorpay_account_id",
+    "razorpay_key_id",
+    "razorpay_key_secret",
+    "upi_id",
+    "upi_payee_name",
+    "payment_mode",
+)
+
+
+def _normalize_direct_payment_fields(data: dict[str, Any]) -> dict[str, Any]:
+    """Trim credentials and drop blank secrets so existing ones are preserved."""
+    cleaned = dict(data)
+    for field in ("razorpay_account_id", "razorpay_key_id", "upi_id", "upi_payee_name"):
+        if field in cleaned:
+            cleaned[field] = _clean_optional(cleaned[field])
+    if "razorpay_key_secret" in cleaned:
+        secret = _clean_optional(cleaned["razorpay_key_secret"])
+        if secret is None:
+            cleaned.pop("razorpay_key_secret")
+        else:
+            cleaned["razorpay_key_secret"] = secret
+    if "payment_mode" in cleaned and cleaned["payment_mode"] is None:
+        cleaned.pop("payment_mode")
+    return cleaned
+
+
+def _sync_legacy_payment_fields(venue: Venue, changed: dict[str, Any]) -> None:
+    """Keep the existing booking/payout paths in step with the new settings."""
+    if "razorpay_account_id" in changed:
+        venue.gateway_linked_account_id = changed["razorpay_account_id"]
+    if "upi_id" in changed:
+        venue.owner_upi_id = changed["upi_id"]
+    if "upi_id" in changed or "razorpay_key_id" in changed:
+        key_id = changed.get("razorpay_key_id", venue.razorpay_key_id)
+        upi_id = changed.get("upi_id", venue.upi_id)
+        venue.payout_mode = (
+            PAYOUT_MODE_OWNER_UPI if upi_id and not key_id else PAYOUT_MODE_GATEWAY_DIRECT
+        )
+
+
+def _apply_direct_payment_fields(venue: Venue, data: dict[str, Any]) -> None:
+    """Apply normalized direct-payment fields without clearing a blank secret."""
+    cleaned = _normalize_direct_payment_fields(data)
+    for field in DIRECT_PAYMENT_FIELDS:
+        if field in cleaned:
+            setattr(venue, field, cleaned[field])
+    _sync_legacy_payment_fields(venue, cleaned)
 
 
 # Predefined guided-onboarding catalog: (category, default unit prefix, slot minutes).
@@ -753,8 +807,17 @@ def create_venue(db: Session, owner: User, payload: VenueCreate) -> Venue:
         is_verified=False,
         contact_phone=contact_phone,
         payout_mode=payload.payout_mode,
-        gateway_linked_account_id=_clean_optional(payload.gateway_linked_account_id),
-        owner_upi_id=owner_upi_id,
+        gateway_linked_account_id=_clean_optional(
+            getattr(payload, "razorpay_account_id", None)
+        )
+        or _clean_optional(payload.gateway_linked_account_id),
+        owner_upi_id=_clean_optional(getattr(payload, "upi_id", None)) or owner_upi_id,
+        razorpay_account_id=_clean_optional(getattr(payload, "razorpay_account_id", None)),
+        razorpay_key_id=_clean_optional(getattr(payload, "razorpay_key_id", None)),
+        razorpay_key_secret=_clean_optional(getattr(payload, "razorpay_key_secret", None)),
+        upi_id=_clean_optional(getattr(payload, "upi_id", None)),
+        upi_payee_name=_clean_optional(getattr(payload, "upi_payee_name", None)),
+        payment_mode=getattr(payload, "payment_mode", "BOTH") or "BOTH",
         is_paid_active=False,
         included_facilities_quota=included_quota,
         paid_extra_facilities=0,
@@ -791,9 +854,21 @@ def update_venue(db: Session, owner: User, venue_id: int, payload: VenueUpdate) 
         "business_category",
         "registration_number",
         "house_rules",
+        "razorpay_account_id",
+        "razorpay_key_id",
+        "upi_id",
+        "upi_payee_name",
     ):
         if field_name in data:
             data[field_name] = _clean_optional(data[field_name])
+
+    # A blank secret in the owner form means "keep the saved secret".
+    if "razorpay_key_secret" in data:
+        secret = _clean_optional(data["razorpay_key_secret"])
+        if secret is None:
+            data.pop("razorpay_key_secret")
+        else:
+            data["razorpay_key_secret"] = secret
 
     if "photos_json" in data:
         photos = data["photos_json"] or []
@@ -807,8 +882,19 @@ def update_venue(db: Session, owner: User, venue_id: int, payload: VenueUpdate) 
     if "contact_phone" in data:
         data["contact_phone"] = _clean_optional(data["contact_phone"]) or owner.phone
 
+    if "upi_id" in data and "owner_upi_id" not in data:
+        data["owner_upi_id"] = data["upi_id"]
+    if "razorpay_account_id" in data and "gateway_linked_account_id" not in data:
+        data["gateway_linked_account_id"] = data["razorpay_account_id"]
+    if "payout_mode" not in data and ("upi_id" in data or "razorpay_key_id" in data):
+        key_id = data.get("razorpay_key_id", venue.razorpay_key_id)
+        upi_id = data.get("upi_id", venue.upi_id)
+        data["payout_mode"] = (
+            PAYOUT_MODE_OWNER_UPI if upi_id and not key_id else PAYOUT_MODE_GATEWAY_DIRECT
+        )
+
     merged_mode = data.get("payout_mode", venue.payout_mode)
-    merged_upi_id = data.get("owner_upi_id", venue.owner_upi_id)
+    merged_upi_id = data.get("owner_upi_id", data.get("upi_id", venue.upi_id))
     _validate_payout_settings(merged_mode, merged_upi_id)
 
     requested_contact = data.get("contact_phone")
@@ -840,6 +926,37 @@ def update_venue(db: Session, owner: User, venue_id: int, payload: VenueUpdate) 
     db.commit()
     db.refresh(venue)
     return venue
+
+
+def apply_payment_settings(
+    db: Session, owner: User, payload: VenuePaymentSettingsUpdate
+) -> PaymentSettingsUpdateOut:
+    """Save one venue's payment settings and optionally copy them to all venues."""
+    _require_owner(owner)
+    if payload.apply_to_all_venues:
+        venues = list(
+            db.execute(
+                select(Venue).where(Venue.owner_id == owner.id).order_by(Venue.id)
+            ).scalars().all()
+        )
+    else:
+        venues = [_get_owned_venue(db=db, owner=owner, venue_id=payload.venue_id)]
+
+    data = payload.model_dump(
+        exclude_unset=True,
+        exclude={"venue_id", "apply_to_all_venues"},
+    )
+    cleaned = _normalize_direct_payment_fields(data)
+    for venue in venues:
+        _apply_direct_payment_fields(venue, cleaned)
+    db.add_all(venues)
+    db.commit()
+    for venue in venues:
+        db.refresh(venue)
+    return PaymentSettingsUpdateOut(
+        updated_count=len(venues),
+        venues=[VenueOut.model_validate(venue, from_attributes=True) for venue in venues],
+    )
 
 
 def initiate_venue_registration_payment(
@@ -1318,6 +1435,11 @@ def verify_quota_unlock(
     locked_venue.max_facilities = _quota_limit(locked_venue) + 1
     db.add(payment)
     db.add(locked_venue)
+    # A verified payment always produces exactly one platform invoice. The
+    # invoice shares this transaction, so a failed issue rolls back the unlock.
+    invoice_service.auto_invoice_for_quota_unlock(
+        db, payment.id, locked_venue, owner, int(payment.amount_paise)
+    )
     db.commit()
     return {
         "status": "unlocked",

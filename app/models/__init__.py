@@ -1,4 +1,5 @@
 ﻿from app.models.booking import Booking, BookingParticipant, RefundDispute
+from app.models.platform_invoice import PlatformInvoice, PlatformInvoiceSequence
 from app.models.slot import Slot
 from app.models.user import OTPCode, User
 from app.models.venue import (
@@ -23,6 +24,8 @@ __all__ = [
     "FacilityScheduleLog",
     "PaymentTransaction",
     "PlatformPricingPlan",
+    "PlatformInvoice",
+    "PlatformInvoiceSequence",
     "Slot",
     "AdminAuditLog",
     "VenueStaff",

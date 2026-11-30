@@ -25,6 +25,9 @@ def ensure_schema(bind: Engine) -> None:
     # Create_all also creates the new facility_schedule_logs audit table; existing
     # tables are never dropped or rewritten, so schedule history stays intact.
     Base.metadata.create_all(bind=bind)
+    # GST columns must be added with their defaults before the generic compiler
+    # loop, so old pricing rows receive usable values on an existing database.
+    _ensure_gst_columns(bind)
     # New follow-up columns on venues (followup_recall_days,
     # followup_templates_json) and the customer_followup_logs table are handled
     # by the non-destructive create_all / ADD COLUMN IF NOT EXISTS loop below.
@@ -40,10 +43,49 @@ def ensure_schema(bind: Engine) -> None:
                     text(f"ALTER TABLE {table.name} ADD COLUMN IF NOT EXISTS {definition}")
                 )
     _ensure_onboarding_columns(bind)
+    _ensure_direct_payment_columns(bind)
     _ensure_unique_phone_index(bind, inspector)
     _ensure_indexes(bind)
     _widen_participant_status(bind)
     _backfill_booking_slot_times(bind)
+
+
+def _ensure_gst_columns(bind: Engine) -> None:
+    """Add Rule 46 pricing columns non-destructively with usable defaults.
+
+    Runs before the generic ADD COLUMN loop so existing installations get the
+    defaults below instead of NULL tax rates. No column is ever dropped.
+    """
+    statements: tuple[str, ...] = (
+        "ALTER TABLE platform_pricing_plans ADD COLUMN IF NOT EXISTS gst_enabled BOOLEAN DEFAULT FALSE",
+        "ALTER TABLE platform_pricing_plans ADD COLUMN IF NOT EXISTS supplier_legal_name VARCHAR(200)",
+        "ALTER TABLE platform_pricing_plans ADD COLUMN IF NOT EXISTS supplier_trade_name VARCHAR(200)",
+        "ALTER TABLE platform_pricing_plans ADD COLUMN IF NOT EXISTS supplier_gstin VARCHAR(15)",
+        "ALTER TABLE platform_pricing_plans ADD COLUMN IF NOT EXISTS supplier_address VARCHAR(500)",
+        "ALTER TABLE platform_pricing_plans ADD COLUMN IF NOT EXISTS supplier_state_code VARCHAR(2) DEFAULT '27'",
+        "ALTER TABLE platform_pricing_plans ADD COLUMN IF NOT EXISTS sac_code VARCHAR(20) DEFAULT '998315'",
+        "ALTER TABLE platform_pricing_plans ADD COLUMN IF NOT EXISTS gst_rate_percent NUMERIC(5, 2) DEFAULT 18.00",
+        "ALTER TABLE platform_pricing_plans ADD COLUMN IF NOT EXISTS gst_inclusive BOOLEAN DEFAULT FALSE",
+        "ALTER TABLE platform_pricing_plans ADD COLUMN IF NOT EXISTS invoice_prefix VARCHAR(5) DEFAULT 'EZB'",
+        "ALTER TABLE platform_pricing_plans ADD COLUMN IF NOT EXISTS assisted_setup_fee_inr NUMERIC(12, 2) DEFAULT 1000.00",
+        "UPDATE platform_pricing_plans SET gst_enabled = FALSE WHERE gst_enabled IS NULL",
+        "UPDATE platform_pricing_plans SET gst_inclusive = FALSE WHERE gst_inclusive IS NULL",
+        "UPDATE platform_pricing_plans SET supplier_state_code = '27' WHERE supplier_state_code IS NULL",
+        "UPDATE platform_pricing_plans SET sac_code = '998315' WHERE sac_code IS NULL",
+        "UPDATE platform_pricing_plans SET gst_rate_percent = 18.00 WHERE gst_rate_percent IS NULL",
+        "UPDATE platform_pricing_plans SET invoice_prefix = 'EZB' WHERE invoice_prefix IS NULL",
+        "UPDATE platform_pricing_plans SET assisted_setup_fee_inr = 1000.00 WHERE assisted_setup_fee_inr IS NULL",
+        "ALTER TABLE platform_pricing_plans ALTER COLUMN gst_enabled SET NOT NULL",
+        "ALTER TABLE platform_pricing_plans ALTER COLUMN gst_inclusive SET NOT NULL",
+        "ALTER TABLE platform_pricing_plans ALTER COLUMN supplier_state_code SET NOT NULL",
+        "ALTER TABLE platform_pricing_plans ALTER COLUMN sac_code SET NOT NULL",
+        "ALTER TABLE platform_pricing_plans ALTER COLUMN gst_rate_percent SET NOT NULL",
+        "ALTER TABLE platform_pricing_plans ALTER COLUMN invoice_prefix SET NOT NULL",
+        "ALTER TABLE platform_pricing_plans ALTER COLUMN assisted_setup_fee_inr SET NOT NULL",
+    )
+    with bind.begin() as connection:
+        for statement in statements:
+            connection.execute(text(statement))
 
 
 def _ensure_onboarding_columns(bind: Engine) -> None:
@@ -60,6 +102,26 @@ def _ensure_onboarding_columns(bind: Engine) -> None:
         "ALTER TABLE venues ADD COLUMN IF NOT EXISTS max_facilities INTEGER DEFAULT 3",
         "ALTER TABLE facilities ADD COLUMN IF NOT EXISTS category VARCHAR(80)",
         "ALTER TABLE bookings ADD COLUMN IF NOT EXISTS cart_group_code VARCHAR(24)",
+    )
+    with bind.begin() as connection:
+        for statement in statements:
+            connection.execute(text(statement))
+
+
+def _ensure_direct_payment_columns(bind: Engine) -> None:
+    """Add direct-to-venue payment columns without touching existing venue rows.
+
+    The generic ADD COLUMN loop above covers model columns; these explicit
+    statements keep the upgrade path obvious for production databases that were
+    created before venues held their own gateway credentials.
+    """
+    statements: tuple[str, ...] = (
+        "ALTER TABLE venues ADD COLUMN IF NOT EXISTS razorpay_account_id VARCHAR(100)",
+        "ALTER TABLE venues ADD COLUMN IF NOT EXISTS razorpay_key_id VARCHAR(100)",
+        "ALTER TABLE venues ADD COLUMN IF NOT EXISTS razorpay_key_secret VARCHAR(200)",
+        "ALTER TABLE venues ADD COLUMN IF NOT EXISTS upi_id VARCHAR(100)",
+        "ALTER TABLE venues ADD COLUMN IF NOT EXISTS upi_payee_name VARCHAR(100)",
+        "ALTER TABLE venues ADD COLUMN IF NOT EXISTS payment_mode VARCHAR(20) DEFAULT 'BOTH'",
     )
     with bind.begin() as connection:
         for statement in statements:

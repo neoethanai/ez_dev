@@ -24,6 +24,7 @@ from app.schemas.venue import (
     FollowUpSettingsUpdate,
     FollowUpsOut,
     PaymentOrderOut,
+    PaymentSettingsUpdateOut,
     PublicVenueOut,
     QuotaUnlockVerify,
     ScheduleAlertOut,
@@ -32,6 +33,7 @@ from app.schemas.venue import (
     UnblockRangeRequest,
     VenueCreate,
     VenueOut,
+    VenuePaymentSettingsUpdate,
     VenuePhotoOut,
     VenuePresetOut,
     VenueUpdate,
@@ -233,6 +235,20 @@ api_v1_router = APIRouter(prefix="/api/v1", tags=["venues"])
 def venue_presets() -> list[VenuePresetOut]:
     """Structured venue types and categories for the guided owner wizard."""
     return venue_service.venue_presets()
+
+
+@api_v1_router.patch(
+    "/venues/payment-settings", response_model=PaymentSettingsUpdateOut
+)
+def update_payment_settings(
+    payload: VenuePaymentSettingsUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> PaymentSettingsUpdateOut:
+    """Save direct-to-venue credentials for one venue or every owned venue."""
+    return venue_service.apply_payment_settings(
+        db=db, owner=current_user, payload=payload
+    )
 
 
 @api_v1_router.get("/public/pricing", response_model=PublicPricingOut)

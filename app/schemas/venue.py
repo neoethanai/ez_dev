@@ -50,6 +50,16 @@ def _validate_google_maps_url(value: str | None) -> str | None:
     return cleaned or None
 
 
+def _validate_razorpay_key_id(value: str | None) -> str | None:
+    """Accept only a venue-owned live/test key id, never a secret."""
+    cleaned = value.strip() if value is not None else ""
+    if not cleaned:
+        return None
+    if not cleaned.startswith(("rzp_live_", "rzp_test_")):
+        raise ValueError("Razorpay Key ID must start with rzp_live_ or rzp_test_")
+    return cleaned
+
+
 class ConsentRequest(BaseModel):
     privacy_policy_version: str = "v1.0"
 
@@ -70,10 +80,20 @@ class VenueCreate(BaseModel):
     payout_mode: PayoutMode = "gateway_direct"
     gateway_linked_account_id: str | None = Field(default=None, max_length=100)
     owner_upi_id: str | None = Field(default=None, max_length=100)
+    razorpay_account_id: str | None = Field(default=None, max_length=100)
+    razorpay_key_id: str | None = Field(default=None, max_length=100)
+    razorpay_key_secret: str | None = Field(default=None, max_length=200)
+    upi_id: str | None = Field(default=None, max_length=100)
+    upi_payee_name: str | None = Field(default=None, max_length=100)
+    payment_mode: PaymentMode = "BOTH"
 
     @field_validator("google_maps_url")
     def validate_maps_url(cls, value: str | None) -> str | None:
         return _validate_google_maps_url(value)
+
+    @field_validator("razorpay_key_id")
+    def validate_key_id(cls, value: str | None) -> str | None:
+        return _validate_razorpay_key_id(value)
 
 
 class ContactOTPRequest(BaseModel):
@@ -97,10 +117,21 @@ class VenueUpdate(BaseModel):
     payout_mode: PayoutMode | None = None
     gateway_linked_account_id: str | None = Field(default=None, max_length=100)
     owner_upi_id: str | None = Field(default=None, max_length=100)
+    razorpay_account_id: str | None = Field(default=None, max_length=100)
+    razorpay_key_id: str | None = Field(default=None, max_length=100)
+    # Blank keeps the stored secret; only a non-empty value replaces it.
+    razorpay_key_secret: str | None = Field(default=None, max_length=200)
+    upi_id: str | None = Field(default=None, max_length=100)
+    upi_payee_name: str | None = Field(default=None, max_length=100)
+    payment_mode: PaymentMode | None = None
 
     @field_validator("google_maps_url")
     def validate_maps_url(cls, value: str | None) -> str | None:
         return _validate_google_maps_url(value)
+
+    @field_validator("razorpay_key_id")
+    def validate_key_id(cls, value: str | None) -> str | None:
+        return _validate_razorpay_key_id(value)
 
 
 class VenueOut(BaseModel):
@@ -127,7 +158,40 @@ class VenueOut(BaseModel):
     payout_mode: str
     gateway_linked_account_id: str | None
     owner_upi_id: str | None
+    razorpay_account_id: str | None = None
+    razorpay_key_id: str | None = None
+    # Never expose the secret itself; this boolean is safe for owner GETs.
+    has_razorpay_secret: bool = False
+    upi_id: str | None = None
+    upi_payee_name: str | None = None
+    payment_mode: str = "BOTH"
     owner_cancellation_count: int = 0
+
+
+class VenuePaymentSettingsUpdate(BaseModel):
+    """Direct-to-venue payment settings, optionally copied to every owned venue.
+
+    A blank/null `razorpay_key_secret` preserves the stored secret; credentials
+    are only ever replaced by a non-empty value.
+    """
+
+    venue_id: int
+    razorpay_account_id: str | None = Field(default=None, max_length=100)
+    razorpay_key_id: str | None = Field(default=None, max_length=100)
+    razorpay_key_secret: str | None = Field(default=None, max_length=200)
+    upi_id: str | None = Field(default=None, max_length=100)
+    upi_payee_name: str | None = Field(default=None, max_length=100)
+    payment_mode: PaymentMode = "BOTH"
+    apply_to_all_venues: bool = False
+
+    @field_validator("razorpay_key_id")
+    def validate_key_id(cls, value: str | None) -> str | None:
+        return _validate_razorpay_key_id(value)
+
+
+class PaymentSettingsUpdateOut(BaseModel):
+    updated_count: int
+    venues: list[VenueOut] = Field(default_factory=list)
 
 
 class FacilityCreate(BaseModel):

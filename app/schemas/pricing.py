@@ -1,12 +1,93 @@
+import re
 from datetime import datetime
+from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.schemas.subscription import SoloPlanOut
 
+_GSTIN_FORMAT = re.compile(r"^[0-9]{2}[0-9A-Z]{13}$")
+_STATE_CODE_FORMAT = re.compile(r"^[0-9]{2}$")
+_INVOICE_PREFIX_FORMAT = re.compile(r"^[A-Z0-9]{1,5}$")
 
-class PricingPlanOut(BaseModel):
+
+class PricingGstFieldsMixin(BaseModel):
+    """Super-Admin controlled Rule 46 supplier configuration."""
+
+    gst_enabled: bool = False
+    supplier_legal_name: str | None = Field(default=None, max_length=200)
+    supplier_trade_name: str | None = Field(default=None, max_length=200)
+    supplier_gstin: str | None = Field(default=None, max_length=15)
+    supplier_address: str | None = Field(default=None, max_length=500)
+    supplier_state_code: str | None = Field(default=None, max_length=2)
+    sac_code: str = Field(default="998315", max_length=20)
+    gst_rate_percent: Decimal = Field(default=Decimal("18.00"), ge=0, le=100)
+    gst_inclusive: bool = False
+    invoice_prefix: str = Field(default="EZB", max_length=5)
+    assisted_setup_fee_inr: Decimal = Field(default=Decimal("1000.00"), ge=0)
+
+    @field_validator("supplier_gstin", "supplier_trade_name", mode="before")
+    @classmethod
+    def _normalise_optional_text(cls, value: object) -> object:
+        if isinstance(value, str):
+            cleaned = value.strip()
+            return cleaned or None
+        return value
+
+    @field_validator("supplier_gstin")
+    @classmethod
+    def _validate_gstin(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalised = value.upper()
+        if _GSTIN_FORMAT.fullmatch(normalised) is None:
+            raise ValueError("supplier_gstin must be 15 uppercase alphanumeric characters")
+        return normalised
+
+    @field_validator("supplier_state_code", mode="before")
+    @classmethod
+    def _normalise_state_code(cls, value: object) -> object:
+        if isinstance(value, str):
+            cleaned = value.strip()
+            return cleaned or None
+        return value
+
+    @field_validator("supplier_state_code")
+    @classmethod
+    def _validate_state_code(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if _STATE_CODE_FORMAT.fullmatch(value) is None:
+            raise ValueError("supplier_state_code must be a 2-digit Indian GST state code")
+        return value
+
+    @field_validator("invoice_prefix", mode="before")
+    @classmethod
+    def _normalise_prefix(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip().upper()
+        return value
+
+    @field_validator("invoice_prefix")
+    @classmethod
+    def _validate_prefix(cls, value: str) -> str:
+        if _INVOICE_PREFIX_FORMAT.fullmatch(value) is None:
+            raise ValueError("invoice_prefix must be 1-5 uppercase alphanumeric characters")
+        return value
+
+    @model_validator(mode="after")
+    def _derive_supplier_state_code(self) -> "PricingGstFieldsMixin":
+        # A GSTIN's first two digits are the supplier's state code; only use
+        # them when Super Admin has not explicitly chosen a state code.
+        if not self.supplier_state_code and self.supplier_gstin:
+            self.supplier_state_code = self.supplier_gstin[:2]
+        if not self.supplier_state_code:
+            self.supplier_state_code = "27"
+        return self
+
+
+class PricingPlanOut(PricingGstFieldsMixin):
     id: int
     first_venue_paise: int
     first_venue_included_facilities: int
@@ -17,8 +98,13 @@ class PricingPlanOut(BaseModel):
     notice_message: str | None = None
     is_active: bool
 
+    @field_validator("supplier_state_code", mode="before")
+    @classmethod
+    def _default_state_code(cls, value: object) -> object:
+        return value or "27"
 
-class PricingPlanCreate(BaseModel):
+
+class PricingPlanCreate(PricingGstFieldsMixin):
     effective_mode: Literal["immediate", "scheduled"]
     effective_from: datetime | None = None
     notice_message: str | None = Field(default=None, max_length=300)
@@ -39,6 +125,14 @@ class PublicPricingOut(BaseModel):
     additional_venue_paise: int
     effective_from: datetime
     notice_message: str | None = None
+    # wa.me destination digits used by owner support CTAs; never a secret.
+    whatsapp_support_number: str | None = None
+    # Live GST settings drive the owner-side tax breakdown without hardcoding rates.
+    gst_enabled: bool = False
+    gst_rate_percent: Decimal = Decimal("0.00")
+    gst_inclusive: bool = False
+    assisted_setup_fee_inr: Decimal = Decimal("1000.00")
+    assisted_setup_fee_paise: int = 100000
 
 
 class PricingOverviewOut(BaseModel):

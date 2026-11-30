@@ -36,6 +36,16 @@ class Venue(Base):
     )
     gateway_linked_account_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
     owner_upi_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    # Direct-to-venue payments: customer money settles into the venue's own account.
+    razorpay_account_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    razorpay_key_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    # Secret is stored for gateway signature verification but never serialized on GET.
+    razorpay_key_secret: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    upi_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    upi_payee_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    payment_mode: Mapped[str] = mapped_column(
+        String(20), default="BOTH", server_default="BOTH", nullable=False
+    )
     is_paid_active: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     suspension_reason: Mapped[str | None] = mapped_column(String(300), nullable=True)
     included_facilities_quota: Mapped[int] = mapped_column(
@@ -57,6 +67,11 @@ class Venue(Base):
     # JSON-encoded overrides for the four follow-up message templates. NULL means defaults.
     followup_templates_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    @property
+    def has_razorpay_secret(self) -> bool:
+        """Expose only the presence of the secret, never its plaintext value."""
+        return bool((self.razorpay_key_secret or "").strip())
 
 
 class Facility(Base):
@@ -125,6 +140,34 @@ class PlatformPricingPlan(Base):
     notice_message: Mapped[str | None] = mapped_column(String(300), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    # Rule 46 GST configuration. Every value is Super-Admin editable; invoice
+    # rendering and tax maths read these columns instead of hardcoded constants.
+    gst_enabled: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+    supplier_legal_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    supplier_trade_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    supplier_gstin: Mapped[str | None] = mapped_column(String(15), nullable=True)
+    supplier_address: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    supplier_state_code: Mapped[str] = mapped_column(
+        String(2), default="27", server_default="27", nullable=False
+    )
+    sac_code: Mapped[str] = mapped_column(
+        String(20), default="998315", server_default="998315", nullable=False
+    )
+    gst_rate_percent: Mapped[Decimal] = mapped_column(
+        Numeric(5, 2), default=Decimal("18.00"), server_default="18.00", nullable=False
+    )
+    gst_inclusive: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+    invoice_prefix: Mapped[str] = mapped_column(
+        String(5), default="EZB", server_default="EZB", nullable=False
+    )
+    assisted_setup_fee_inr: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2), default=Decimal("1000.00"), server_default="1000.00", nullable=False
+    )
 
 
 class PaymentTransaction(Base):

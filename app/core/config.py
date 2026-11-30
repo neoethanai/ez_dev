@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     RAZORPAY_API_URL: str = "https://api.razorpay.com/v1"
     UPI_ID: str = ""
     WHATSAPP_SUPPORT_URL: str = ""
+    # Digits (with country code) used by public pricing for owner support links.
+    WHATSAPP_SUPPORT_NUMBER: str = ""
 
 
 settings = Settings()

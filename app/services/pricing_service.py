@@ -1,10 +1,13 @@
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from decimal import Decimal, ROUND_HALF_UP
 
 from fastapi import HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.models.user import User, utc_now
 from app.models.venue import Facility, PlatformPricingPlan, Venue
 from app.schemas.pricing import (
@@ -88,6 +91,30 @@ def get_pricing_snapshot(db: Session) -> PricingSnapshot:
     return PricingSnapshot(current=get_current_pricing(db), upcoming=get_upcoming_pricing(db))
 
 
+def support_whatsapp_number() -> str | None:
+    """Return wa.me digits from config, tolerating a full support URL."""
+    raw = (
+        settings.WHATSAPP_SUPPORT_NUMBER
+        or settings.WHATSAPP_SUPPORT_URL
+        or settings.WHATSAPP_BUSINESS_NUMBER
+    )
+    if not raw:
+        return None
+    url_match = re.search(r"wa\.me/(\d{8,15})", raw)
+    digits = url_match.group(1) if url_match else "".join(char for char in raw if char.isdigit())
+    if len(digits) == 10:
+        digits = "91" + digits
+    elif len(digits) == 11 and digits.startswith("0"):
+        digits = "91" + digits[1:]
+    return digits or None
+
+
+def rupees_to_paise(value: Decimal | int | str) -> int:
+    """Convert a rupee amount to integer paise with half-up rounding."""
+    amount = value if isinstance(value, Decimal) else Decimal(str(value))
+    return int((amount * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
 def get_public_pricing(db: Session) -> PublicPricingOut:
     """Expose the active plan's prices and the latest Super-Admin notice publicly."""
     snapshot = get_pricing_snapshot(db)
@@ -107,6 +134,12 @@ def get_public_pricing(db: Session) -> PublicPricingOut:
         additional_venue_paise=current.additional_venue_paise,
         effective_from=current.effective_from,
         notice_message=latest_notice.notice_message if latest_notice is not None else None,
+        whatsapp_support_number=support_whatsapp_number(),
+        gst_enabled=bool(current.gst_enabled),
+        gst_rate_percent=current.gst_rate_percent,
+        gst_inclusive=bool(current.gst_inclusive),
+        assisted_setup_fee_inr=current.assisted_setup_fee_inr,
+        assisted_setup_fee_paise=rupees_to_paise(current.assisted_setup_fee_inr),
     )
 
 
