@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 import logging
 import secrets
 from datetime import date, datetime, time, timedelta
@@ -5,6 +7,7 @@ from typing import Any
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
+import httpx
 from fastapi import HTTPException, status
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -42,6 +45,13 @@ from app.schemas.booking import (
     WalkInBookingRequest,
 )
 from app.schemas.cart import CartBookingCreate, CartBookingOut
+from app.schemas.payment import (
+    ClaimUpiIn,
+    OwnerPaymentVerifyIn,
+    PaymentVerificationOut,
+    RazorpayOrderOut,
+    RazorpayVerifyIn,
+)
 from app.services import staff_service, whatsapp_service
 
 SLOT_BOOKING_PURPOSE = "slot_booking"
@@ -49,6 +59,8 @@ RESCHEDULE_TOPUP_PURPOSE = "slot_reschedule_topup"
 IST_TIMEZONE = ZoneInfo("Asia/Kolkata")
 CUSTOMER_ACTION_CUTOFF_HOURS = 2
 RESERVATION_HOLD_MINUTES = 10
+UPI_CLAIM_HOLD_MINUTES = 30
+PAYMENT_CLAIMED_STATUS = "PAYMENT_CLAIMED"
 PAYOUT_MODE_GATEWAY_DIRECT = "gateway_direct"
 PAYOUT_MODE_OWNER_UPI = "owner_upi_manual"
 QR_PAYLOAD_PREFIX = "EZZIBOOK"
@@ -158,7 +170,9 @@ def _generate_booking_code(db: Session) -> str:
 
 def _generate_gateway_order_id(db: Session) -> str:
     for _ in range(10):
-        order_id = f"order_{secrets.token_hex(8)}"
+        # Local reservation ids are deliberately distinct from Razorpay order ids
+        # so checkout can tell whether a gateway order has already been created.
+        order_id = f"ezbkorder_{secrets.token_hex(8)}"
         exists = db.execute(
             select(PaymentTransaction.id).where(PaymentTransaction.gateway_order_id == order_id)
         ).first()
@@ -191,6 +205,47 @@ def build_owner_upi_link(venue: Venue, amount_paise: int, booking_code: str) -> 
         f"&cu=INR"
         f"&tn={quote(booking_code, safe='')}"
     )
+
+
+def public_payment_options(
+    venue: Venue | None, facilities: list[Facility] | None = None
+) -> dict[str, Any]:
+    """Return only customer-safe payment capabilities; never return a secret."""
+    if venue is None:
+        return {
+            "has_razorpay": False,
+            "razorpay_key_id": None,
+            "upi_id": None,
+            "upi_payee_name": None,
+            "allow_pay_at_venue": False,
+        }
+    has_razorpay = bool(
+        (venue.razorpay_key_id or "").strip() and (venue.razorpay_key_secret or "").strip()
+    )
+    modes = (
+        {getattr(item, "payment_mode", "BOTH") or "BOTH" for item in facilities}
+        if facilities
+        else {getattr(venue, "payment_mode", "BOTH") or "BOTH"}
+    )
+    return {
+        "has_razorpay": has_razorpay,
+        "razorpay_key_id": venue.razorpay_key_id if has_razorpay else None,
+        "upi_id": (venue.upi_id or "").strip() or None,
+        "upi_payee_name": (venue.upi_payee_name or "").strip() or None,
+        "allow_pay_at_venue": bool(modes & {"BOTH", "PAY_AT_VENUE"}),
+    }
+
+
+def verify_razorpay_signature(
+    key_secret: str, order_id: str, payment_id: str, signature: str
+) -> bool:
+    """Compare the gateway's HMAC-SHA256 signature in constant time (mockable)."""
+    expected = hmac.new(
+        key_secret.encode("utf-8"),
+        f"{order_id}|{payment_id}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return hmac.compare_digest(expected, signature)
 
 
 def _to_out(db: Session, booking: Booking) -> BookingOut:
@@ -249,6 +304,9 @@ def _to_out(db: Session, booking: Booking) -> BookingOut:
         status=booking.status,
         payment_method=getattr(booking, "payment_method", "ONLINE") or "ONLINE",
         payment_status=getattr(booking, "payment_status", "PAID") or "PAID",
+        upi_utr=getattr(booking, "upi_utr", None),
+        payment_claimed_at=getattr(booking, "payment_claimed_at", None),
+        **public_payment_options(venue),
         gateway_order_id=gateway_order_id,
         confirmation_sent_via=booking.confirmation_sent_via,
         payout_mode=payout_mode,
@@ -291,7 +349,10 @@ def release_expired_reservations(db: Session) -> int:
     for slot in expired_slots:
         pending = db.execute(
             select(Booking)
-            .where(Booking.slot_id == slot.id, Booking.status == "pending_payment")
+            .where(
+                Booking.slot_id == slot.id,
+                Booking.status.in_(["pending_payment", PAYMENT_CLAIMED_STATUS]),
+            )
             .with_for_update()
         ).scalars().first()
         if pending is not None:
@@ -300,7 +361,15 @@ def release_expired_reservations(db: Session) -> int:
                 if payment is not None and payment.status == "created":
                     payment.status = "expired"
                     db.add(payment)
-            db.delete(pending)
+            if pending.status == PAYMENT_CLAIMED_STATUS:
+                # An unapproved UPI claim must not keep the court blocked forever.
+                pending.status = "CANCELLED"
+                pending.payment_status = "CANCELLED"
+                pending.cancelled_by = "SYSTEM"
+                pending.cancellation_reason = "UPI payment claim expired"
+                db.add(pending)
+            else:
+                db.delete(pending)
         slot.status = "available"
         slot.reserved_until = None
         db.add(slot)
@@ -729,6 +798,360 @@ def create_cart_booking(
         payment_method=payment_method,
         payment_status=payment_status,
         ticket_url=build_ticket_url(group_code),
+    )
+
+
+def _checkout_bookings(db: Session, booking_or_cart_code: str) -> list[Booking]:
+    """Resolve either one booking code or a whole cart group code."""
+    release_expired_reservations(db)
+    code = booking_or_cart_code.strip().upper()
+    rows = db.execute(
+        select(Booking)
+        .where(Booking.booking_code == code)
+        .order_by(Booking.slot_date, Booking.start_time, Booking.id)
+        .with_for_update()
+    ).scalars().all()
+    if not rows:
+        rows = db.execute(
+            select(Booking)
+            .where(Booking.cart_group_code == code)
+            .order_by(Booking.slot_date, Booking.start_time, Booking.id)
+            .with_for_update()
+        ).scalars().all()
+    if not rows:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
+    return list(rows)
+
+
+def _checkout_display_code(bookings: list[Booking]) -> str:
+    group_codes = {
+        str(booking.cart_group_code).upper()
+        for booking in bookings
+        if getattr(booking, "cart_group_code", None)
+    }
+    return group_codes.pop() if len(group_codes) == 1 else bookings[0].booking_code
+
+
+def _checkout_venue(db: Session, bookings: list[Booking]) -> Venue:
+    venue_ids = {booking.venue_id for booking in bookings}
+    if len(venue_ids) != 1:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Checkout bookings must belong to one venue",
+        )
+    venue = db.get(Venue, bookings[0].venue_id)
+    if venue is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Venue not found")
+    return venue
+
+
+def _require_checkout_access(db: Session, bookings: list[Booking], user: User) -> None:
+    if not all(_viewer_is_host(db=db, booking=booking, viewer=user) for booking in bookings):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
+
+
+def _checkout_payment(db: Session, bookings: list[Booking]) -> PaymentTransaction:
+    payment_ids = {booking.payment_transaction_id for booking in bookings}
+    if len(payment_ids) != 1 or None in payment_ids:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This booking has no payable checkout transaction",
+        )
+    payment = db.get(PaymentTransaction, bookings[0].payment_transaction_id)
+    if payment is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Payment transaction not found",
+        )
+    return payment
+
+
+def _require_pending_checkout(bookings: list[Booking], allowed: set[str]) -> None:
+    statuses = {str(booking.status).upper() for booking in bookings}
+    if statuses <= allowed:
+        return
+    if statuses <= {PAYMENT_CLAIMED_STATUS}:
+        return
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="This booking is not awaiting payment",
+    )
+
+
+def _notify_payment_decision(
+    db: Session, booking: Booking, venue: Venue, approved: bool
+) -> None:
+    """Inform the customer when the owner approves or rejects a UPI claim."""
+    user = db.get(User, booking.user_id)
+    if user is None:
+        return
+    text = "\n".join(
+        [
+            "EzziBook payment update",
+            f"Booking: {booking.booking_code}",
+            f"Venue: {venue.name}",
+            (
+                "Your UPI payment was verified. Your ENTRY PASS is ready: "
+                + build_ticket_url(booking.booking_code)
+                if approved
+                else "Your UPI claim was not approved and the slot has been released."
+            ),
+        ]
+    )
+    try:
+        whatsapp_service.send_whatsapp_text(phone=user.phone, text=text)
+    except Exception as exc:  # pragma: no cover - defensive delivery guard
+        logger.warning(
+            "Payment decision WhatsApp notification failed for booking %s: %s",
+            booking.id,
+            exc,
+        )
+
+
+def create_razorpay_order(
+    db: Session, user: User, booking_or_cart_code: str
+) -> RazorpayOrderOut:
+    """Create or reuse one Razorpay order for a booking or an entire cart."""
+    bookings = _checkout_bookings(db, booking_or_cart_code)
+    _require_checkout_access(db, bookings, user)
+    venue = _checkout_venue(db, bookings)
+    options = public_payment_options(venue)
+    if not options["has_razorpay"]:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This venue does not accept Razorpay payments",
+        )
+    _require_pending_checkout(bookings, {"PENDING_PAYMENT"})
+    payment = _checkout_payment(db, bookings)
+    if payment.status == "paid":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This booking has already been paid",
+        )
+
+    display_code = _checkout_display_code(bookings)
+    amount_paise = sum(int(booking.amount_paise or 0) for booking in bookings)
+    # Local ids start with ezbkorder_; gateway ids start with order_. Reuse the
+    # gateway id on retries so repeated clicks never create duplicate orders.
+    if not payment.gateway_order_id.startswith("order_"):
+        try:
+            response = httpx.post(
+                f"{settings.RAZORPAY_API_URL.rstrip('/')}/orders",
+                auth=(str(venue.razorpay_key_id), str(venue.razorpay_key_secret)),
+                json={
+                    "amount": amount_paise,
+                    "currency": "INR",
+                    "receipt": f"ezb_{display_code}_{secrets.token_hex(4)}",
+                    "notes": {
+                        "booking_code": display_code,
+                        "venue_id": str(venue.id),
+                        "purpose": SLOT_BOOKING_PURPOSE,
+                    },
+                },
+                headers={"Idempotency-Key": payment.gateway_order_id},
+                timeout=10,
+            )
+            response.raise_for_status()
+            order_id = str(response.json()["id"])
+        except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Razorpay order creation failed. Please try again.",
+            ) from exc
+        if not order_id:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Razorpay order creation failed. Please try again.",
+            )
+        payment.gateway_order_id = order_id
+        db.add(payment)
+        db.commit()
+        db.refresh(payment)
+
+    return RazorpayOrderOut(
+        booking_code=display_code,
+        order_id=payment.gateway_order_id,
+        razorpay_key_id=str(venue.razorpay_key_id),
+        amount_paise=amount_paise,
+        ticket_url=build_ticket_url(display_code),
+    )
+
+
+def verify_razorpay_payment(
+    db: Session, user: User, booking_or_cart_code: str, payload: RazorpayVerifyIn
+) -> PaymentVerificationOut:
+    """Verify the gateway signature and atomically confirm every cart booking."""
+    bookings = _checkout_bookings(db, booking_or_cart_code)
+    _require_checkout_access(db, bookings, user)
+    venue = _checkout_venue(db, bookings)
+    if not public_payment_options(venue)["has_razorpay"]:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This venue does not accept Razorpay payments",
+        )
+    payment = _checkout_payment(db, bookings)
+    if payment.gateway_order_id != payload.razorpay_order_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Razorpay order does not match this booking",
+        )
+    if not verify_razorpay_signature(
+        str(venue.razorpay_key_secret),
+        payload.razorpay_order_id,
+        payload.razorpay_payment_id,
+        payload.razorpay_signature,
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid Razorpay payment signature",
+        )
+
+    display_code = _checkout_display_code(bookings)
+    if payment.status == "paid" and all(
+        str(booking.status).upper() == "CONFIRMED" for booking in bookings
+    ):
+        return PaymentVerificationOut(
+            booking_code=display_code,
+            status="CONFIRMED",
+            approved=True,
+            ticket_url=build_ticket_url(display_code),
+            message="Payment already verified.",
+        )
+
+    if any(str(booking.status).upper() != "PENDING_PAYMENT" for booking in bookings):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This booking is no longer awaiting payment",
+        )
+
+    finalize_paid_transaction(
+        db=db,
+        gateway_order_id=payload.razorpay_order_id,
+        gateway_payment_id=payload.razorpay_payment_id,
+    )
+    for booking in bookings:
+        booking.payment_method = "RAZORPAY"
+        booking.payment_status = "PAID"
+        db.add(booking)
+    db.commit()
+    return PaymentVerificationOut(
+        booking_code=display_code,
+        status="CONFIRMED",
+        approved=True,
+        ticket_url=build_ticket_url(display_code),
+        message="Payment verified. ENTRY PASS is ready.",
+    )
+
+
+def claim_upi_payment(
+    db: Session, user: User, booking_or_cart_code: str, payload: ClaimUpiIn
+) -> PaymentVerificationOut:
+    """Record a customer's UPI payment claim and extend the hold by 30 minutes."""
+    bookings = _checkout_bookings(db, booking_or_cart_code)
+    _require_checkout_access(db, bookings, user)
+    venue = _checkout_venue(db, bookings)
+    options = public_payment_options(venue)
+    if not options["upi_id"]:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This venue does not accept direct UPI payments",
+        )
+    _require_pending_checkout(bookings, {"PENDING_PAYMENT", PAYMENT_CLAIMED_STATUS})
+    _checkout_payment(db, bookings)
+    display_code = _checkout_display_code(bookings)
+    now = utc_now()
+    for booking in bookings:
+        booking.status = PAYMENT_CLAIMED_STATUS
+        booking.payment_method = "UPI"
+        booking.payment_status = "PENDING"
+        booking.upi_utr = payload.utr
+        booking.payment_claimed_at = now
+        slot = db.get(Slot, booking.slot_id)
+        if slot is not None:
+            slot.status = "booked"
+            slot.reserved_until = now + timedelta(minutes=UPI_CLAIM_HOLD_MINUTES)
+            db.add(slot)
+        db.add(booking)
+    db.commit()
+    return PaymentVerificationOut(
+        booking_code=display_code,
+        status=PAYMENT_CLAIMED_STATUS,
+        approved=False,
+        ticket_url=build_ticket_url(display_code),
+        message="Payment claim recorded. The owner will verify your transfer.",
+    )
+
+
+def owner_verify_payment(
+    db: Session,
+    owner: User,
+    venue_id: int,
+    booking_or_cart_code: str,
+    payload: OwnerPaymentVerifyIn,
+) -> PaymentVerificationOut:
+    """Approve or reject a claimed UPI payment from the owner dashboard."""
+    staff_service.require_owner(owner)
+    staff_service.require_venue_access(db=db, user=owner, venue_id=venue_id)
+    bookings = _checkout_bookings(db, booking_or_cart_code)
+    if any(booking.venue_id != venue_id for booking in bookings):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
+    if any(str(booking.status).upper() != PAYMENT_CLAIMED_STATUS for booking in bookings):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This booking has no pending UPI claim",
+        )
+    venue = db.get(Venue, venue_id)
+    if venue is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Venue not found")
+    payment = _checkout_payment(db, bookings)
+    display_code = _checkout_display_code(bookings)
+
+    for booking in bookings:
+        slot = db.get(Slot, booking.slot_id)
+        if payload.approve:
+            booking.status = "confirmed"
+            booking.payment_status = "PAID"
+            booking.payment_method = "UPI"
+            booking.confirmation_sent_via = booking.booking_source
+            if slot is not None:
+                slot.status = "booked"
+                slot.reserved_until = None
+                db.add(slot)
+            db.add(booking)
+            _send_entry_pass(db, booking)
+        else:
+            booking.status = "CANCELLED"
+            booking.payment_status = "CANCELLED"
+            booking.cancelled_by = "OWNER"
+            booking.cancellation_reason = "UPI payment claim rejected"
+            if slot is not None:
+                slot.status = "available"
+                slot.reserved_until = None
+                db.add(slot)
+            db.add(booking)
+        _notify_payment_decision(db, booking, venue, payload.approve)
+
+    if payload.approve and payment.status != "paid":
+        payment.status = "paid"
+        payment.gateway_payment_id = (
+            payment.gateway_payment_id or f"upi_{secrets.token_hex(8)}"
+        )
+        db.add(payment)
+    elif not payload.approve and payment.status != "paid":
+        payment.status = "failed"
+        db.add(payment)
+    db.commit()
+
+    return PaymentVerificationOut(
+        booking_code=display_code,
+        status="CONFIRMED" if payload.approve else "CANCELLED",
+        approved=bool(payload.approve),
+        ticket_url=build_ticket_url(display_code),
+        message=(
+            "Payment approved. ENTRY PASS sent."
+            if payload.approve
+            else "Payment claim rejected and slot released."
+        ),
     )
 
 
@@ -1660,6 +2083,7 @@ def _owner_booking_out(row: tuple[Booking, Slot, Facility, Venue, User]) -> Owne
     return OwnerBookingOut(
         id=booking.id,
         booking_code=booking.booking_code,
+        cart_group_code=getattr(booking, "cart_group_code", None),
         slot_id=booking.slot_id,
         facility_id=booking.facility_id,
         facility_name=facility.name,
@@ -1675,6 +2099,8 @@ def _owner_booking_out(row: tuple[Booking, Slot, Facility, Venue, User]) -> Owne
         status=booking.status,
         payment_method=getattr(booking, "payment_method", "ONLINE") or "ONLINE",
         payment_status=getattr(booking, "payment_status", "PAID") or "PAID",
+        upi_utr=getattr(booking, "upi_utr", None),
+        payment_claimed_at=getattr(booking, "payment_claimed_at", None),
         checked_in_at=booking.checked_in_at,
         cancellation_reason=getattr(booking, "cancellation_reason", None),
         cancelled_by=getattr(booking, "cancelled_by", None),
@@ -1703,6 +2129,7 @@ def list_owner_bookings(
     """
     staff_service.require_counter_access(db, owner)
     _validate_ledger_range(start_date, end_date)
+    release_expired_reservations(db)
     today_ist = datetime.now(IST_TIMEZONE).date()
     booking_date = func.coalesce(Booking.slot_date, Slot.slot_date)
 
@@ -1728,6 +2155,8 @@ def list_owner_bookings(
             Booking.payment_method == "PAY_AT_VENUE",
             Booking.payment_status == "PENDING",
         )
+    elif status_filter == "payment_claimed":
+        base = base.where(Booking.status == PAYMENT_CLAIMED_STATUS)
     if search:
         q = f"%{search.strip().lower()}%"
         base = base.where(
@@ -1795,7 +2224,7 @@ def list_owner_bookings(
             summary.refunds_due_total += int(refund_sum or 0) or amt
         if status in {"CANCELLED", "NO_SHOW"}:
             continue
-        if pm == "ONLINE" and ps == "PAID":
+        if pm in {"ONLINE", "RAZORPAY", "UPI"} and ps == "PAID":
             summary.online_paid_total += amt
         elif pm == "PAY_AT_VENUE" and ps == "PAID":
             summary.venue_paid_total += amt

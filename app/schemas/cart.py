@@ -3,6 +3,7 @@ from datetime import date, time
 from pydantic import BaseModel, Field
 
 from app.schemas.booking import BookingOut
+from app.schemas.payment import PublicPaymentOptionsOut
 
 
 class AvailabilitySlotOut(BaseModel):
@@ -49,7 +50,7 @@ class CartBookingCreate(BaseModel):
     payment_method: str | None = None
 
 
-class CartBookingOut(BaseModel):
+class CartBookingOut(PublicPaymentOptionsOut):
     cart_group_code: str
     bookings: list[BookingOut]
     total_paise: int

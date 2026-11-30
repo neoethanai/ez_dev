@@ -130,6 +130,7 @@
         <button data-status-filter="pending_checkin" class="status-pill rounded-full bg-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700">Pending Check-In</button>
         <button data-status-filter="checked_in" class="status-pill rounded-full bg-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700">Checked In</button>
         <button data-status-filter="pay_at_venue_due" class="status-pill rounded-full bg-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700">Pay at Venue Due</button>
+        <button data-status-filter="payment_claimed" class="status-pill rounded-full bg-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700">Payment Claims</button>
       </div>
       <div id="owner-bookings" class="space-y-3"></div>
       <div class="text-center"><button id="bookings-load-more" class="hidden rounded-xl border border-slate-300 px-4 py-2 text-sm font-semibold hover:bg-slate-50">Load more</button></div>
@@ -521,11 +522,11 @@
     <img id="photo-lightbox-img" src="" alt="Venue photo preview" class="rounded-xl shadow-2xl">
   </div>
 
-  <script src="/static/app.js?v=29"></script>
+  <script src="/static/app.js?v=30"></script>
 
   <script>
   (function () {
-    var state = { venues: [], facilities: [], presets: [], selectedFacilityId: null, slotCategoryKey: '', slotAllCategory: false, bookings: [], bookingOffset: 0, bookingFilter: 'today', bookingSearch: '', bookingFacilityId: '', bookingStatusFilter: 'all', bookingTotal: 0, ledgerStartDate: '', ledgerEndDate: '', slotModal: null, isStaff: false, staffByVenue: {}, extraFacilityFeePaise: null, gstEnabled: false, gstRatePercent: 0, gstInclusive: false, assistedSetupFeePaise: null, assistedSetupFeeInr: null, supportWhatsappNumber: '', platformNotice: '', followupVenueId: null, followups: null, seenBookingIds: Object.create(null), syncInFlight: false, quotaError: null, scheduleAlerts: [], scheduleAlertsHidden: false, scheduleAlertsShowAll: false, scheduleOverview: null, scheduleHistoryLogs: [], scheduleHistoryShowAll: false, scheduleHistoryFilter: 'all' };
+    var state = { venues: [], facilities: [], presets: [], selectedFacilityId: null, slotCategoryKey: '', slotAllCategory: false, bookings: [], bookingOffset: 0, bookingFilter: 'today', bookingSearch: '', bookingFacilityId: '', bookingStatusFilter: 'all', bookingTotal: 0, bookingsRequestSeq: 0, ledgerStartDate: '', ledgerEndDate: '', slotModal: null, isStaff: false, staffByVenue: {}, extraFacilityFeePaise: null, gstEnabled: false, gstRatePercent: 0, gstInclusive: false, assistedSetupFeePaise: null, assistedSetupFeeInr: null, supportWhatsappNumber: '', platformNotice: '', followupVenueId: null, followups: null, seenBookingIds: Object.create(null), syncInFlight: false, quotaError: null, scheduleAlerts: [], scheduleAlertsHidden: false, scheduleAlertsShowAll: false, scheduleOverview: null, scheduleHistoryLogs: [], scheduleHistoryShowAll: false, scheduleHistoryFilter: 'all' };
     var NOTICE_DISMISS_KEY = 'ezzibook_platform_notice_dismissed';
     // Keep this identical to WALK_IN_ROUTE in app/routers/owner.py (plus the router prefix).
     var WALK_IN_ENDPOINT = '/api/v1/owner/facilities/{facility_id}/slots/{slot_id}/walk-in';
@@ -1132,13 +1133,21 @@
     }
 
     function bookingRow(b) {
-      var statusColor = b.status === 'confirmed' ? 'text-emerald-600' : b.status === 'CANCELLED' ? 'text-rose-600' : b.status === 'NO_SHOW' ? 'text-amber-600' : 'text-slate-600';
+      var claimed = String(b.status || '').toUpperCase() === 'PAYMENT_CLAIMED';
+      var statusColor = claimed ? 'text-emerald-700' : b.status === 'confirmed' ? 'text-emerald-600' : b.status === 'CANCELLED' ? 'text-rose-600' : b.status === 'NO_SHOW' ? 'text-amber-600' : 'text-slate-600';
       var payLabel = EZB.paymentLabel(b);
       var canCheckIn = b.status === 'confirmed' && !b.checked_in_at;
       var canMarkPaid = b.payment_method === 'PAY_AT_VENUE' && b.payment_status === 'PENDING' && b.status !== 'CANCELLED' && b.status !== 'NO_SHOW';
-      var canClose = b.status !== 'CANCELLED' && b.status !== 'NO_SHOW';
+      var canClose = !claimed && b.status !== 'CANCELLED' && b.status !== 'NO_SHOW';
       var canRefund = isRefundDue(b);
-      return '<div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-100 bg-white px-3 py-2.5">' +
+      var checkoutCode = b.cart_group_code || b.booking_code;
+      var claimDetails = claimed
+        ? '<div class="w-full rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-900">' +
+            '<p class="font-bold">Payment claim received · Ref: EZB-' + esc(checkoutCode) + '</p>' +
+            (b.upi_utr ? '<p class="mt-0.5 font-mono">UTR: ' + esc(b.upi_utr) + '</p>' : '<p class="mt-0.5">UTR not provided by customer</p>') +
+          '</div>'
+        : '';
+      return '<div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3 py-2.5 ' + (claimed ? 'border-emerald-300 bg-emerald-50/60 ring-2 ring-emerald-200' : 'border-slate-100 bg-white') + '">' +
         '<div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">' +
           '<span class="rounded-md bg-slate-900 px-2 py-1 font-mono text-xs font-black tracking-wider text-white">' + esc(b.booking_code) + '</span>' +
           '<span class="text-sm font-semibold text-slate-900">' + esc(b.customer_name || '') + '</span>' +
@@ -1148,6 +1157,8 @@
           '<span class="text-xs font-semibold text-slate-700">' + (b.amount_paise === 0 ? 'Free' : money(b.amount_paise)) + '</span>' +
         '</div>' +
         '<div class="flex flex-wrap gap-1.5">' +
+          (claimed ? '<button data-action="approve-payment" data-venue="'+b.venue_id+'" data-code="'+esc(checkoutCode)+'" class="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white">Approve &amp; Send Pass</button>' : '') +
+          (claimed ? '<button data-action="reject-payment" data-venue="'+b.venue_id+'" data-code="'+esc(checkoutCode)+'" class="rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white">Reject &amp; Release</button>' : '') +
           (canCheckIn ? '<button data-action="checkin" data-id="'+b.id+'" class="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white">Check In</button>' : '') +
           (canMarkPaid ? '<button data-action="markpaid" data-id="'+b.id+'" class="rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white">Mark Paid</button>' : '') +
           (canRefund ? '<button data-action="markrefunded" data-id="'+b.id+'" class="rounded-lg bg-rose-700 px-2.5 py-1 text-[11px] font-semibold text-white">Mark Refunded</button>' : '') +
@@ -1155,6 +1166,7 @@
           (canClose ? '<button data-action="cancel" data-id="'+b.id+'" class="rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white">Cancel</button>' : '') +
           (b.checked_in_at ? '<span class="text-[11px] text-slate-500">Checked in</span>' : '') +
         '</div>' +
+        claimDetails +
         (b.cancellation_reason ? '<p class="w-full text-xs text-rose-600">Reason: '+esc(b.cancellation_reason)+'</p>' : '') +
       '</div>';
     }
@@ -1195,6 +1207,7 @@
 
     async function loadBookings(reset, options) {
       var opts = options || {};
+      var requestSeq = ++state.bookingsRequestSeq;
       if (reset) { state.bookingOffset = 0; state.bookings = []; }
       var qs = new URLSearchParams({ date_filter: state.bookingFilter, status_filter: state.bookingStatusFilter, limit: '15', offset: String(state.bookingOffset) });
       if (state.bookingSearch) qs.set('search', state.bookingSearch);
@@ -1205,6 +1218,7 @@
       }
       try {
         var res = await EZB.api('/api/v1/owner/bookings?' + qs.toString());
+        if (requestSeq !== state.bookingsRequestSeq) return;
         state.bookingTotal = res.total;
         state.bookings = state.bookings.concat(res.items || []);
         state.bookingOffset = state.bookings.length;
@@ -1220,6 +1234,7 @@
         $('owner-bookings').innerHTML = state.bookings.length ? renderBookingGroups(state.bookings) : '<div class="rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">No bookings found.</div>';
         $('bookings-load-more').classList.toggle('hidden', state.bookings.length >= state.bookingTotal);
       } catch (e) {
+        if (requestSeq !== state.bookingsRequestSeq) return;
         // A missing/empty owner context is a normal empty state, not an error.
         if (e.status === 404) { renderNoBookings(); return; }
         EZB.toast(e.message);
@@ -1291,7 +1306,14 @@
       var btn = e.target.closest('[data-action]'); if(!btn) return;
       var id = btn.dataset.id; var action = btn.dataset.action;
       try {
-        if (action === 'checkin') await EZB.api('/api/v1/owner/bookings/' + id + '/check-in', { method:'POST' });
+        if (action === 'approve-payment' || action === 'reject-payment') {
+          var approved = action === 'approve-payment';
+          await EZB.api('/api/v1/venues/' + btn.dataset.venue + '/bookings/' + encodeURIComponent(btn.dataset.code) + '/verify-payment', {
+            method: 'POST',
+            body: JSON.stringify({ approve: approved }),
+          });
+        }
+        else if (action === 'checkin') await EZB.api('/api/v1/owner/bookings/' + id + '/check-in', { method:'POST' });
         else if (action === 'markpaid') await EZB.api('/api/v1/owner/bookings/' + id + '/mark-paid', { method:'POST' });
         else if (action === 'noshow') {
           var booking = state.bookings.find(function(item){ return String(item.id) === String(id); });

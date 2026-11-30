@@ -575,6 +575,127 @@ def test_mobile_customer_lifecycle_no_overflow(
         context.close()
 
 
+def _configure_direct_upi(base_url: str, owner_token: str, venue_id: int) -> None:
+    """Enable the venue's direct-UPI checkout for the payment DOM flows."""
+    _request(
+        base_url,
+        "PATCH",
+        "/api/v1/venues/payment-settings",
+        token=owner_token,
+        payload={
+            "venue_id": venue_id,
+            "payment_mode": "BOTH",
+            "upi_id": "e2eowner@upi",
+            "upi_payee_name": "E2E UPI Venue",
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("viewport", "label"),
+    [(DESKTOP_VIEWPORT, "desktop"), (MOBILE_VIEWPORT, "mobile")],
+)
+def test_checkout_claim_and_owner_approval_dom(
+    seeded_venue: dict[str, Any],
+    browser_engine: Browser,
+    viewport: dict[str, int],
+    label: str,
+) -> None:
+    """Drive UPI claim -> owner approval through the real DOM at both viewports."""
+    base_url = str(seeded_venue["base_url"])
+    owner_token = str(seeded_venue["token"])
+    venue = seeded_venue["venue"]
+    _configure_direct_upi(base_url, owner_token, int(venue["id"]))
+    customer_token, _ = _register(base_url, "user")
+
+    customer_context, customer_page = _new_page(
+        browser_engine, viewport, token=customer_token, role="user"
+    )
+    customer_errors = _attach_error_collectors(customer_page)
+    try:
+        customer_page.goto(
+            f"{base_url}/book/{venue['venue_code']}", wait_until="domcontentloaded"
+        )
+        expect(customer_page.locator("#category-tabs")).to_contain_text(
+            "Badminton", timeout=25_000
+        )
+        customer_page.locator('#category-tabs [data-category="Badminton"]').click()
+        customer_page.locator("#quick-dates button[data-date]").nth(1).click()
+        slot = customer_page.locator("#slot-grid button[data-slot]:not([disabled])").first
+        slot.wait_for(state="visible", timeout=25_000)
+        slot.click()
+        customer_page.locator("#book-btn").click()
+        cart_button = "#cart-open" if viewport == DESKTOP_VIEWPORT else "#cart-toggle"
+        customer_page.locator(cart_button).click()
+        expect(customer_page.locator("#cart-drawer")).to_be_visible(timeout=25_000)
+        customer_page.locator("#cart-customer-name").fill("E2E Checkout Customer")
+        customer_page.locator("#cart-customer-phone").fill("9999999999")
+        customer_page.locator("#cart-checkout").click()
+
+        checkout = customer_page.locator("#payment-checkout")
+        expect(checkout).to_be_visible(timeout=25_000)
+        expect(checkout).to_contain_text("Ref: EZB-BK", timeout=25_000)
+        expect(customer_page.locator("#payment-qr img")).to_be_visible(timeout=25_000)
+        expect(customer_page.locator("#copy-upi-btn")).to_be_visible()
+        expect(customer_page.locator("#save-qr-btn")).to_be_visible()
+        expect(customer_page.locator("#claim-upi-btn")).to_contain_text("I Have Paid ₹300.00")
+        assert customer_page.locator('a[href^="upi://"]').count() == 0
+        if viewport == MOBILE_VIEWPORT:
+            _assert_no_horizontal_overflow(customer_page, f"{label} /book checkout")
+
+        customer_page.locator("#upi-utr").fill("E2E123456789")
+        customer_page.locator("#claim-upi-btn").click()
+        expect(checkout).to_contain_text("Payment claim submitted", timeout=25_000)
+        expect(checkout).to_contain_text("UTR: E2E123456789", timeout=25_000)
+        if viewport == MOBILE_VIEWPORT:
+            _assert_no_horizontal_overflow(customer_page, f"{label} /book claimed")
+
+        _assert_clean(customer_errors, f"{label} /book checkout")
+    finally:
+        customer_context.close()
+
+    mine = _request(base_url, "GET", "/bookings/me", token=customer_token)
+    claimed_rows = [
+        item for item in mine if str(item.get("status", "")).upper() == "PAYMENT_CLAIMED"
+    ]
+    assert claimed_rows, mine
+    group_code = str(claimed_rows[0].get("cart_group_code") or claimed_rows[0]["booking_code"])
+
+    owner_context, owner_page = _new_page(
+        browser_engine, viewport, token=owner_token, role="owner"
+    )
+    owner_errors = _attach_error_collectors(owner_page)
+    try:
+        owner_page.goto(f"{base_url}/owner", wait_until="domcontentloaded")
+        expect(owner_page.locator("#owner-bookings")).to_be_visible(timeout=25_000)
+        owner_page.locator('[data-filter="upcoming"]').click()
+        owner_page.locator('[data-status-filter="payment_claimed"]').click()
+        approve = owner_page.locator(
+            f'[data-action="approve-payment"][data-code="{group_code}"]'
+        ).first
+        expect(approve).to_be_visible(timeout=25_000)
+        row = approve.locator("xpath=../..")
+        expect(row).to_contain_text("Ref: EZB-" + group_code)
+        expect(row).to_contain_text("UTR: E2E123456789")
+        approve.click()
+        expect(
+            owner_page.locator(f'[data-action="approve-payment"][data-code="{group_code}"]')
+        ).to_have_count(0, timeout=25_000)
+        if viewport == MOBILE_VIEWPORT:
+            _assert_no_horizontal_overflow(owner_page, f"{label} /owner claim approval")
+        _assert_clean(owner_errors, f"{label} /owner claim approval")
+    finally:
+        owner_context.close()
+
+    approved = _request(base_url, "GET", "/bookings/me", token=customer_token)
+    matching = [
+        item
+        for item in approved
+        if str(item.get("cart_group_code") or item.get("booking_code")) == group_code
+    ]
+    assert matching and all(item["status"] == "confirmed" for item in matching)
+
+
 @pytest.fixture()
 def admin_token(live_server: str, monkeypatch: pytest.MonkeyPatch) -> str:
     """Register a phone that OTP verify upgrades to the Super Admin role."""

@@ -3,6 +3,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.schemas.payment import PublicPaymentOptionsOut
+
 SkillLevel = Literal["Beginner", "Intermediate", "Advanced"]
 
 
@@ -12,7 +14,7 @@ class BookingCreateRequest(BaseModel):
     payment_method: Literal["ONLINE", "PAY_AT_VENUE"] | None = None
 
 
-class BookingOut(BaseModel):
+class BookingOut(PublicPaymentOptionsOut):
     id: int
     booking_code: str
     cart_group_code: str | None = None
@@ -31,6 +33,8 @@ class BookingOut(BaseModel):
     status: str
     payment_method: str = "ONLINE"
     payment_status: str = "PAID"
+    upi_utr: str | None = None
+    payment_claimed_at: datetime | None = None
     gateway_order_id: str | None = None
     confirmation_sent_via: str | None = None
     payout_mode: str | None = None
@@ -163,6 +167,7 @@ class CheckInResponse(BaseModel):
 class OwnerBookingOut(BaseModel):
     id: int
     booking_code: str
+    cart_group_code: str | None = None
     slot_id: int
     facility_id: int
     facility_name: str | None = None
@@ -178,6 +183,8 @@ class OwnerBookingOut(BaseModel):
     status: str
     payment_method: str
     payment_status: str
+    upi_utr: str | None = None
+    payment_claimed_at: datetime | None = None
     checked_in_at: datetime | None = None
     cancellation_reason: str | None = None
     cancelled_by: str | None = None

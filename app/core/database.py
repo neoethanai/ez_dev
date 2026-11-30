@@ -44,6 +44,7 @@ def ensure_schema(bind: Engine) -> None:
                 )
     _ensure_onboarding_columns(bind)
     _ensure_direct_payment_columns(bind)
+    _ensure_checkout_payment_columns(bind)
     _ensure_unique_phone_index(bind, inspector)
     _ensure_indexes(bind)
     _widen_participant_status(bind)
@@ -122,6 +123,18 @@ def _ensure_direct_payment_columns(bind: Engine) -> None:
         "ALTER TABLE venues ADD COLUMN IF NOT EXISTS upi_id VARCHAR(100)",
         "ALTER TABLE venues ADD COLUMN IF NOT EXISTS upi_payee_name VARCHAR(100)",
         "ALTER TABLE venues ADD COLUMN IF NOT EXISTS payment_mode VARCHAR(20) DEFAULT 'BOTH'",
+    )
+    with bind.begin() as connection:
+        for statement in statements:
+            connection.execute(text(statement))
+
+
+def _ensure_checkout_payment_columns(bind: Engine) -> None:
+    """Add customer checkout columns non-destructively to older bookings tables."""
+    statements: tuple[str, ...] = (
+        "ALTER TABLE bookings ADD COLUMN IF NOT EXISTS payment_method VARCHAR(20) DEFAULT 'ONLINE'",
+        "ALTER TABLE bookings ADD COLUMN IF NOT EXISTS upi_utr VARCHAR(12)",
+        "ALTER TABLE bookings ADD COLUMN IF NOT EXISTS payment_claimed_at TIMESTAMPTZ",
     )
     with bind.begin() as connection:
         for statement in statements:

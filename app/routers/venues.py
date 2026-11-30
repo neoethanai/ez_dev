@@ -9,6 +9,7 @@ from app.core.security import get_current_user
 from app.models.user import User
 from app.models.venue import Facility, Venue
 from app.schemas.cart import AvailabilityGridOut
+from app.schemas.payment import OwnerPaymentVerifyIn, PaymentVerificationOut
 from app.schemas.pricing import OwnerPricingInfoOut, PublicPricingOut
 from app.schemas.venue import (
     CategoryBulkUpdate,
@@ -38,7 +39,7 @@ from app.schemas.venue import (
     VenuePresetOut,
     VenueUpdate,
 )
-from app.services import pricing_service, venue_service
+from app.services import booking_service, pricing_service, venue_service
 
 router = APIRouter(tags=["venues"])
 
@@ -95,6 +96,7 @@ def get_venue_by_code(venue_code: str, db: Session = Depends(get_db)) -> PublicV
         included_facilities_quota=venue.included_facilities_quota,
         paid_extra_facilities=venue.paid_extra_facilities,
         payout_mode=venue.payout_mode,
+        **booking_service.public_payment_options(venue, facilities),
         venue_type=getattr(venue, "venue_type", None),
         photos_json=getattr(venue, "photos_json", None),
         house_rules=getattr(venue, "house_rules", None),
@@ -322,6 +324,27 @@ def bulk_update_category(
     """Apply one pricing/rules edit to every active unit in a category."""
     return venue_service.bulk_update_category(
         db=db, owner=current_user, venue_id=venue_id, payload=payload
+    )
+
+
+@api_v1_router.post(
+    "/venues/{venue_id}/bookings/{booking_or_cart_code}/verify-payment",
+    response_model=PaymentVerificationOut,
+)
+def verify_booking_payment(
+    venue_id: int,
+    booking_or_cart_code: str,
+    payload: OwnerPaymentVerifyIn,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> PaymentVerificationOut:
+    """Owner approves or rejects a customer's claimed direct-UPI payment."""
+    return booking_service.owner_verify_payment(
+        db=db,
+        owner=current_user,
+        venue_id=venue_id,
+        booking_or_cart_code=booking_or_cart_code,
+        payload=payload,
     )
 
 

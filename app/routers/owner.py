@@ -86,7 +86,7 @@ def list_owner_bookings(
     search: str | None = Query(None),
     facility_id: int | None = Query(None, ge=1),
     status_filter: str = Query(
-        "all", pattern="^(all|pending_checkin|checked_in|pay_at_venue_due)$"
+        "all", pattern="^(all|pending_checkin|checked_in|pay_at_venue_due|payment_claimed)$"
     ),
     start_date: date | None = Query(None),
     end_date: date | None = Query(None),

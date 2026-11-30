@@ -138,6 +138,9 @@
           <button id="book-btn" type="button" disabled class="mt-4 w-full rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-slate-300">
             Add to Cart
           </button>
+          <button id="cart-open" type="button" class="mt-2 hidden w-full rounded-xl border border-indigo-200 px-4 py-2.5 text-sm font-semibold text-indigo-700 hover:bg-indigo-50 lg:block">
+            View cart
+          </button>
           <div id="inline-login" class="form-wrapper mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
             <p class="text-sm font-semibold text-slate-800">Sign in to book</p>
             <div id="inline-phone-mount" class="form-wrapper mt-3"></div>
@@ -223,7 +226,7 @@
     <img id="photo-lightbox-img" src="" alt="Venue photo preview" class="rounded-xl shadow-2xl">
   </div>
 
-  <script src="/static/app.js?v=29"></script>
+  <script src="/static/app.js?v=30"></script>
   <script>
     (function () {
       var segments = location.pathname.split('/').filter(Boolean);
@@ -451,6 +454,7 @@
             }),
           });
           cartItems = [];
+          closeCart();
           await loadGrid();
           await renderCombinedReceipt(result);
           EZB.toast('Cart reserved!', 'success');
@@ -466,35 +470,28 @@
         receiptCard.innerHTML = '<p class="text-sm text-slate-500">Preparing your combined ENTRY PASS…</p>';
         var ticket = await EZB.api('/bookings/' + encodeURIComponent(result.cart_group_code) + '/ticket');
         currentTicket = ticket;
+        var firstBooking = result.bookings[0] || {};
         currentBooking = {
           booking_code: result.cart_group_code,
-          status: result.bookings[0] ? result.bookings[0].status : 'pending_payment',
+          cart_group_code: result.cart_group_code,
+          status: firstBooking.status || 'pending_payment',
           amount_paise: result.total_paise,
+          payment_method: result.payment_method || 'ONLINE',
+          payment_status: result.payment_status || 'PENDING',
+          has_razorpay: !!firstBooking.has_razorpay,
+          razorpay_key_id: firstBooking.razorpay_key_id || null,
+          upi_id: firstBooking.upi_id || null,
+          upi_payee_name: firstBooking.upi_payee_name || null,
+          allow_pay_at_venue: !!firstBooking.allow_pay_at_venue,
           gateway_order_id: result.gateway_order_id,
-          payout_mode: result.bookings[0] ? result.bookings[0].payout_mode : null,
-          upi_payment_link: result.bookings[0] ? result.bookings[0].upi_payment_link : null,
         };
         renderEntryPass(ticket);
-        if (result.gateway_order_id && result.payment_method === 'ONLINE') {
-          var pay = document.createElement('button');
-          pay.id = 'pay-now';
-          pay.type = 'button';
-          pay.className = 'mt-3 w-full rounded-xl bg-slate-900 px-4 py-3 text-sm font-semibold text-white';
-          pay.textContent = 'Pay Now (Mock Confirm)';
-          pay.addEventListener('click', async function () {
-            pay.disabled = true;
-            try {
-              await EZB.api('/payments/mock-confirm/' + encodeURIComponent(result.gateway_order_id), { method: 'POST' });
-              var updated = await EZB.api('/bookings/' + encodeURIComponent(result.cart_group_code) + '/ticket');
-              renderEntryPass(updated);
-              EZB.toast('Payment confirmed. ENTRY PASS is ready!', 'success');
-            } catch (error) {
-              EZB.toast(error.message);
-              pay.disabled = false;
-            }
-          });
-          receiptCard.querySelector('.rounded-3xl').appendChild(pay);
-        }
+        mountPaymentCheckout(
+          result.cart_group_code,
+          result.total_paise,
+          currentBooking,
+          currentBooking.status
+        );
       }
 
       function slotPartOfDay(startTime) {
@@ -891,6 +888,229 @@
         }
       }
 
+      function paymentReference(code) {
+        return 'EZB-' + String(code || '').toUpperCase();
+      }
+
+      function copyPaymentText(value) {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          return navigator.clipboard.writeText(value);
+        }
+        return new Promise(function (resolve, reject) {
+          var field = document.createElement('textarea');
+          field.value = value;
+          field.style.position = 'fixed';
+          field.style.opacity = '0';
+          document.body.appendChild(field);
+          field.select();
+          var copied = false;
+          try { copied = document.execCommand('copy'); } catch (error) { copied = false; }
+          document.body.removeChild(field);
+          if (copied) resolve(); else reject(new Error('Copy is unavailable'));
+        });
+      }
+
+      function savePaymentQr(code) {
+        var holder = document.getElementById('payment-qr');
+        if (!holder) return;
+        var image = holder.querySelector('img');
+        var canvas = holder.querySelector('canvas');
+        var source = image ? image.src : canvas ? canvas.toDataURL('image/png') : null;
+        if (!source) { EZB.toast('QR is not ready yet.'); return; }
+        var link = document.createElement('a');
+        link.href = source;
+        link.download = 'EzziBook-UPI-' + String(code || '').toUpperCase() + '.png';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      }
+
+      function loadRazorpayCheckout() {
+        if (window.Razorpay) return Promise.resolve(true);
+        return new Promise(function (resolve) {
+          var script = document.createElement('script');
+          script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+          script.onload = function () { resolve(!!window.Razorpay); };
+          script.onerror = function () { resolve(false); };
+          document.head.appendChild(script);
+        });
+      }
+
+      async function payWithRazorpay(code, amountPaise, options, button) {
+        button.disabled = true;
+        try {
+          var order = await EZB.api('/api/v1/public/bookings/' + encodeURIComponent(code) + '/razorpay/order', {
+            method: 'POST',
+            body: JSON.stringify({}),
+          });
+          var ready = await loadRazorpayCheckout();
+          if (!ready) throw new Error('Razorpay checkout is unavailable. Please try again.');
+          var checkout = new window.Razorpay({
+            key: order.razorpay_key_id,
+            amount: order.amount_paise,
+            currency: order.currency || 'INR',
+            name: EZB.esc(options.upi_payee_name || 'EzziBook'),
+            description: 'Booking ' + code,
+            order_id: order.order_id,
+            prefill: {
+              name: (document.getElementById('cart-customer-name') || {}).value || '',
+              contact: (document.getElementById('cart-customer-phone') || {}).value || '',
+            },
+            theme: { color: '#4f46e5' },
+            handler: async function (response) {
+              try {
+                await EZB.api('/api/v1/public/bookings/' + encodeURIComponent(code) + '/razorpay/verify', {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    razorpay_order_id: response.razorpay_order_id,
+                    razorpay_payment_id: response.razorpay_payment_id,
+                    razorpay_signature: response.razorpay_signature,
+                  }),
+                });
+                currentTicket = await EZB.api('/bookings/' + encodeURIComponent(code) + '/ticket');
+                renderEntryPass(currentTicket);
+                EZB.toast('Payment confirmed. ENTRY PASS is ready!', 'success');
+              } catch (error) {
+                EZB.toast(error.message);
+              }
+            },
+          });
+          checkout.on('payment.failed', function () {
+            button.disabled = false;
+            EZB.toast('Payment was not completed. Please try again.');
+          });
+          checkout.open();
+        } catch (error) {
+          EZB.toast(error.message);
+          button.disabled = false;
+        }
+      }
+
+      async function claimDirectUpi(code, amountPaise, options) {
+        var input = document.getElementById('upi-utr');
+        var utr = input ? input.value.trim().toUpperCase() : '';
+        if (utr && !/^[A-Z0-9]{12}$/.test(utr)) {
+          EZB.toast('UTR must be 12 letters or numbers.');
+          return;
+        }
+        var button = document.getElementById('claim-upi-btn');
+        if (button) button.disabled = true;
+        try {
+          var result = await EZB.api('/api/v1/public/bookings/' + encodeURIComponent(code) + '/claim-upi', {
+            method: 'POST',
+            body: JSON.stringify({ utr: utr }),
+          });
+          if (currentBooking && (currentBooking.booking_code === code || currentBooking.cart_group_code === code)) {
+            currentBooking.status = result.status;
+            currentBooking.payment_method = 'UPI';
+            currentBooking.upi_utr = utr || null;
+          }
+          currentTicket = await EZB.api('/bookings/' + encodeURIComponent(code) + '/ticket');
+          renderEntryPass(currentTicket);
+          mountPaymentCheckout(code, amountPaise, options, result.status, utr || null);
+          EZB.toast('Payment claim sent. The owner will verify it shortly.', 'success');
+        } catch (error) {
+          EZB.toast(error.message);
+          if (button) button.disabled = false;
+        }
+      }
+
+      function mountPaymentCheckout(code, amountPaise, options, status, utr) {
+        var old = document.getElementById('payment-checkout');
+        if (old) old.remove();
+        var normalized = String(status || '').toUpperCase();
+        var reference = paymentReference(code);
+        if (normalized === 'CONFIRMED' || amountPaise === 0) return;
+
+        var wrapper = document.createElement('div');
+        wrapper.id = 'payment-checkout';
+        wrapper.className = 'mt-4 rounded-2xl border border-slate-200 bg-white p-4 text-slate-900 shadow-sm';
+
+        if (normalized === 'PAYMENT_CLAIMED') {
+          wrapper.innerHTML = [
+            '<p class="text-sm font-bold text-emerald-700">Payment claim submitted</p>',
+            '<p class="mt-1 text-xs font-semibold text-slate-600">Ref: ' + EZB.esc(reference) + '</p>',
+            (utr ? '<p class="mt-1 text-xs text-slate-500">UTR: ' + EZB.esc(utr) + '</p>' : ''),
+            '<p class="mt-2 text-xs text-slate-500">Waiting for the venue owner to approve your transfer. Your slot is held for 30 minutes.</p>',
+          ].join('');
+          receiptCard.appendChild(wrapper);
+          return;
+        }
+
+        var optionsOut = options || {};
+        var razorpayReady = !!optionsOut.has_razorpay && !!optionsOut.razorpay_key_id;
+        var upiReady = !!optionsOut.upi_id;
+        if (!razorpayReady && !upiReady) {
+          wrapper.innerHTML = '<p class="text-xs text-slate-500">Payment instructions will appear here once the venue is configured.</p>';
+          receiptCard.appendChild(wrapper);
+          return;
+        }
+
+        var parts = [
+          '<p class="text-xs font-bold uppercase tracking-widest text-indigo-600">Complete payment</p>',
+          '<p class="mt-1 text-sm font-semibold">Ref: ' + EZB.esc(reference) + '</p>',
+        ];
+        if (razorpayReady) {
+          parts.push(
+            '<button id="razorpay-btn" type="button" class="mt-3 w-full rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white hover:bg-indigo-700">Pay ' + EZB.money(amountPaise) + ' with Razorpay</button>'
+          );
+        }
+        if (upiReady) {
+          var payee = optionsOut.upi_payee_name || 'EzziBook venue';
+          var upiUri = 'upi://pay?pa=' + encodeURIComponent(optionsOut.upi_id) +
+            '&pn=' + encodeURIComponent(payee) +
+            '&am=' + (Number(amountPaise || 0) / 100).toFixed(2) +
+            '&cu=INR&tn=' + encodeURIComponent(reference);
+          parts.push(
+            '<div class="mt-4 rounded-xl border border-slate-200 p-3 text-center">',
+            '  <p class="text-xs font-semibold text-slate-700">Scan with any UPI app</p>',
+            '  <div id="payment-qr" class="mx-auto mt-2 grid w-full max-w-[180px] place-items-center rounded-lg bg-white"></div>',
+            '  <p class="mt-2 break-all font-mono text-[11px] text-slate-600">' + EZB.esc(optionsOut.upi_id) + '</p>',
+            '  <p class="mt-1 text-[11px] text-slate-500">Payee: ' + EZB.esc(payee) + ' · Ref: ' + EZB.esc(reference) + '</p>',
+            '  <div class="mt-2 grid grid-cols-2 gap-2">',
+            '    <button id="copy-upi-btn" type="button" class="rounded-lg border border-slate-300 px-2 py-2 text-xs font-semibold text-slate-700">Copy UPI ID</button>',
+            (Number(amountPaise || 0) <= 200000 ? '    <button id="save-qr-btn" type="button" class="rounded-lg border border-slate-300 px-2 py-2 text-xs font-semibold text-slate-700">Save QR</button>' : ''),
+            '  </div>',
+            '</div>',
+            '<label class="mt-3 block text-xs font-semibold text-slate-600">UPI reference / UTR (optional)',
+            '  <input id="upi-utr" maxlength="12" autocomplete="off" placeholder="12-digit UTR" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm uppercase">',
+            '</label>',
+            '<button id="claim-upi-btn" type="button" class="mt-3 w-full rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white hover:bg-emerald-700">I Have Paid ' + EZB.money(amountPaise) + '</button>'
+          );
+        }
+        wrapper.innerHTML = parts.join('');
+        receiptCard.appendChild(wrapper);
+        if (upiReady) renderTicketQr('payment-qr', upiUri);
+
+        var razorpayButton = document.getElementById('razorpay-btn');
+        if (razorpayButton) {
+          razorpayButton.addEventListener('click', function () {
+            payWithRazorpay(code, amountPaise, optionsOut, razorpayButton);
+          });
+        }
+        var copyButton = document.getElementById('copy-upi-btn');
+        if (copyButton) {
+          copyButton.addEventListener('click', async function () {
+            try {
+              await copyPaymentText(String(optionsOut.upi_id));
+              EZB.toast('UPI ID copied.', 'success');
+            } catch (error) {
+              EZB.toast('Copy is unavailable on this device.');
+            }
+          });
+        }
+        var saveButton = document.getElementById('save-qr-btn');
+        if (saveButton) {
+          saveButton.addEventListener('click', function () { savePaymentQr(code); });
+        }
+        var claimButton = document.getElementById('claim-upi-btn');
+        if (claimButton) {
+          claimButton.addEventListener('click', function () {
+            claimDirectUpi(code, amountPaise, optionsOut);
+          });
+        }
+      }
+
       function downloadTicket(bookingCode) {
         var canvas = document.querySelector('#ticket-qr canvas');
         var image = document.querySelector('#ticket-qr img');
@@ -1046,16 +1266,9 @@
         var payoutLabel = booking.payout_mode === 'owner_upi_manual'
           ? 'Direct to owner UPI'
           : 'Razorpay Route direct transfer';
-        var paymentBlock = '';
-        if (!confirmed && booking.upi_payment_link) {
-          paymentBlock = [
-            '<a href="' + EZB.esc(booking.upi_payment_link) + '" class="mt-4 block w-full rounded-xl bg-emerald-600 px-4 py-3 text-center text-sm font-semibold text-white hover:bg-emerald-700">Pay ' + EZB.money(booking.amount_paise) + ' via owner UPI</a>',
-            '<p class="mt-2 text-center text-[11px] text-slate-400">After paying, the owner verifies your UPI transfer and the ticket becomes valid.</p>',
-          ].join('');
-        }
-        var mockButton = !confirmed && booking.gateway_order_id
-          ? '<button id="pay-now" type="button" class="mt-3 w-full rounded-xl bg-slate-900 px-4 py-3 text-sm font-semibold text-white hover:bg-slate-800">' + (booking.upi_payment_link ? 'Simulate payment confirmation (dev)' : 'Pay Now (Mock Confirm)') + '</button>'
-          : '';
+        var holdLabel = String(booking.status || '').toUpperCase() === 'PAYMENT_CLAIMED'
+          ? '30 minutes (payment claimed)'
+          : '10 minutes';
 
         receiptCard.classList.remove('hidden');
         receiptCard.innerHTML = [
@@ -1065,29 +1278,17 @@
           '  <div class="flex justify-between gap-3"><dt class="text-slate-500">Status</dt><dd class="font-semibold">' + EZB.esc(booking.status) + '</dd></div>',
           '  <div class="flex justify-between gap-3"><dt class="text-slate-500">Amount</dt><dd class="font-semibold">' + (booking.amount_paise === 0 ? 'Free' : EZB.money(booking.amount_paise)) + '</dd></div>',
           '  <div class="flex justify-between gap-3"><dt class="text-slate-500">Payout</dt><dd class="font-semibold">' + EZB.esc(payoutLabel) + '</dd></div>',
-          confirmed ? '' : '  <div class="flex justify-between gap-3"><dt class="text-slate-500">Slot held for</dt><dd class="font-semibold">10 minutes</dd></div>',
+          confirmed ? '' : '  <div class="flex justify-between gap-3"><dt class="text-slate-500">Slot held for</dt><dd class="font-semibold">' + EZB.esc(holdLabel) + '</dd></div>',
           '</dl>',
-          paymentBlock,
-          mockButton,
         ].join('');
 
-        var payButton = document.getElementById('pay-now');
-        if (payButton) {
-          payButton.addEventListener('click', async function () {
-            payButton.disabled = true;
-            try {
-              await EZB.api('/payments/mock-confirm/' + encodeURIComponent(booking.gateway_order_id), { method: 'POST' });
-              var mine = await EZB.api('/bookings/me');
-              currentBooking = mine.find(function (item) { return item.id === booking.id; }) || Object.assign({}, booking, { status: 'confirmed' });
-              currentTicket = null;
-              await renderReceipt();
-              EZB.toast('Payment confirmed. Booking is confirmed!', 'success');
-            } catch (error) {
-              EZB.toast(error.message);
-              payButton.disabled = false;
-            }
-          });
-        }
+        mountPaymentCheckout(
+          booking.cart_group_code || booking.booking_code,
+          booking.amount_paise,
+          booking,
+          booking.status,
+          booking.upi_utr
+        );
       }
 
       async function bookSelectedSlot() {
@@ -1142,6 +1343,7 @@
       });
 
       document.getElementById('cart-toggle').addEventListener('click', openCart);
+      document.getElementById('cart-open').addEventListener('click', openCart);
       document.getElementById('cart-close').addEventListener('click', closeCart);
       document.getElementById('cart-backdrop').addEventListener('click', closeCart);
       cartCheckout.addEventListener('click', checkoutCart);

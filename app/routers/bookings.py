@@ -7,6 +7,12 @@ from app.core.database import get_db
 from app.core.security import get_current_user, get_optional_user
 from app.models.user import User
 from app.schemas.cart import CartBookingCreate, CartBookingOut
+from app.schemas.payment import (
+    ClaimUpiIn,
+    PaymentVerificationOut,
+    RazorpayOrderOut,
+    RazorpayVerifyIn,
+)
 from app.schemas.booking import (
     BookingCreateRequest,
     BookingOut,
@@ -40,6 +46,59 @@ def create_cart_booking(
 ) -> CartBookingOut:
     """Lock every selected slot atomically and pay once for the whole cart."""
     return booking_service.create_cart_booking(db=db, user=current_user, payload=payload)
+
+
+@router.post(
+    "/api/v1/public/bookings/{booking_or_cart_code}/razorpay/order",
+    response_model=RazorpayOrderOut,
+)
+def create_razorpay_order(
+    booking_or_cart_code: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> RazorpayOrderOut:
+    """Create/reuse a venue-owned Razorpay order for one booking or a cart."""
+    return booking_service.create_razorpay_order(
+        db=db, user=current_user, booking_or_cart_code=booking_or_cart_code
+    )
+
+
+@router.post(
+    "/api/v1/public/bookings/{booking_or_cart_code}/razorpay/verify",
+    response_model=PaymentVerificationOut,
+)
+def verify_razorpay_payment(
+    booking_or_cart_code: str,
+    payload: RazorpayVerifyIn,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> PaymentVerificationOut:
+    """Verify the venue's HMAC signature and confirm the paid booking(s)."""
+    return booking_service.verify_razorpay_payment(
+        db=db,
+        user=current_user,
+        booking_or_cart_code=booking_or_cart_code,
+        payload=payload,
+    )
+
+
+@router.post(
+    "/api/v1/public/bookings/{booking_or_cart_code}/claim-upi",
+    response_model=PaymentVerificationOut,
+)
+def claim_upi_payment(
+    booking_or_cart_code: str,
+    payload: ClaimUpiIn,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> PaymentVerificationOut:
+    """Record a direct-UPI transfer and place it in the owner's approval queue."""
+    return booking_service.claim_upi_payment(
+        db=db,
+        user=current_user,
+        booking_or_cart_code=booking_or_cart_code,
+        payload=payload,
+    )
 
 
 @router.get("/api/v1/public/tickets/{code}", response_model=TicketOut)

@@ -43,6 +43,9 @@ class Booking(Base):
     payment_transaction_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("payment_transactions.id"), nullable=True
     )
+    # Day-1 direct UPI: optional customer reference and the time they claimed payment.
+    upi_utr: Mapped[str | None] = mapped_column(String(12), nullable=True)
+    payment_claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     confirmation_sent_via: Mapped[str | None] = mapped_column(String(20), nullable=True)
     is_open_game: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false", nullable=False, index=True

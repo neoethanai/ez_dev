@@ -5,6 +5,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, BeforeValidator, Field, field_validator, model_validator
 
+from app.schemas.payment import PublicPaymentOptionsOut
+
 PayoutMode = Literal["gateway_direct", "owner_upi_manual"]
 PaymentMode = Literal["ONLINE_ONLY", "PAY_AT_VENUE", "BOTH"]
 BookingMode = Literal["ONLINE", "WALK_IN", "BOTH"]
@@ -508,10 +510,10 @@ class UnblockRangeOut(BaseModel):
     updated_count: int
 
 
-class PublicVenueOut(BaseModel):
+class PublicVenueOut(PublicPaymentOptionsOut):
     """Active venue details plus the facilities a customer can book.
 
-    Payout credentials stay private; only the payout mode is exposed.
+    Payout credentials stay private; only the public key id and UPI VPA are exposed.
     """
 
     id: int

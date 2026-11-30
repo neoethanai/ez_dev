@@ -350,6 +350,15 @@
     if (method === 'ONLINE' && paymentStatus === 'PENDING') {
       return 'UNPAID (ONLINE)';
     }
+    if (String(value.status || '').toUpperCase() === 'PAYMENT_CLAIMED') {
+      return 'PAYMENT CLAIMED';
+    }
+    if (method === 'UPI' && paymentStatus === 'PENDING') {
+      return 'UPI CLAIMED';
+    }
+    if (method === 'RAZORPAY' && paymentStatus === 'PAID') {
+      return 'PAID';
+    }
     return paymentStatus || 'PENDING';
   }
 
