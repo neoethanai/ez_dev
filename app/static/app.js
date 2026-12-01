@@ -160,6 +160,16 @@
         message = message + ' [' + method + ' ' + path + ']';
         console.error('[EZB.api] 404 Not Found:', method, path, data);
       }
+      /* An authenticated request with an expired token must not leave a stale
+       * shell behind. Clear the cached identity and restart at /login with a
+       * safe return path so the user resumes where they left off. */
+      if (response.status === 401 && token && headers.Authorization) {
+        clearSession();
+        if (window.location.pathname !== '/login') {
+          var returnTo = window.location.pathname + window.location.search;
+          window.location.replace('/login?next=' + encodeURIComponent(returnTo));
+        }
+      }
       var error = new Error(message);
       error.status = response.status;
       error.detail = detail;
@@ -558,17 +568,51 @@
     return item;
   }
 
+  /* Only same-origin, single-slash paths can be used as a post-login target. */
+  function safeNextPath(value) {
+    var next = String(value || '');
+    if (!next || next.charAt(0) !== '/' || next.charAt(1) === '/') return '';
+    if (next.indexOf('\\') !== -1 || next.indexOf('/login') === 0) return '';
+    return next;
+  }
+
+  function nextAllowedForRole(role, next) {
+    var normalized = String(role || '').toLowerCase();
+    if (normalized === 'admin') return next === '/admin' || next.indexOf('/admin/') === 0;
+    if (normalized === 'owner' || normalized === 'staff') {
+      return next === '/owner' || next.indexOf('/owner/') === 0;
+    }
+    return next === '/' || next.indexOf('/book/') === 0 ||
+      next.indexOf('/ticket/') === 0 || next === '/my-bookings' ||
+      next.indexOf('/?') === 0 || next.indexOf('/availability-grid') === 0;
+  }
+
+  /* Called from login.html and from the shared auth modal: /auth/me is the
+   * authority on role so Super Admin upgrades and staff accounts route right. */
+  async function postLoginRedirect(fallbackRole) {
+    var role = String(fallbackRole || '').toLowerCase();
+    if (getToken()) {
+      try {
+        var me = await api('/auth/me');
+        if (me && me.role) role = String(me.role).toLowerCase();
+      } catch (error) {
+        // A cached role is still usable when /auth/me is briefly unavailable.
+      }
+    }
+    var params = new URLSearchParams(location.search);
+    var requested = safeNextPath(params.get('next'));
+    var partnerIntent = params.get('intent') === 'partner' || requested === '/owner';
+    if (requested && nextAllowedForRole(role, requested)) {
+      location.replace(requested);
+      return;
+    }
+    if (role === 'admin') location.replace('/admin');
+    else if (role === 'owner' || role === 'staff' || partnerIntent) location.replace('/owner');
+    else location.replace('/');
+  }
+
   function defaultRedirect(role) {
-    var next = new URLSearchParams(location.search).get('next');
-    if (role === 'owner') {
-      location.href = '/owner';
-      return;
-    }
-    if (next && next.indexOf('/') === 0 && next.indexOf('//') !== 0) {
-      location.href = next;
-      return;
-    }
-    location.href = '/';
+    return postLoginRedirect(role);
   }
 
   /* OTP + password login modal, shared by the landing page and booking page. */
@@ -1298,6 +1342,7 @@
     parsePhone: parsePhone,
     paymentLabel: paymentLabel,
     playNewBookingChime: playNewBookingChime,
+    postLoginRedirect: postLoginRedirect,
     raiseRefundDispute: raiseRefundDispute,
     renderIdentityPill: renderIdentityPill,
     saveSession: saveSession,

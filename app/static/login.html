@@ -6,6 +6,8 @@
   <meta name="description" content="Login or register for EzziBook as a customer or venue owner.">
   <title>Login / Register — EzziBook</title>
   <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="/static/css/tokens.css">
+  <link rel="stylesheet" href="/static/css/components.css">
 </head>
 <body class="min-h-screen bg-slate-50 font-sans text-slate-900 antialiased">
   <header class="border-b border-slate-200 bg-white">
@@ -28,12 +30,15 @@
     </section>
   </main>
 
-  <script src="/static/app.js?v=38"></script>
+  <script src="/static/app.js?v=40"></script>
   <script>
     document.getElementById('login-open-btn').addEventListener('click', function () {
-      var next = new URLSearchParams(window.location.search).get('next');
-      var safeNext = next && next.indexOf('/') === 0 && next.indexOf('//') !== 0 ? next : '/owner';
-      EZB.openAuthModal({ onSuccess: function () { window.location.href = safeNext; } });
+      var params = new URLSearchParams(window.location.search);
+      var partnerIntent = params.get('intent') === 'partner' || params.get('next') === '/owner';
+      EZB.openAuthModal({
+        roleLocked: partnerIntent ? 'owner' : null,
+        onSuccess: function () { EZB.postLoginRedirect(); },
+      });
     });
     EZB.syncIdentity();
   </script>

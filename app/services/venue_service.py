@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 from fastapi import HTTPException, status
 from PIL import Image, ImageOps, UnidentifiedImageError
 import httpx
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings, uploads_root
@@ -59,6 +59,7 @@ from app.schemas.venue import (
     FollowUpSettingsUpdate,
     FollowUpsOut,
     PaymentSettingsUpdateOut,
+    PublicVenueDiscoveryOut,
     ScheduleAlertOut,
     SupportTicketCreate,
     SupportTicketOut,
@@ -1767,6 +1768,101 @@ def list_owner_support_tickets(db: Session, owner: User) -> list[SupportTicketOu
         .order_by(SupportTicket.created_at.desc(), SupportTicket.id.desc())
     ).all()
     return [_support_ticket_out(ticket, venue) for ticket, venue in rows]
+
+
+MAX_PUBLIC_DISCOVERY_VENUES = 24
+
+
+def list_public_venues(
+    db: Session, q: str | None = None, limit: int = 12
+) -> list[PublicVenueDiscoveryOut]:
+    """Build the storefront's live venue cards for anonymous visitors.
+
+    Only paid, unsuspended venues are discoverable. A search term matches the
+    venue name, city/locality, address or an active unit's category. No
+    credentials, contact numbers or booking history leave this service.
+    """
+    term = _clean_optional(q)
+    conditions = [
+        Venue.is_paid_active.is_(True),
+        or_(
+            Venue.suspension_reason.is_(None),
+            func.trim(Venue.suspension_reason) == "",
+        ),
+    ]
+    if term:
+        pattern = f"%{term[:100]}%"
+        category_match = exists(
+            select(Facility.id).where(
+                Facility.venue_id == Venue.id,
+                Facility.is_active.is_(True),
+                or_(
+                    Facility.category.ilike(pattern),
+                    Facility.sport_or_category.ilike(pattern),
+                ),
+            )
+        )
+        conditions.append(
+            or_(
+                Venue.name.ilike(pattern),
+                Venue.city.ilike(pattern),
+                Venue.address.ilike(pattern),
+                category_match,
+            )
+        )
+
+    capped = max(1, min(MAX_PUBLIC_DISCOVERY_VENUES, int(limit)))
+    venues = list(
+        db.execute(
+            select(Venue)
+            .where(*conditions)
+            .order_by(Venue.is_verified.desc(), Venue.name.asc(), Venue.id.asc())
+            .limit(capped)
+        )
+        .scalars()
+        .all()
+    )
+    if not venues:
+        return []
+
+    venue_ids = [venue.id for venue in venues]
+    rows = db.execute(
+        select(
+            Facility.venue_id,
+            Facility.category,
+            Facility.sport_or_category,
+            Facility.price_per_slot_paise,
+            Facility.is_paid_booking,
+        )
+        .where(Facility.venue_id.in_(venue_ids), Facility.is_active.is_(True))
+        .order_by(Facility.id)
+    ).all()
+
+    categories: dict[int, list[str]] = {}
+    paid_prices: dict[int, list[int]] = {}
+    for venue_id, category, sport_or_category, price_paise, is_paid in rows:
+        label = _category_key(category) or _category_key(sport_or_category)
+        labels = categories.setdefault(int(venue_id), [])
+        if label and label.casefold() not in {item.casefold() for item in labels}:
+            labels.append(label)
+        if is_paid:
+            paid_prices.setdefault(int(venue_id), []).append(max(0, int(price_paise or 0)))
+
+    return [
+        PublicVenueDiscoveryOut(
+            slug=venue.venue_code,
+            venue_code=venue.venue_code,
+            name=venue.name,
+            city=venue.city,
+            address=venue.address,
+            about_text=_clean_optional(getattr(venue, "about_text", None)),
+            is_verified=bool(getattr(venue, "is_verified", False)),
+            cover_photo_url=(_stored_venue_photos(venue) or [None])[0],
+            categories=categories.get(venue.id, []),
+            starting_price_paise=min(paid_prices.get(venue.id, [0])),
+        )
+        for venue in venues
+    ]
 
 
 def get_public_venue_by_code(db: Session, venue_code: str) -> tuple[Venue, list[Facility]]:

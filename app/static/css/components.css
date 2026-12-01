@@ -1,0 +1,268 @@
+/*
+ * EzziBook shared UI primitives.
+ * Scoped to .ezb-* class names: importing this file never restyles the legacy
+ * Tailwind markup on /owner, /admin, /book, /ticket or /login.
+ */
+.ezb-topbar {
+  background: var(--surface-card);
+  border-bottom: 1px solid var(--surface-border);
+  color: var(--text-primary);
+}
+
+.ezb-topbar a,
+.ezb-topbar button {
+  min-height: var(--touch-target-min);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  font-size: var(--font-size-body);
+  font-weight: 600;
+  text-decoration: none;
+  border-radius: var(--radius-md);
+  padding: var(--space-2) var(--space-3);
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.ezb-topbar a:hover,
+.ezb-topbar button:hover {
+  background: var(--surface-canvas);
+  color: var(--brand-primary);
+}
+
+.ezb-topbar .ezb-brand {
+  color: var(--brand-navy);
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.ezb-topbar-nav {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.ezb-topbar-nav::-webkit-scrollbar {
+  display: none;
+}
+
+.ezb-topbar-nav a,
+.ezb-topbar-nav button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.ezb-btn {
+  min-height: var(--touch-target-min);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  padding: var(--space-2) var(--space-4);
+  font-size: var(--font-size-body);
+  font-weight: 700;
+  line-height: 1.2;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background var(--transition-fast), border-color var(--transition-fast),
+    transform var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.ezb-btn:active {
+  transform: translateY(1px);
+}
+
+.ezb-btn-primary {
+  background: var(--brand-primary);
+  color: var(--text-on-brand);
+  box-shadow: 0 2px 8px rgba(79, 70, 229, 0.2);
+}
+
+.ezb-btn-primary:hover {
+  background: var(--brand-primary-hover);
+  color: var(--text-on-brand);
+}
+
+.ezb-btn-outline {
+  background: var(--surface-card);
+  border-color: var(--surface-border);
+  color: var(--brand-primary);
+}
+
+.ezb-btn-outline:hover {
+  border-color: var(--brand-primary);
+  background: var(--surface-canvas);
+}
+
+.ezb-card {
+  background: var(--surface-card);
+  border: 1px solid var(--surface-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--surface-elevation);
+  min-width: 0;
+}
+
+.ezb-card-interactive {
+  transition: box-shadow var(--transition-fast), transform var(--transition-fast);
+}
+
+.ezb-card-interactive:hover {
+  box-shadow: var(--surface-elevation-hover);
+  transform: translateY(-2px);
+}
+
+.ezb-card-title {
+  color: var(--text-primary);
+  font-size: var(--font-size-card-title);
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.ezb-text-secondary {
+  color: var(--text-secondary);
+}
+
+.ezb-eyebrow {
+  color: var(--brand-primary);
+  font-size: var(--font-size-eyebrow);
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.ezb-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 24px;
+  border-radius: 999px;
+  padding: 2px var(--space-2);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.ezb-badge-verified {
+  background: rgba(13, 148, 136, 0.1);
+  color: var(--brand-calm-teal);
+}
+
+.ezb-badge-live {
+  background: rgba(5, 150, 105, 0.1);
+  color: var(--status-success);
+}
+
+.ezb-input {
+  min-height: var(--touch-target-min);
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--radius-md);
+  background: var(--surface-card);
+  color: var(--text-primary);
+  font-family: var(--font-family);
+  font-size: var(--font-size-body);
+  padding: var(--space-2) var(--space-3);
+}
+
+.ezb-input:focus-visible,
+.ezb-btn:focus-visible,
+.ezb-topbar a:focus-visible,
+.ezb-topbar button:focus-visible {
+  outline: 2px solid var(--brand-primary);
+  outline-offset: 2px;
+}
+
+.ezb-tabs {
+  display: flex;
+  gap: var(--space-2);
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.ezb-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.ezb-tab {
+  flex: 0 0 auto;
+  min-height: var(--touch-target-min);
+  border: 1px solid var(--surface-border);
+  border-radius: 999px;
+  background: var(--surface-card);
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: var(--font-size-body);
+  font-weight: 700;
+  padding: var(--space-2) var(--space-4);
+  white-space: nowrap;
+}
+
+.ezb-tab[aria-selected='true'] {
+  background: var(--brand-primary);
+  border-color: var(--brand-primary);
+  color: var(--text-on-brand);
+}
+
+.ezb-grid {
+  display: grid;
+  gap: var(--space-4);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (min-width: 640px) {
+  .ezb-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1024px) {
+  .ezb-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.ezb-skeleton-card {
+  min-height: 180px;
+  border-radius: var(--radius-lg);
+  background: linear-gradient(100deg, #eef2f7 20%, #f8fafc 40%, #eef2f7 60%);
+  background-size: 200% 100%;
+  animation: ezb-shimmer 1.2s ease-in-out infinite;
+}
+
+@keyframes ezb-shimmer {
+  to {
+    background-position: -200% 0;
+  }
+}
+
+.ezb-empty-state {
+  border: 1px dashed var(--surface-border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-card);
+  color: var(--text-secondary);
+  padding: var(--space-6);
+  text-align: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ezb-skeleton-card {
+    animation: none;
+  }
+
+  .ezb-card-interactive:hover,
+  .ezb-btn:active {
+    transform: none;
+  }
+}

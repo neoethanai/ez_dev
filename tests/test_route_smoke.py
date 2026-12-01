@@ -540,3 +540,161 @@ def test_frontend_api_calls_match_registered_routes() -> None:
         "Frontend API calls without a registered FastAPI route/method:\n"
         + "\n".join(unmatched)
     )
+
+
+def test_public_venue_discovery_route_is_registered() -> None:
+    """The storefront's anonymous discovery feed has a real GET route."""
+    assert ("GET", "/api/v1/public/venues") in _registered_routes()
+
+
+def test_public_venue_discovery_filters_and_payload(client: TestClient) -> None:
+    """Only paid, unsuspended venues are returned with safe card fields."""
+    from app.models.venue import Venue
+    from tests.conftest import TestingSessionLocal
+
+    owner_token = _register_and_login(client, "+919900000301", "owner")
+    headers = {"Authorization": f"Bearer {owner_token}"}
+
+    def _venue(name: str, city: str, address: str) -> dict:
+        response = client.post(
+            "/venues",
+            json={
+                "name": name,
+                "city": city,
+                "address": address,
+                "about_text": f"{name} description",
+                "contact_phone": "+919900000301",
+            },
+            headers=headers,
+        )
+        assert response.status_code == 201, response.text
+        venue = dict(response.json())
+        # The API allows only one pending venue per owner; clear each registration
+        # before creating the next one, then set the final states directly below.
+        payment = client.post(
+            f"/venues/{venue['id']}/pay-registration", headers=headers
+        )
+        assert payment.status_code == 201, payment.text
+        order_id = payment.json().get("gateway_order_id")
+        if order_id:
+            confirmed = client.post(
+                f"/payments/mock-confirm/{order_id}", headers=headers
+            )
+            assert confirmed.status_code == 200, confirmed.text
+        return venue
+
+    visible = _venue("Discovery Badminton Hub", "Pune", "12 Kharadi Road")
+    suspended = _venue("Discovery Dental Suite", "Pune", "8 Baner Road")
+    unpaid = _venue("Discovery Unpaid Studio", "Mumbai", "4 Andheri Lane")
+
+    facility = client.post(
+        f"/venues/{visible['id']}/facilities",
+        json={
+            "name": "Court 1",
+            "category": "Badminton",
+            "sport_or_category": "Badminton",
+            "is_paid_booking": True,
+            "price_per_slot_paise": 30_000,
+            "slot_duration_minutes": 60,
+            "payment_mode": "BOTH",
+        },
+        headers=headers,
+    )
+    assert facility.status_code == 201, facility.text
+
+    with TestingSessionLocal() as db:
+        for venue_id, is_active in (
+            (visible["id"], True),
+            (suspended["id"], True),
+            (unpaid["id"], False),
+        ):
+            row = db.get(Venue, int(venue_id))
+            assert row is not None
+            row.is_paid_active = is_active
+        paused = db.get(Venue, int(suspended["id"]))
+        assert paused is not None
+        paused.suspension_reason = "Safety inspection"
+        db.commit()
+
+    response = client.get("/api/v1/public/venues", params={"limit": 24})
+    assert response.status_code == 200, response.text
+    cards = response.json()
+    codes = {card["venue_code"] for card in cards}
+    assert visible["venue_code"] in codes
+    assert suspended["venue_code"] not in codes
+    assert unpaid["venue_code"] not in codes
+
+    card = next(item for item in cards if item["venue_code"] == visible["venue_code"])
+    assert card["slug"] == visible["venue_code"]
+    assert card["name"] == visible["name"]
+    assert card["city"] == "Pune"
+    assert card["about_text"] == f"{visible['name']} description"
+    assert card["categories"] == ["Badminton"]
+    assert card["starting_price_paise"] == 30_000
+    assert card["is_verified"] is False
+    assert "cover_photo_url" in card
+    for secret_key in (
+        "contact_phone",
+        "owner_upi_id",
+        "upi_id",
+        "razorpay_key_id",
+        "razorpay_key_secret",
+    ):
+        assert secret_key not in card
+
+    for term in ("Discovery Badminton", "Kharadi", "badminton"):
+        filtered = client.get("/api/v1/public/venues", params={"q": term})
+        assert filtered.status_code == 200, filtered.text
+        assert [item["venue_code"] for item in filtered.json()] == [
+            visible["venue_code"]
+        ]
+
+    for term in ("Discovery Dental", "Discovery Unpaid", "Baner"):
+        filtered = client.get("/api/v1/public/venues", params={"q": term})
+        assert filtered.status_code == 200, filtered.text
+        assert filtered.json() == []
+
+
+def test_landing_page_marketing_contract(client: TestClient) -> None:
+    """The front page ships the exact marketing copy and shared design assets."""
+    response = client.get("/")
+    assert response.status_code == 200, response.text
+    html = response.text
+
+    assert (
+        "<title>EzziBook — Instant Web &amp; WhatsApp Booking for Sports, "
+        "Clinics, Salons &amp; Studios</title>" in html
+    )
+    assert "Book turfs, clinics, salons &amp; studios in seconds." in html
+    assert "Check real-time slots, pay directly to the venue" in html
+    assert "✓ Live slot availability" in html
+    assert "✓ Direct venue payment" in html
+    assert "✓ Easy reschedule &amp; refund" in html
+    assert "Search venue, locality, or enter 6-char code like VN4821" in html
+    assert 'id="live-venues"' in html
+    assert 'id="pricing-cards"' in html
+    assert 'id="header-my-bookings"' in html
+    assert 'id="venue-search"' in html
+    assert 'id="discovery-form"' in html
+    assert "/static/css/tokens.css" in html
+    assert "/static/css/components.css" in html
+    assert "app.js?v=40" in html
+
+    for industry in ("sports", "clinic", "salon", "coworking"):
+        assert f'data-industry="{industry}"' in html
+
+
+def test_shared_cache_bust_matches_current_app_js() -> None:
+    """Every legacy page loads the same current app.js build."""
+    pages = (
+        "index.html",
+        "book.html",
+        "ticket.html",
+        "owner.html",
+        "admin.html",
+        "login.html",
+    )
+    for name in pages:
+        html = (STATIC_DIR / name).read_text(encoding="utf-8")
+        assert "app.js?v=40" in html, f"{name} is not on the current app.js build"
+        assert "app.js?v=39" not in html, f"{name} still references the old build"

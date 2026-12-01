@@ -1,0 +1,62 @@
+/*
+ * EzziBook design tokens — "Energetic Yet Calm".
+ * Loaded on every page before components.css. Only custom properties and a
+ * document-level font default live here so existing Tailwind layouts stay intact.
+ */
+:root {
+  /* Brand */
+  --brand-primary: #4f46e5;
+  --brand-primary-hover: #4338ca;
+  --brand-calm-teal: #0d9488;
+  --brand-navy: #0f172a;
+
+  /* Surfaces */
+  --surface-canvas: #f8fafc;
+  --surface-card: #ffffff;
+  --surface-border: #e2e8f0;
+  --surface-elevation: 0 4px 16px rgba(15, 23, 42, 0.04);
+  --surface-elevation-hover: 0 10px 24px rgba(15, 23, 42, 0.09);
+
+  /* Type */
+  --text-primary: #0f172a;
+  --text-secondary: #475569; /* WCAG AA (>= 4.5:1) on white and canvas */
+  --text-on-brand: #ffffff;
+  --font-family: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif;
+  --font-size-eyebrow: 12px;
+  --font-size-body: 14px;
+  --font-size-card-title: 18px;
+  --font-size-hero: clamp(28px, 5vw, 36px);
+
+  /* Shape and rhythm */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* Status */
+  --status-success: #059669;
+  --status-warning: #d97706;
+  --status-danger: #dc2626;
+
+  /* Ergonomics: every interactive control is thumb-friendly on mobile. */
+  --touch-target-min: 44px;
+  --transition-fast: 150ms ease;
+}
+
+html {
+  font-family: var(--font-family);
+  color: var(--text-primary);
+  background: var(--surface-canvas);
+}
+
+/* Respect users who prefer less motion in animated pills and cards. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --transition-fast: 0ms;
+  }
+}

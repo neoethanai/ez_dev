@@ -7,6 +7,8 @@
   <title>Digital Entry Pass — EzziBook</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="/static/qrcode.min.js"></script>
+  <link rel="stylesheet" href="/static/css/tokens.css">
+  <link rel="stylesheet" href="/static/css/components.css">
   <style>
     body { -webkit-tap-highlight-color: transparent; }
     #ticket-qr canvas, #ticket-qr img { width: 100% !important; height: auto !important; image-rendering: pixelated; }
@@ -176,7 +178,7 @@
     <p id="ticket-footer-note" class="no-print mt-5 text-center text-xs text-slate-500">Entry passes are verified by the code above; the QR is optional.</p>
   </main>
 
-  <script src="/static/app.js?v=38"></script>
+  <script src="/static/app.js?v=40"></script>
   <script>
     (function () {
       var segments = location.pathname.split('/').filter(Boolean);

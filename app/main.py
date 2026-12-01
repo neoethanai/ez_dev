@@ -14,6 +14,7 @@ from app.routers.auth import router as auth_router
 from app.routers.bookings import router as bookings_router
 from app.routers.invoices import router as invoices_router
 from app.routers.owner import router as owner_router
+from app.routers.public import router as public_router
 from app.routers.slots import router as slots_router
 from app.routers.venues import api_v1_router as venues_api_v1_router
 from app.routers.venues import router as venues_router
@@ -61,6 +62,9 @@ app.include_router(bookings_router)
 # Compatibility alias: customers also call /api/v1/bookings/*.
 app.include_router(bookings_router, prefix="/api/v1", include_in_schema=False)
 app.include_router(owner_router)
+# Public discovery is registered before the venue routers so /public/venues is
+# never considered a slug under /public/venues/{venue_slug}/...
+app.include_router(public_router)
 # Register the search route before any /venues/{venue_id} routes so "search" is not parsed as an id.
 app.include_router(slots_router)
 app.include_router(venues_router)

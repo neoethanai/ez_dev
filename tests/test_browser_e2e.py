@@ -19,6 +19,7 @@ import time as time_module
 from collections.abc import Generator
 from datetime import date, time as dt_time, timedelta
 from typing import Any
+from urllib.parse import quote
 from uuid import uuid4
 
 import httpx
@@ -1186,6 +1187,7 @@ def test_book_checkout_claim_and_owner_approval_dom(
         owner_page.goto(f"{base_url}/owner", wait_until="domcontentloaded")
         expect(owner_page.locator("#owner-bookings")).to_be_visible(timeout=25_000)
         owner_page.locator('[data-filter="upcoming"]').click()
+        owner_page.locator("#more-filters-btn").click()
         owner_page.locator('[data-status-filter="payment_claimed"]').click()
         approve = owner_page.locator(
             f'[data-action="approve-payment"][data-code="{group_code}"]'
@@ -1366,7 +1368,8 @@ def test_logout_back_button_never_exposes_owner_dashboard(
             venue["name"], timeout=25_000
         )
 
-        # Logout must replace the history entry, not push /login on top of /owner.
+        # Logout lives in the compact ••• menu; it must replace /owner in history.
+        page.locator("#owner-menu-btn").click()
         page.locator("#logout-btn").click()
         expect(page).to_have_url(re.compile(r"/login$"), timeout=25_000)
         stored = page.evaluate(
@@ -1377,7 +1380,8 @@ def test_logout_back_button_never_exposes_owner_dashboard(
         page.go_back(wait_until="domcontentloaded")
         assert not page.url.endswith("/owner"), page.url
         expect(page.locator("#venues-list")).to_have_count(0)
-        expect(page.get_by_text(venue["name"], exact=False)).to_have_count(0)
+        expect(page.locator("#logout-btn")).to_have_count(0)
+        expect(page.locator('[data-tab="venues"]')).to_have_count(0)
 
         # Back/Forward restore of /owner after the auth keys were removed: the
         # pageshow guard hides the DOM and replaces to /login with next=/owner.
@@ -1391,7 +1395,8 @@ def test_logout_back_button_never_exposes_owner_dashboard(
         page.go_back(wait_until="domcontentloaded")
         expect(page).to_have_url(re.compile(r"/login\?next=%2Fowner$"), timeout=25_000)
         expect(page.locator("#venues-list")).to_have_count(0)
-        expect(page.get_by_text(venue["name"], exact=False)).to_have_count(0)
+        expect(page.locator("#logout-btn")).to_have_count(0)
+        expect(page.locator('[data-tab="venues"]')).to_have_count(0)
 
         if viewport == MOBILE_VIEWPORT:
             _assert_no_horizontal_overflow(page, f"{label} logout back")
@@ -1424,5 +1429,143 @@ def test_mobile_admin_gst_invoice_no_errors_or_overflow(
         _record_invoice_in_admin_ui(page)
         _assert_no_horizontal_overflow(page, "mobile /admin (invoice issued)")
         _assert_clean(errors, "mobile /admin")
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize(
+    ("viewport", "label"),
+    [(DESKTOP_VIEWPORT, "desktop"), (MOBILE_VIEWPORT, "mobile")],
+)
+def test_landing_live_discovery_and_industry_switcher(
+    seeded_venue: dict[str, Any], browser_engine: Browser, viewport: dict[str, int], label: str
+) -> None:
+    """Real-browser front page: live cards, pricing and all four industries."""
+    base_url = str(seeded_venue["base_url"])
+    venue = seeded_venue["venue"]
+    context, page = _new_page(browser_engine, viewport)
+    errors = _attach_error_collectors(page)
+    try:
+        page.goto(
+            f"{base_url}/?q={quote(str(venue['name']))}", wait_until="domcontentloaded"
+        )
+        expect(page).to_have_title(
+            "EzziBook — Instant Web & WhatsApp Booking for Sports, "
+            "Clinics, Salons & Studios",
+            timeout=25_000,
+        )
+        expect(page.locator("h1")).to_contain_text(
+            "Book turfs, clinics, salons & studios in seconds.", timeout=25_000
+        )
+
+        card = page.locator(f'[data-venue-card="{venue["venue_code"]}"]')
+        expect(card).to_be_visible(timeout=25_000)
+        expect(card).to_contain_text(str(venue["name"]))
+        expect(card).to_contain_text("Badminton")
+        expect(card).to_contain_text("Table Tennis")
+        expect(card).to_contain_text("From ₹200 / slot")
+        expect(card.locator("[data-book-venue]")).to_have_attribute(
+            "href", f"/book/{venue['venue_code']}"
+        )
+        expect(page.locator("#search-status")).to_contain_text(
+            "1 venue(s) for", timeout=25_000
+        )
+
+        pricing = page.locator("#pricing-cards")
+        expect(pricing.locator("[data-price-card]")).to_have_count(3, timeout=25_000)
+        for plan in ("First venue", "Each additional venue", "Extra category unlock"):
+            expect(pricing).to_contain_text(plan)
+        expect(pricing).to_contain_text("₹")
+
+        industries = (
+            ("sports", "Sports & Turfs", "Hourly slot grid"),
+            ("clinic", "Clinics & Doctors", "Private appointment passes"),
+            ("salon", "Salons & Wellness", "Chair & suite categories"),
+            ("coworking", "Studios & Co-Working", "Rooms, desks & studios"),
+        )
+        for key, title, point in industries:
+            tab = page.locator(f'[data-industry="{key}"]')
+            tab.click()
+            expect(page.locator("#industry-title")).to_have_text(
+                title, timeout=25_000
+            )
+            expect(page.locator("#industry-points")).to_contain_text(point)
+            expect(tab).to_have_attribute("aria-selected", "true")
+
+        page.locator("#venue-search").fill(str(venue["name"]))
+        page.locator('#discovery-form button[type="submit"]').click()
+        expect(card).to_be_visible(timeout=25_000)
+
+        if viewport == MOBILE_VIEWPORT:
+            _assert_no_horizontal_overflow(page, f"{label} / landing")
+        _assert_clean(errors, f"{label} / landing")
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize(
+    ("viewport", "label"),
+    [(DESKTOP_VIEWPORT, "desktop"), (MOBILE_VIEWPORT, "mobile")],
+)
+def test_owner_active_toggle_archives_and_reactivates_unit(
+    seeded_venue: dict[str, Any], browser_engine: Browser, viewport: dict[str, int], label: str
+) -> None:
+    """The inline Active toggle archives a unit and Reactivate restores it."""
+    base_url = str(seeded_venue["base_url"])
+    token = str(seeded_venue["token"])
+    venue = seeded_venue["venue"]
+    target = seeded_venue["badminton"][0]
+    context, page = _new_page(browser_engine, viewport, token=token)
+    errors = _attach_error_collectors(page)
+    page.add_init_script(
+        "(function(){ var real = window.setInterval; window.setInterval = function(fn, ms){"
+        " return ms === 15000 ? 0 : real.apply(window, arguments); }; })();"
+    )
+    try:
+        page.goto(f"{base_url}/owner", wait_until="domcontentloaded")
+        page.locator('[data-tab="venues"]').click()
+        page.wait_for_load_state("networkidle")
+        expect(page.locator("#venues-list")).to_contain_text(
+            str(venue["name"]), timeout=25_000
+        )
+
+        card = _reveal_owner_card(page, int(target["id"]))
+        card.locator("[data-toggle-facility-edit]").click()
+        inline = card.locator("[data-facility-edit-form]")
+        expect(inline).to_be_visible(timeout=25_000)
+        active_label = inline.locator('label:has(input[name="is_active"])')
+        expect(active_label).to_contain_text("Active (accepting bookings)")
+
+        inline.locator('input[name="is_active"]').uncheck()
+        inline.locator('button[type="submit"]').click()
+        expect(page.get_by_text("Unit updated.", exact=False)).to_be_visible(
+            timeout=25_000
+        )
+        archived = next(
+            unit
+            for unit in _owner_facilities(base_url, token, int(venue["id"]))
+            if int(unit["id"]) == int(target["id"])
+        )
+        assert archived["is_active"] is False
+
+        reactivate = _wait_for_owner_card_button(
+            page, int(target["id"]), "button.btn-reactivate-facility"
+        )
+        expect(reactivate).to_have_text("Reactivate")
+        reactivate.click()
+        expect(page.get_by_text("Unit reactivated.", exact=False)).to_be_visible(
+            timeout=25_000
+        )
+        _wait_for_owner_card_button(page, int(target["id"]), "[data-delete-fac]")
+        revived = next(
+            unit
+            for unit in _owner_facilities(base_url, token, int(venue["id"]))
+            if int(unit["id"]) == int(target["id"])
+        )
+        assert revived["is_active"] is True
+
+        if viewport == MOBILE_VIEWPORT:
+            _assert_no_horizontal_overflow(page, f"{label} /owner active toggle")
+        _assert_clean(errors, f"{label} /owner active toggle")
     finally:
         context.close()

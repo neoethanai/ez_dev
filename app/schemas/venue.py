@@ -575,6 +575,25 @@ class SupportTicketOut(BaseModel):
     owner_name: str | None = None
 
 
+class PublicVenueDiscoveryOut(BaseModel):
+    """Lightweight storefront card for the public venue-discovery feed.
+
+    `slug` is the token used by `/book/{slug}` (the immutable venue code), so a
+    card can open live booking without knowing an internal database id.
+    """
+
+    slug: str
+    venue_code: str
+    name: str
+    city: str
+    address: str
+    about_text: str | None = None
+    is_verified: bool = False
+    cover_photo_url: str | None = None
+    categories: list[str] = Field(default_factory=list)
+    starting_price_paise: int = 0
+
+
 class PublicVenueOut(PublicPaymentOptionsOut):
     """Active venue details plus the facilities a customer can book.
 
