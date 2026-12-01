@@ -22,6 +22,9 @@ class Venue(Base):
     google_maps_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     business_category: Mapped[str | None] = mapped_column(String(50), nullable=True)
     registration_number: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    # Owner-supplied verification details, reviewed inside the admin portal.
+    about_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    gstin: Mapped[str | None] = mapped_column(String(20), nullable=True)
     # Guided onboarding: venue kind, up to 5 relative photo URLs, and house rules.
     venue_type: Mapped[str | None] = mapped_column(String(40), nullable=True)
     photos_json: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -129,6 +132,27 @@ class VenueStaff(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 
+class SupportTicket(Base):
+    """A portal-only owner grievance; no personal support channel is exposed."""
+
+    __tablename__ = "support_tickets"
+    __table_args__ = (
+        Index("ix_support_tickets_venue_id", "venue_id"),
+        Index("ix_support_tickets_owner_id", "owner_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    venue_id: Mapped[int] = mapped_column(Integer, ForeignKey("venues.id"), nullable=False)
+    owner_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False)
+    subject: Mapped[str] = mapped_column(String(150), nullable=False)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(10), default="OPEN", server_default="OPEN", nullable=False
+    )
+    admin_reply: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
 class PlatformPricingPlan(Base):
     __tablename__ = "platform_pricing_plans"
 
@@ -142,6 +166,8 @@ class PlatformPricingPlan(Base):
         DateTime(timezone=True), default=utc_now, index=True, nullable=False
     )
     notice_message: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    # Super-Admin editable platform VPA for manual quota unlocks; falls back to env config.
+    platform_upi_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
@@ -183,6 +209,8 @@ class PaymentTransaction(Base):
     purpose: Mapped[str] = mapped_column(String(50), nullable=False)
     gateway_order_id: Mapped[str] = mapped_column(String(100), unique=True, index=True, nullable=False)
     gateway_payment_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    # Manual quota unlocks must persist the UTR supplied by the owner.
+    manual_utr: Mapped[str | None] = mapped_column(String(35), nullable=True)
     gateway_linked_account_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
     amount_paise: Mapped[int] = mapped_column(Integer, nullable=False)
     included_facilities_quota: Mapped[int | None] = mapped_column(Integer, nullable=True)

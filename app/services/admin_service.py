@@ -11,7 +11,7 @@ from app.core.security import normalize_phone
 from app.models.booking import Booking, RefundDispute
 from app.models.slot import Slot
 from app.models.user import User, utc_now
-from app.models.venue import AdminAuditLog, Facility, PlatformPricingPlan, Venue
+from app.models.venue import AdminAuditLog, Facility, PlatformPricingPlan, SupportTicket, Venue
 from app.schemas.admin import (
     AdminAuditLogOut,
     AdminKpisOut,
@@ -24,6 +24,7 @@ from app.schemas.admin import (
     OwnerStatusUpdate,
     VenueStatusUpdate,
 )
+from app.schemas.venue import SupportTicketOut, SupportTicketUpdate
 from app.schemas.pricing import PricingMutationOut, PricingOverviewOut, PricingPlanCreate
 from app.services import subscription_service, whatsapp_service
 from app.services.pricing_service import (
@@ -433,6 +434,13 @@ def get_moderation_overview(
                     is_verified=bool(getattr(venue, "is_verified", False)),
                     suspension_reason=venue.suspension_reason,
                     facility_count=int(facility_counts.get(venue.id, 0)),
+                    about_text=getattr(venue, "about_text", None),
+                    google_maps_url=getattr(venue, "google_maps_url", None),
+                    gstin=getattr(venue, "gstin", None),
+                    payout_ready=bool(
+                        (getattr(venue, "upi_id", None) or "").strip()
+                        or (getattr(venue, "razorpay_key_id", None) or "").strip()
+                    ),
                 )
             )
 
@@ -478,3 +486,65 @@ def get_moderation_overview(
         page_size=effective_page_size,
         total_pages=max(1, (total_matching_owners + effective_page_size - 1) // effective_page_size),
     )
+
+
+def _admin_ticket_out(
+    ticket: SupportTicket, venue: Venue | None, owner: User | None
+) -> SupportTicketOut:
+    return SupportTicketOut(
+        id=ticket.id,
+        venue_id=ticket.venue_id,
+        owner_id=ticket.owner_id,
+        subject=ticket.subject,
+        message=ticket.message,
+        status=ticket.status,
+        admin_reply=ticket.admin_reply,
+        created_at=ticket.created_at,
+        venue_name=venue.name if venue is not None else None,
+        owner_name=(owner.full_name or owner.phone) if owner is not None else None,
+    )
+
+
+def list_support_tickets(db: Session, admin: User) -> list[SupportTicketOut]:
+    """Super-Admin-only private inbox for owner-raised platform issues."""
+    _require_admin(admin, "Only admins can review owner support issues")
+    rows = db.execute(
+        select(SupportTicket, Venue, User)
+        .join(Venue, Venue.id == SupportTicket.venue_id)
+        .join(User, User.id == SupportTicket.owner_id)
+        .order_by(
+            SupportTicket.status.asc(),
+            SupportTicket.created_at.desc(),
+            SupportTicket.id.desc(),
+        )
+    ).all()
+    return [_admin_ticket_out(ticket, venue, owner) for ticket, venue, owner in rows]
+
+
+def update_support_ticket(
+    db: Session, admin: User, ticket_id: int, payload: SupportTicketUpdate
+) -> SupportTicketOut:
+    """Reply and/or resolve an owner grievance without leaving the admin portal."""
+    _require_admin(admin, "Only admins can answer owner support issues")
+    data = payload.model_dump(exclude_unset=True)
+    if not data:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Provide a status or admin_reply",
+        )
+    ticket = db.get(SupportTicket, ticket_id)
+    if ticket is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Support ticket not found",
+        )
+    for field, value in data.items():
+        if field == "admin_reply" and isinstance(value, str):
+            value = value.strip() or None
+        setattr(ticket, field, value)
+    db.add(ticket)
+    db.commit()
+    db.refresh(ticket)
+    venue = db.get(Venue, ticket.venue_id)
+    owner = db.get(User, ticket.owner_id)
+    return _admin_ticket_out(ticket, venue, owner)

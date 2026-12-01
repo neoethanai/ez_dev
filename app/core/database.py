@@ -28,6 +28,7 @@ def ensure_schema(bind: Engine) -> None:
     # GST columns must be added with their defaults before the generic compiler
     # loop, so old pricing rows receive usable values on an existing database.
     _ensure_gst_columns(bind)
+    _ensure_verification_columns(bind)
     # New follow-up columns on venues (followup_recall_days,
     # followup_templates_json) and the customer_followup_logs table are handled
     # by the non-destructive create_all / ADD COLUMN IF NOT EXISTS loop below.
@@ -47,6 +48,7 @@ def ensure_schema(bind: Engine) -> None:
                     text(f"ALTER TABLE {table.name} ADD COLUMN IF NOT EXISTS {definition}")
                 )
     _ensure_onboarding_columns(bind)
+    _ensure_quota_unlock_columns(bind)
     _ensure_direct_payment_columns(bind)
     _ensure_checkout_payment_columns(bind)
     _ensure_booking_refund_columns(bind)
@@ -94,6 +96,23 @@ def _ensure_gst_columns(bind: Engine) -> None:
             connection.execute(text(statement))
 
 
+def _ensure_verification_columns(bind: Engine) -> None:
+    """Add owner verification fields and the editable platform VPA non-destructively.
+
+    ``support_tickets`` is created by ``create_all`` above; no existing column or
+    row is ever dropped when Super Admin edits these settings.
+    """
+    statements: tuple[str, ...] = (
+        "ALTER TABLE venues ADD COLUMN IF NOT EXISTS about_text TEXT",
+        "ALTER TABLE venues ADD COLUMN IF NOT EXISTS google_maps_url VARCHAR(500)",
+        "ALTER TABLE venues ADD COLUMN IF NOT EXISTS gstin VARCHAR(20)",
+        "ALTER TABLE platform_pricing_plans ADD COLUMN IF NOT EXISTS platform_upi_id VARCHAR(120)",
+    )
+    with bind.begin() as connection:
+        for statement in statements:
+            connection.execute(text(statement))
+
+
 def _ensure_onboarding_columns(bind: Engine) -> None:
     """Add guided-onboarding columns to databases created before this milestone.
 
@@ -112,6 +131,17 @@ def _ensure_onboarding_columns(bind: Engine) -> None:
     with bind.begin() as connection:
         for statement in statements:
             connection.execute(text(statement))
+
+
+def _ensure_quota_unlock_columns(bind: Engine) -> None:
+    """Persist manual quota-unlock UTRs on databases created before this field."""
+    with bind.begin() as connection:
+        connection.execute(
+            text(
+                "ALTER TABLE payment_transactions ADD COLUMN IF NOT EXISTS "
+                "manual_utr VARCHAR(35)"
+            )
+        )
 
 
 def _ensure_direct_payment_columns(bind: Engine) -> None:

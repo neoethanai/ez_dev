@@ -28,10 +28,12 @@
     </section>
   </main>
 
-  <script src="/static/app.js?v=35"></script>
+  <script src="/static/app.js?v=38"></script>
   <script>
     document.getElementById('login-open-btn').addEventListener('click', function () {
-      EZB.openAuthModal({ onSuccess: function () { window.location.href = '/owner'; } });
+      var next = new URLSearchParams(window.location.search).get('next');
+      var safeNext = next && next.indexOf('/') === 0 && next.indexOf('//') !== 0 ? next : '/owner';
+      EZB.openAuthModal({ onSuccess: function () { window.location.href = safeNext; } });
     });
     EZB.syncIdentity();
   </script>

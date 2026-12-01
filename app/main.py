@@ -24,6 +24,17 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 UPLOADS_DIR = uploads_root()
 UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 
+# Portals and tickets must never be served from a disk/bfcache snapshot after logout.
+NO_STORE_HEADERS: dict[str, str] = {
+    "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+    "Pragma": "no-cache",
+}
+
+
+def no_store_html(path: Path) -> FileResponse:
+    """Serve a private HTML document with no-store response headers."""
+    return FileResponse(path, media_type="text/html", headers=dict(NO_STORE_HEADERS))
+
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
@@ -68,17 +79,17 @@ def landing_page() -> FileResponse:
 
 @app.get("/owner", response_class=HTMLResponse)
 def owner_dashboard_page() -> FileResponse:
-    return FileResponse(STATIC_DIR / "owner.html", media_type="text/html")
+    return no_store_html(STATIC_DIR / "owner.html")
 
 
 @app.get("/admin", response_class=HTMLResponse)
 def admin_dashboard_page() -> FileResponse:
-    return FileResponse(STATIC_DIR / "admin.html", media_type="text/html")
+    return no_store_html(STATIC_DIR / "admin.html")
 
 
 @app.get("/login", response_class=HTMLResponse)
 def login_page() -> FileResponse:
-    return FileResponse(STATIC_DIR / "login.html", media_type="text/html")
+    return no_store_html(STATIC_DIR / "login.html")
 
 
 @app.get("/terms", response_class=HTMLResponse)
@@ -93,7 +104,7 @@ def booking_page(venue_code: str) -> FileResponse:
 
 @app.get("/ticket/{booking_code}", response_class=HTMLResponse)
 def ticket_page(booking_code: str) -> FileResponse:
-    return FileResponse(STATIC_DIR / "ticket.html", media_type="text/html")
+    return no_store_html(STATIC_DIR / "ticket.html")
 
 
 @app.get("/health")

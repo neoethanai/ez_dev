@@ -31,10 +31,50 @@
   }
 
   function clearSession() {
-    localStorage.removeItem(TOKEN_KEY);
-    localStorage.removeItem(ROLE_KEY);
-    localStorage.removeItem(PHONE_KEY);
-    localStorage.removeItem(NAME_KEY);
+    [TOKEN_KEY, ROLE_KEY, PHONE_KEY, NAME_KEY].forEach(function (key) {
+      try {
+        localStorage.removeItem(key);
+        sessionStorage.removeItem(key);
+      } catch (error) {
+        // Storage may be disabled; no session keys can survive in that case.
+      }
+    });
+  }
+
+  var PROTECTED_PORTALS = {
+    '/owner': ['owner', 'staff'],
+    '/admin': ['admin'],
+  };
+
+  function portalAuthIsValid(pathname) {
+    var allowedRoles = PROTECTED_PORTALS[pathname];
+    if (!allowedRoles) return true;
+    try {
+      var token = localStorage.getItem(TOKEN_KEY);
+      var role = localStorage.getItem(ROLE_KEY);
+      return Boolean(token) && allowedRoles.indexOf(role) !== -1;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  /* pageshow fires on normal loads and on bfcache restores (event.persisted),
+   * so a Back/Forward navigation re-checks auth against the restored DOM. */
+  function guardProtectedPortal() {
+    if (portalAuthIsValid(window.location.pathname)) return;
+    if (window.__ezbPortalGuardFired) return;
+    window.__ezbPortalGuardFired = true;
+    document.documentElement.style.visibility = 'hidden';
+    window.location.replace(
+      '/login?next=' + encodeURIComponent(window.location.pathname)
+    );
+  }
+
+  window.addEventListener('pageshow', guardProtectedPortal);
+
+  function logout() {
+    clearSession();
+    window.location.replace('/login');
   }
 
   function maskPhone(phone) {
@@ -1246,6 +1286,7 @@
     isEditingField: isEditingField,
     isModalOpen: isModalOpen,
     istTime: istTime,
+    logout: logout,
     maskPhone: maskPhone,
     money: money,
     mountPhoneInput: mountPhoneInput,

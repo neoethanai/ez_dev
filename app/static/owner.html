@@ -5,6 +5,30 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="description" content="EzziBook owner dashboard - venues, facilities and slots.">
   <title>Owner Dashboard — EzziBook</title>
+  <script>
+  /* bfcache logout guard: registered before the dashboard body is parsed.
+   * Kept in sync with EZB's shared guard in /static/app.js. */
+  (function () {
+    function guard() {
+      var path = window.location.pathname;
+      var allowed = path === '/owner' ? ['owner', 'staff'] : path === '/admin' ? ['admin'] : null;
+      if (!allowed) return;
+      var token = null;
+      var role = '';
+      try {
+        token = localStorage.getItem('ezzibook_token');
+        role = localStorage.getItem('ezzibook_role');
+      } catch (err) { token = null; }
+      if (token && allowed.indexOf(role) !== -1) return;
+      if (window.__ezbPortalGuardFired) return;
+      window.__ezbPortalGuardFired = true;
+      document.documentElement.style.visibility = 'hidden';
+      window.location.replace('/login?next=' + encodeURIComponent(path));
+    }
+    window.addEventListener('pageshow', guard);
+    guard();
+  })();
+  </script>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="/static/qrcode.min.js"></script>
   <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
@@ -300,7 +324,15 @@
             <input id="venue-form-lat" name="latitude" type="number" step="any" placeholder="Latitude (optional)" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
             <input id="venue-form-lng" name="longitude" type="number" step="any" placeholder="Longitude (optional)" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
           </div>
-          <input id="venue-form-maps" name="google_maps_url" type="url" placeholder="Google Maps Link (optional)" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
+          <label class="block text-xs font-semibold uppercase tracking-wide text-slate-500">Google Maps Link (optional)
+            <input id="venue-form-maps" name="google_maps_url" type="url" placeholder="Google Maps Link (optional)" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal normal-case tracking-normal text-slate-900">
+          </label>
+          <label class="block text-xs font-semibold uppercase tracking-wide text-slate-500">About Venue
+            <textarea id="venue-form-about" name="about_text" rows="3" maxlength="5000" placeholder="Short introduction shown to the verification team" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal normal-case tracking-normal text-slate-900"></textarea>
+          </label>
+          <label class="block text-xs font-semibold uppercase tracking-wide text-slate-500">GSTIN (optional)
+            <input id="venue-form-gstin" name="gstin" maxlength="20" placeholder="GSTIN (optional)" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal normal-case tracking-normal text-slate-900">
+          </label>
           <select id="venue-form-category" name="business_category" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
             <option value="">Business Category (optional)</option>
             <option value="Clinic">Clinic</option>
@@ -366,6 +398,26 @@
       </details>
 
       <div id="venues-list" class="space-y-4"></div>
+
+      <details id="support-panel" class="ezb-accordion rounded-2xl border border-slate-200 bg-white shadow-sm">
+        <summary class="ezb-summary"><span>Raise Platform Issue / Help</span><span id="support-open-count" class="ezb-count-badge">0 open</span></summary>
+        <div class="ezb-accordion-body space-y-3">
+          <p class="text-xs text-slate-500">Billing or technical issue? Raise it here — the EzziBook team replies inside this portal.</p>
+          <form id="support-form" class="grid gap-2 sm:grid-cols-2">
+            <label class="text-xs font-semibold uppercase tracking-wide text-slate-500 sm:col-span-2">Venue
+              <select id="support-venue" required class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-normal normal-case tracking-normal text-slate-900"></select>
+            </label>
+            <label class="text-xs font-semibold uppercase tracking-wide text-slate-500 sm:col-span-2">Subject
+              <input id="support-subject" required minlength="3" maxlength="150" placeholder="e.g. Payment not reflecting" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal normal-case tracking-normal text-slate-900">
+            </label>
+            <label class="text-xs font-semibold uppercase tracking-wide text-slate-500 sm:col-span-2">Message
+              <textarea id="support-message" required minlength="5" maxlength="5000" rows="3" placeholder="Describe the issue so we can verify it quickly" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal normal-case tracking-normal text-slate-900"></textarea>
+            </label>
+            <button type="submit" class="rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white sm:col-span-2">Submit Issue</button>
+          </form>
+          <div id="support-tickets" class="space-y-2 border-t border-slate-100 pt-3"></div>
+        </div>
+      </details>
     </section>
 
     <!-- TAB 4: FOLLOW-UPS -->
@@ -432,7 +484,7 @@
 
   <!-- Venue edit modal -->
   <div id="venue-edit-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/40 p-4">
-    <div class="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl space-y-3">
+    <div class="max-h-[88vh] w-full max-w-md space-y-3 overflow-y-auto rounded-2xl bg-white p-5 shadow-xl">
       <h3 class="font-bold">Edit Venue</h3>
       <input id="venue-edit-name" placeholder="Venue name" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
       <input id="venue-edit-address" placeholder="Address" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
@@ -444,7 +496,15 @@
         <input id="venue-edit-lat" type="number" step="any" placeholder="Latitude" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
         <input id="venue-edit-lng" type="number" step="any" placeholder="Longitude" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
       </div>
-      <input id="venue-edit-maps" type="url" placeholder="Google Maps Link (optional)" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
+      <label class="block text-xs font-semibold uppercase tracking-wide text-slate-500">Google Maps Link (optional)
+        <input id="venue-edit-maps" type="url" placeholder="Google Maps Link (optional)" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal normal-case tracking-normal text-slate-900">
+      </label>
+      <label class="block text-xs font-semibold uppercase tracking-wide text-slate-500">About Venue
+        <textarea id="venue-edit-about" rows="3" maxlength="5000" placeholder="Short introduction shown to the verification team" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal normal-case tracking-normal text-slate-900"></textarea>
+      </label>
+      <label class="block text-xs font-semibold uppercase tracking-wide text-slate-500">GSTIN (optional)
+        <input id="venue-edit-gstin" maxlength="20" placeholder="GSTIN (optional)" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal normal-case tracking-normal text-slate-900">
+      </label>
       <select id="venue-edit-category" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
         <option value="">Business Category (optional)</option>
         <option value="Clinic">Clinic</option>
@@ -517,18 +577,51 @@
     </div>
   </div>
 
+  <!-- Quota unlock modal (manual UPI fallback) -->
+  <div id="quota-unlock-modal" class="fixed inset-0 z-[55] hidden items-center justify-center bg-slate-900/50 p-4">
+    <div class="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl space-y-3">
+      <h3 class="font-bold text-slate-900">Unlock +1 Facility Category</h3>
+      <p id="quota-unlock-intro" class="text-sm text-slate-700"></p>
+      <div id="quota-unlock-upi-wrap" class="rounded-xl bg-emerald-50 p-3">
+        <p class="text-xs font-semibold text-emerald-900">EzziBook Platform UPI ID</p>
+        <div class="mt-1 flex flex-wrap items-center gap-2">
+          <code id="quota-unlock-upi" class="min-w-0 break-all font-mono text-sm text-emerald-900"></code>
+          <button id="quota-unlock-copy" type="button" class="rounded-lg border border-emerald-300 px-2 py-1 text-xs font-semibold text-emerald-800">Copy UPI ID</button>
+        </div>
+        <p class="mt-2 text-xs text-emerald-800">Pay the amount above, then enter the UTR / Transaction Reference from your payment app.</p>
+      </div>
+      <div id="quota-unlock-qr-wrap" class="hidden rounded-xl border border-emerald-200 bg-white p-3 text-center">
+        <p class="text-xs font-semibold text-emerald-900">Platform UPI QR Scanner</p>
+        <div id="quota-unlock-qr" class="mx-auto mt-2 grid min-h-[132px] w-[132px] place-items-center overflow-hidden rounded-lg bg-white"></div>
+        <p class="mt-2 text-[11px] text-slate-500">Scan with any UPI app to pay EzziBook directly.</p>
+      </div>
+      <p id="quota-unlock-fallback" class="hidden rounded-xl bg-amber-50 p-3 text-xs text-amber-900">
+        Platform UPI is not configured yet. <span id="quota-unlock-fallback-text">Contact EzziBook support to complete the payment.</span>
+        <a id="quota-unlock-support" href="#" target="_blank" rel="noopener" class="hidden font-semibold underline">Chat on WhatsApp</a>
+      </p>
+      <label class="block text-xs font-semibold text-slate-700" for="quota-unlock-utr">12-character UTR / Transaction Reference</label>
+      <input id="quota-unlock-utr" type="text" minlength="12" maxlength="35" autocomplete="off" placeholder="e.g. 123456789012" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
+      <p id="quota-unlock-error" class="hidden text-xs font-semibold text-rose-700"></p>
+      <div class="flex justify-end gap-2 pt-1">
+        <button id="quota-unlock-cancel" type="button" class="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold">Cancel</button>
+        <button id="quota-unlock-submit" type="button" class="rounded-lg bg-emerald-700 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-800">Verify & Unlock +1 Category</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Venue photo lightbox -->
   <div id="photo-lightbox" class="fixed inset-0 z-[60] hidden items-center justify-center bg-slate-950/85 p-4">
     <button id="photo-lightbox-close" type="button" aria-label="Close photo preview" class="absolute right-4 top-4 grid h-10 w-10 place-items-center rounded-full bg-white/90 text-xl font-black text-slate-900">×</button>
     <img id="photo-lightbox-img" src="" alt="Venue photo preview" class="rounded-xl shadow-2xl">
   </div>
 
-  <script src="/static/app.js?v=35"></script>
+  <script src="/static/app.js?v=38"></script>
 
   <script>
   (function () {
-    var state = { venues: [], facilities: [], presets: [], selectedFacilityId: null, slotCategoryKey: '', slotAllCategory: false, bookings: [], bookingOffset: 0, bookingFilter: 'today', bookingSearch: '', bookingFacilityId: '', bookingStatusFilter: 'all', bookingTotal: 0, bookingsRequestSeq: 0, ledgerStartDate: '', ledgerEndDate: '', slotModal: null, isStaff: false, staffByVenue: {}, extraFacilityFeePaise: null, gstEnabled: false, gstRatePercent: 0, gstInclusive: false, assistedSetupFeePaise: null, assistedSetupFeeInr: null, supportWhatsappNumber: '', platformNotice: '', followupVenueId: null, followups: null, seenBookingIds: Object.create(null), syncInFlight: false, quotaError: null, scheduleAlerts: [], scheduleAlertsHidden: false, scheduleAlertsShowAll: false, scheduleOverview: null, scheduleHistoryLogs: [], scheduleHistoryShowAll: false, scheduleHistoryFilter: 'all' };
+    var state = { venues: [], facilities: [], presets: [], selectedFacilityId: null, slotCategoryKey: '', slotAllCategory: false, bookings: [], bookingOffset: 0, bookingFilter: 'today', bookingSearch: '', bookingFacilityId: '', bookingStatusFilter: 'all', bookingTotal: 0, bookingsRequestSeq: 0, ledgerStartDate: '', ledgerEndDate: '', slotModal: null, isStaff: false, staffByVenue: {}, extraFacilityFeePaise: null, gstEnabled: false, gstRatePercent: 0, gstInclusive: false, assistedSetupFeePaise: null, assistedSetupFeeInr: null, supportWhatsappNumber: '', platformNotice: '', followupVenueId: null, followups: null, seenBookingIds: Object.create(null), syncInFlight: false, quotaError: null, scheduleAlerts: [], scheduleAlertsHidden: false, scheduleAlertsShowAll: false, scheduleOverview: null, scheduleHistoryLogs: [], scheduleHistoryShowAll: false, scheduleHistoryFilter: 'all', quotaUnlockOrder: null, supportTickets: [] };
     var NOTICE_DISMISS_KEY = 'ezzibook_platform_notice_dismissed';
+    var QUOTA_UTR_PATTERN = /^[A-Za-z0-9]{12,35}$/;
     // Keep this identical to WALK_IN_ROUTE in app/routers/owner.py (plus the router prefix).
     var WALK_IN_ENDPOINT = '/api/v1/owner/facilities/{facility_id}/slots/{slot_id}/walk-in';
     var $ = function(id){ return document.getElementById(id); };
@@ -1059,6 +1152,7 @@
     }
 
     function requireCounterUser() {
+      if (window.__ezbPortalGuardFired) return false;
       var s = EZB.session();
       if (!s.token) { location.href = '/'; return false; }
       if (s.role !== 'owner' && s.role !== 'staff') { EZB.toast('Counter account required.'); location.href='/'; return false; }
@@ -1090,7 +1184,7 @@
     }
 
     document.querySelectorAll('.tab-btn').forEach(function(b){ b.addEventListener('click', function(){ showTab(b.dataset.tab); }); });
-    $('logout-btn').addEventListener('click', function(){ EZB.clearSession(); location.href='/'; });
+    $('logout-btn').addEventListener('click', function(){ EZB.logout(); });
     $('platform-notice-dismiss').addEventListener('click', function(){
       try { localStorage.setItem(NOTICE_DISMISS_KEY, state.platformNotice); } catch(err) { /* storage disabled */ }
       $('platform-notice').classList.add('hidden');
@@ -1377,10 +1471,43 @@
     });
 
     // ---------- VENUES / FACILITIES ----------
+    function renderSupportVenues() {
+      var sel = $('support-venue');
+      var current = sel.value;
+      sel.innerHTML = state.venues.map(function(v){
+        return '<option value="'+v.id+'">'+esc(v.name)+' ('+esc(v.venue_code)+')</option>';
+      }).join('');
+      if (current && state.venues.some(function(v){ return String(v.id) === current; })) sel.value = current;
+    }
+
+    function renderSupportTickets() {
+      var open = (state.supportTickets || []).filter(function(t){ return t.status === 'OPEN'; }).length;
+      $('support-open-count').textContent = open + ' open';
+      $('support-tickets').innerHTML = (state.supportTickets || []).map(function(t){
+        return '<div class="rounded-xl border border-slate-200 p-3">' +
+          '<div class="flex flex-wrap items-center justify-between gap-2">' +
+            '<p class="text-sm font-semibold">'+esc(t.subject)+'</p>' +
+            '<span class="rounded-full px-2 py-0.5 text-[11px] font-semibold ' + (t.status === 'OPEN' ? 'bg-amber-50 text-amber-700' : 'bg-emerald-50 text-emerald-700') + '">'+esc(t.status)+'</span>' +
+          '</div>' +
+          '<p class="mt-1 text-xs text-slate-500">'+esc(t.venue_name || '')+' · '+esc(String(t.created_at || '').slice(0, 10))+'</p>' +
+          '<p class="mt-2 whitespace-pre-wrap text-xs text-slate-700">'+esc(t.message)+'</p>' +
+          (t.admin_reply ? '<p class="mt-2 rounded-lg bg-indigo-50 p-2 text-xs text-indigo-900"><strong>EzziBook reply:</strong> '+esc(t.admin_reply)+'</p>' : '') +
+        '</div>';
+      }).join('') || '<p class="text-xs text-slate-400">No issues raised yet.</p>';
+    }
+
+    async function loadSupportTickets() {
+      try {
+        state.supportTickets = await EZB.api('/api/v1/owner/support-tickets');
+        renderSupportTickets();
+      } catch(err) { EZB.toast(err.message); }
+    }
+
     async function loadVenues() {
       state.venues = [];
       state.facilities = [];
       state.staffByVenue = {};
+      $('support-panel').classList.toggle('hidden', !!state.isStaff);
       if (state.isStaff) {
         // Staff only see facilities at their assigned venues.
         try {
@@ -1426,6 +1553,8 @@
       // Brand-new owners see the setup form; owners with venues start with a calm list.
       $('create-venue-panel').open = state.venues.length === 0;
       renderBulkVenues();
+      renderSupportVenues();
+      loadSupportTickets();
       renderFacilityCategorySelect();
       renderVenues();
       ensureFacilitySelect();
@@ -1585,43 +1714,146 @@
       return !!state.quotaError;
     }
 
+    function quotaSupportLink(order) {
+      if (order && (order.support_whatsapp || order.whatsapp_support_url)) {
+        return order.support_whatsapp || order.whatsapp_support_url;
+      }
+      return state.supportWhatsappNumber ? 'https://wa.me/' + state.supportWhatsappNumber : '';
+    }
+
+    function platformUpiQrUri(upi, amountPaise) {
+      var uri = 'upi://pay?pa=' + encodeURIComponent(upi) + '&pn=' + encodeURIComponent('EzziBook');
+      if (Number.isFinite(Number(amountPaise)) && Number(amountPaise) > 0) {
+        uri += '&am=' + (Number(amountPaise) / 100).toFixed(2) + '&cu=INR';
+      }
+      return uri;
+    }
+
+    function renderPlatformUpiQr(upi, amountPaise) {
+      var wrap = $('quota-unlock-qr-wrap');
+      var holder = $('quota-unlock-qr');
+      holder.innerHTML = '';
+      wrap.classList.toggle('hidden', !upi);
+      if (!upi) return;
+      if (typeof QRCode !== 'function') {
+        holder.textContent = 'QR unavailable';
+        return;
+      }
+      try {
+        new QRCode(holder, {
+          text: platformUpiQrUri(upi, amountPaise),
+          width: 132,
+          height: 132,
+          colorDark: '#0f172a',
+          colorLight: '#ffffff',
+          correctLevel: QRCode.CorrectLevel.M
+        });
+      } catch (err) {
+        holder.textContent = 'QR unavailable';
+      }
+    }
+
+    function openQuotaUnlockModal(venueId, order) {
+      state.quotaUnlockOrder = { venue_id: Number(venueId), order: order };
+      var amountLabel = order.amount_paise == null ? unlockPriceLabel() : EZB.wholeRupees(order.amount_paise);
+      $('quota-unlock-intro').textContent = 'Pay ' + (amountLabel || 'the unlock fee') + ' to EzziBook Platform UPI to unlock +1 facility category';
+      var upi = String(order.platform_upi_id || order.upi_id || '').trim();
+      $('quota-unlock-upi-wrap').classList.toggle('hidden', !upi);
+      $('quota-unlock-upi').textContent = upi;
+      renderPlatformUpiQr(upi, order.amount_paise);
+      $('quota-unlock-fallback').classList.toggle('hidden', !!upi);
+      var support = quotaSupportLink(order);
+      var supportLink = $('quota-unlock-support');
+      supportLink.classList.toggle('hidden', !support);
+      if (support) supportLink.href = support;
+      $('quota-unlock-fallback-text').textContent = support
+        ? 'Contact EzziBook support on WhatsApp to complete the payment.'
+        : 'Contact EzziBook support to complete the payment.';
+      $('quota-unlock-utr').value = '';
+      $('quota-unlock-error').classList.add('hidden');
+      $('quota-unlock-error').textContent = '';
+      $('quota-unlock-submit').disabled = false;
+      showDialog('quota-unlock-modal');
+      $('quota-unlock-utr').focus();
+    }
+
+    async function submitQuotaUnlock() {
+      var pending = state.quotaUnlockOrder;
+      if (!pending) return;
+      var utr = $('quota-unlock-utr').value.trim();
+      var errorBox = $('quota-unlock-error');
+      if (!QUOTA_UTR_PATTERN.test(utr)) {
+        errorBox.textContent = 'Enter a valid 12-character UTR / Transaction Reference (12-35 letters or numbers).';
+        errorBox.classList.remove('hidden');
+        $('quota-unlock-utr').focus();
+        return;
+      }
+      errorBox.classList.add('hidden');
+      var submit = $('quota-unlock-submit');
+      submit.disabled = true;
+      try {
+        await EZB.api('/api/v1/venues/' + pending.venue_id + '/quota-unlock/verify', {
+          method:'POST',
+          body: JSON.stringify({ order_id: pending.order.gateway_order_id, utr: utr, confirm_manual: true })
+        });
+        closeDialog('quota-unlock-modal');
+        state.quotaUnlockOrder = null;
+        state.quotaError = null;
+        EZB.toast('Unlocked +1 facility category.', 'success');
+        await loadVenues();
+      } catch(err) {
+        errorBox.textContent = err.message || 'Verification failed. Check the UTR and try again.';
+        errorBox.classList.remove('hidden');
+      } finally {
+        submit.disabled = false;
+      }
+    }
+
+    $('quota-unlock-cancel').addEventListener('click', function(){
+      closeDialog('quota-unlock-modal');
+      state.quotaUnlockOrder = null;
+    });
+    $('quota-unlock-modal').addEventListener('click', function(e){
+      if (e.target === e.currentTarget) {
+        closeDialog('quota-unlock-modal');
+        state.quotaUnlockOrder = null;
+      }
+    });
+    $('quota-unlock-copy').addEventListener('click', function(){
+      copyTextValue($('quota-unlock-upi').textContent, 'UPI ID');
+    });
+    $('quota-unlock-submit').addEventListener('click', submitQuotaUnlock);
+
     async function unlockFacilityQuota(venueId) {
       try {
         var order = await EZB.api('/api/v1/venues/' + venueId + '/quota-unlock/order', { method:'POST' });
         if (order.mode === 'manual_upi') {
-          var amountLabel = order.amount_paise == null ? unlockPriceLabel() : EZB.wholeRupees(order.amount_paise);
-          var prompt = 'Pay ' + (amountLabel || 'the unlock fee') + ' to ' + (order.upi_id || 'the owner UPI ID') + ' to unlock 1 more category.\n\nConfirm only after the payment is sent.';
-          if (order.whatsapp_support_url) prompt += '\n\nOpen WhatsApp support for the payment screenshot?';
-          if (!window.confirm(prompt)) return;
-          if (order.whatsapp_support_url) window.open(order.whatsapp_support_url, '_blank', 'noopener');
-          await EZB.api('/api/v1/venues/' + venueId + '/quota-unlock/verify', {
-            method:'POST', body: JSON.stringify({ order_id: order.gateway_order_id, confirm_manual: true })
-          });
-        } else {
-          if (typeof Razorpay !== 'function') { EZB.toast('Razorpay checkout is unavailable. Try again shortly.'); return; }
-          await new Promise(function(resolve, reject){
-            var checkout = new Razorpay({
-              key: order.razorpay_key_id,
-              amount: order.amount_paise,
-              currency: 'INR',
-              name: 'EzziBook',
-              description: 'Unlock +1 facility category',
-              order_id: order.gateway_order_id,
-              handler: function(response){
-                EZB.api('/api/v1/venues/' + venueId + '/quota-unlock/verify', {
-                  method:'POST',
-                  body: JSON.stringify({
-                    razorpay_order_id: response.razorpay_order_id,
-                    razorpay_payment_id: response.razorpay_payment_id,
-                    razorpay_signature: response.razorpay_signature,
-                  }),
-                }).then(resolve, reject);
-              },
-            });
-            checkout.on('payment.failed', function(){ reject(new Error('Payment failed. Please try again.')); });
-            checkout.open();
-          });
+          openQuotaUnlockModal(venueId, order);
+          return;
         }
+        if (typeof Razorpay !== 'function') { EZB.toast('Razorpay checkout is unavailable. Try again shortly.'); return; }
+        await new Promise(function(resolve, reject){
+          var checkout = new Razorpay({
+            key: order.razorpay_key_id,
+            amount: order.amount_paise,
+            currency: 'INR',
+            name: 'EzziBook',
+            description: 'Unlock +1 facility category',
+            order_id: order.gateway_order_id,
+            handler: function(response){
+              EZB.api('/api/v1/venues/' + venueId + '/quota-unlock/verify', {
+                method:'POST',
+                body: JSON.stringify({
+                  razorpay_order_id: response.razorpay_order_id,
+                  razorpay_payment_id: response.razorpay_payment_id,
+                  razorpay_signature: response.razorpay_signature,
+                }),
+              }).then(resolve, reject);
+            },
+          });
+          checkout.on('payment.failed', function(){ reject(new Error('Payment failed. Please try again.')); });
+          checkout.open();
+        });
         state.quotaError = null;
         EZB.toast('Unlocked +1 facility category.', 'success');
         await loadVenues();
@@ -2297,6 +2529,8 @@
       $('venue-edit-lat').value = v.latitude == null ? '' : String(v.latitude);
       $('venue-edit-lng').value = v.longitude == null ? '' : String(v.longitude);
       $('venue-edit-maps').value = v.google_maps_url || '';
+      $('venue-edit-about').value = v.about_text || '';
+      $('venue-edit-gstin').value = v.gstin || '';
       $('venue-edit-category').value = v.business_category || '';
       $('venue-edit-type').value = v.venue_type || '';
       $('venue-edit-registration').value = v.registration_number || '';
@@ -2365,6 +2599,8 @@
         latitude: $('venue-edit-lat').value === '' ? null : Number($('venue-edit-lat').value),
         longitude: $('venue-edit-lng').value === '' ? null : Number($('venue-edit-lng').value),
         google_maps_url: $('venue-edit-maps').value.trim() || null,
+        about_text: $('venue-edit-about').value.trim() || null,
+        gstin: $('venue-edit-gstin').value.trim() || null,
         business_category: $('venue-edit-category').value || null,
         venue_type: $('venue-edit-type').value || null,
         registration_number: $('venue-edit-registration').value.trim() || null
@@ -2419,6 +2655,8 @@
           latitude: fd.get('latitude') === '' ? null : Number(fd.get('latitude')),
           longitude: fd.get('longitude') === '' ? null : Number(fd.get('longitude')),
           google_maps_url: fd.get('google_maps_url') || null,
+          about_text: fd.get('about_text') || null,
+          gstin: fd.get('gstin') || null,
           business_category: fd.get('business_category') || null,
           venue_type: fd.get('venue_type') || null,
           registration_number: fd.get('registration_number') || null
@@ -2427,6 +2665,23 @@
         e.target.reset();
         await loadVenues();
       } catch(err){ EZB.toast(err.message); }
+    });
+
+    $('support-form').addEventListener('submit', async function(e){
+      e.preventDefault();
+      var venueId = Number($('support-venue').value);
+      if (!venueId) { EZB.toast('Create a venue first.'); return; }
+      try {
+        await EZB.api('/api/v1/owner/support-tickets', { method:'POST', body: JSON.stringify({
+          venue_id: venueId,
+          subject: $('support-subject').value.trim(),
+          message: $('support-message').value.trim()
+        })});
+        $('support-subject').value = '';
+        $('support-message').value = '';
+        EZB.toast('Issue raised. EzziBook will reply here.', 'success');
+        await loadSupportTickets();
+      } catch(err) { EZB.toast(err.message); }
     });
 
     function syncBulkPaidToggle() {

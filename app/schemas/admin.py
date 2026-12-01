@@ -55,6 +55,11 @@ class AdminVenueOut(BaseModel):
     is_verified: bool = False
     suspension_reason: str | None
     facility_count: int
+    # One-glance verification details supplied by the owner in /owner.
+    about_text: str | None = None
+    google_maps_url: str | None = None
+    gstin: str | None = None
+    payout_ready: bool = False
 
 
 class AdminOwnerOut(BaseModel):

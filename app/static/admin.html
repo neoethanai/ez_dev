@@ -5,6 +5,30 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="description" content="EzziBook super-admin pricing console.">
   <title>Admin Console — EzziBook</title>
+  <script>
+  /* bfcache logout guard: registered before the dashboard body is parsed.
+   * Kept in sync with EZB's shared guard in /static/app.js. */
+  (function () {
+    function guard() {
+      var path = window.location.pathname;
+      var allowed = path === '/owner' ? ['owner', 'staff'] : path === '/admin' ? ['admin'] : null;
+      if (!allowed) return;
+      var token = null;
+      var role = '';
+      try {
+        token = localStorage.getItem('ezzibook_token');
+        role = localStorage.getItem('ezzibook_role');
+      } catch (err) { token = null; }
+      if (token && allowed.indexOf(role) !== -1) return;
+      if (window.__ezbPortalGuardFired) return;
+      window.__ezbPortalGuardFired = true;
+      document.documentElement.style.visibility = 'hidden';
+      window.location.replace('/login?next=' + encodeURIComponent(path));
+    }
+    window.addEventListener('pageshow', guard);
+    guard();
+  })();
+  </script>
   <script src="https://cdn.tailwindcss.com"></script>
 </head>
 <body class="min-h-screen bg-slate-50 font-sans text-slate-900 antialiased">
@@ -36,9 +60,12 @@
 
     <div id="kpi-cards" class="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4"></div>
 
-    <div id="plan-cards" class="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3"></div>
+    <details id="pricing-section" class="mt-6 rounded-2xl border border-slate-200 bg-white shadow-sm">
+      <summary class="cursor-pointer px-5 py-4 text-sm font-bold text-slate-800">Platform Pricing &amp; EzziBook UPI QR <span id="pricing-section-count" class="ml-2 rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-semibold text-indigo-700">1 plan</span></summary>
+      <div class="border-t border-slate-100 p-5">
+    <div id="plan-cards" class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3"></div>
 
-    <form id="pricing-form" class="mt-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+    <form id="pricing-form" class="mt-6">
       <h2 class="text-lg font-bold">Platform Pricing &amp; GST Configuration</h2>
       <p class="mt-1 text-xs text-slate-500">Every supplier and tax value used on invoices is controlled here. Nothing is hardcoded.</p>
       <div class="mt-4 grid gap-3 sm:grid-cols-2">
@@ -69,6 +96,19 @@
         <label class="text-sm font-medium sm:col-span-2">Notice message for owners
           <input name="notice_message" type="text" maxlength="300" placeholder="e.g. New rates take effect next month" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5">
         </label>
+        <label class="text-sm font-medium sm:col-span-2">EzziBook Platform UPI ID
+          <input name="platform_upi_id" type="text" maxlength="120" placeholder="e.g. ezzibook@upi (blank = .env fallback)" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5">
+        </label>
+      </div>
+      <div id="platform-qr-panel" class="mt-4 rounded-xl border border-emerald-200 bg-emerald-50/60 p-4">
+        <p class="text-xs font-bold uppercase tracking-wide text-emerald-900">Platform UPI QR Scanner</p>
+        <div class="mt-3 flex flex-wrap items-start gap-4">
+          <div id="platform-upi-qr" class="grid min-h-[120px] w-[120px] shrink-0 place-items-center overflow-hidden rounded-lg border border-emerald-100 bg-white"></div>
+          <div class="min-w-0">
+            <p id="platform-upi-value" class="break-all font-mono text-xs text-emerald-900">Set a Platform UPI ID to preview its scan code.</p>
+            <p class="mt-2 text-[11px] text-emerald-800">Owners see this live QR inside the Unlock +1 Facility Category modal.</p>
+          </div>
+        </div>
       </div>
 
       <div class="mt-6 border-t border-slate-200 pt-5">
@@ -113,8 +153,12 @@
       </div>
       <button type="submit" class="mt-5 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-semibold text-white hover:bg-indigo-700">Publish &amp; Notify Owners</button>
     </form>
+      </div>
+    </details>
 
-    <section id="invoices-panel" class="mt-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+    <details id="invoices-section" class="mt-6 rounded-2xl border border-slate-200 bg-white shadow-sm">
+      <summary class="cursor-pointer px-5 py-4 text-sm font-bold text-slate-800">GST Invoices &amp; GSTR-1 Export <span id="invoices-section-count" class="ml-2 rounded-full bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-600">0 invoices</span></summary>
+      <div id="invoices-panel" class="border-t border-slate-100 p-5">
       <div class="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 class="text-lg font-bold">GST Invoices &amp; Monthly CA Export</h2>
@@ -162,9 +206,12 @@
           <tbody id="invoice-rows" class="divide-y divide-slate-100"></tbody>
         </table>
       </div>
-    </section>
+      </div>
+    </details>
 
-    <section class="mt-8 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+    <details id="owners-section" class="mt-6 rounded-2xl border border-slate-200 bg-white shadow-sm" open>
+      <summary class="cursor-pointer px-5 py-4 text-sm font-bold text-slate-800">Owners &amp; Venues <span id="owners-section-count" class="ml-2 rounded-full bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-600">0 owners</span></summary>
+      <div class="border-t border-slate-100 p-5">
       <div class="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 class="text-lg font-bold">Owners &amp; Venues</h2>
@@ -197,9 +244,31 @@
         <span id="owner-page-label" class="text-xs text-slate-500"></span>
         <button id="owner-next" type="button" class="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40">Next &rarr;</button>
       </div>
-    </section>
+      <div class="mt-6 border-t border-slate-100 pt-4">
+        <h2 class="text-sm font-bold text-slate-800">Recent Admin Actions</h2>
+        <div class="mt-3 overflow-x-auto">
+          <table class="w-full text-left text-sm">
+            <thead class="text-xs uppercase tracking-wider text-slate-400">
+              <tr><th class="py-2 pr-3">When</th><th class="py-2 pr-3">Action</th><th class="py-2 pr-3">Target</th><th class="py-2 pr-3">Reason</th></tr>
+            </thead>
+            <tbody id="audit-rows" class="divide-y divide-slate-100"></tbody>
+          </table>
+        </div>
+      </div>
+      </div>
+    </details>
 
-    <section class="mt-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+    <details id="support-section" class="mt-6 rounded-2xl border border-slate-200 bg-white shadow-sm">
+      <summary class="cursor-pointer px-5 py-4 text-sm font-bold text-slate-800">Owner Support Issues <span id="support-badge" class="ml-2 rounded-full bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-700">0 open</span></summary>
+      <div class="border-t border-slate-100 p-5">
+        <p id="support-summary" class="text-xs text-slate-500">Owner-raised billing and technical issues. Replies stay inside this portal.</p>
+        <div id="support-rows" class="mt-3 space-y-3"></div>
+      </div>
+    </details>
+
+    <details id="refund-section" class="mt-6 rounded-2xl border border-slate-200 bg-white shadow-sm">
+      <summary class="cursor-pointer px-5 py-4 text-sm font-bold text-slate-800">Venue Refund Disputes (Oversight) <span id="refund-badge" class="ml-2 rounded-full bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-600">0 open</span></summary>
+      <div class="border-t border-slate-100 p-5">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 class="text-lg font-bold">Refund Disputes &amp; Follow-Ups</h2>
@@ -215,22 +284,12 @@
           <tbody id="refund-dispute-rows" class="divide-y divide-slate-100"></tbody>
         </table>
       </div>
-    </section>
-
-    <section class="mt-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-      <h2 class="text-lg font-bold">Recent Admin Actions</h2>
-      <div class="mt-3 overflow-x-auto">
-        <table class="w-full text-left text-sm">
-          <thead class="text-xs uppercase tracking-wider text-slate-400">
-            <tr><th class="py-2 pr-3">When</th><th class="py-2 pr-3">Action</th><th class="py-2 pr-3">Target</th><th class="py-2 pr-3">Reason</th></tr>
-          </thead>
-          <tbody id="audit-rows" class="divide-y divide-slate-100"></tbody>
-        </table>
       </div>
-    </section>
+    </details>
   </main>
 
-  <script src="/static/app.js?v=35"></script>
+  <script src="/static/qrcode.min.js"></script>
+  <script src="/static/app.js?v=38"></script>
   <script>
     (function () {
       var form = document.getElementById('pricing-form');
@@ -250,6 +309,15 @@
       var invoiceSummary = document.getElementById('invoice-summary');
       var refundDisputeRows = document.getElementById('refund-dispute-rows');
       var refundDisputeSummary = document.getElementById('refund-dispute-summary');
+      var platformUpiQr = document.getElementById('platform-upi-qr');
+      var platformUpiValue = document.getElementById('platform-upi-value');
+      var ownersSectionCount = document.getElementById('owners-section-count');
+      var pricingSectionCount = document.getElementById('pricing-section-count');
+      var invoicesSectionCount = document.getElementById('invoices-section-count');
+      var refundBadge = document.getElementById('refund-badge');
+      var supportBadge = document.getElementById('support-badge');
+      var supportSummary = document.getElementById('support-summary');
+      var supportRows = document.getElementById('support-rows');
       var GST_STATES = [
         ['01', 'Jammu & Kashmir'], ['02', 'Himachal Pradesh'], ['03', 'Punjab'], ['04', 'Chandigarh'],
         ['05', 'Uttarakhand'], ['06', 'Delhi'], ['07', 'Rajasthan'], ['08', 'Uttar Pradesh'],
@@ -331,7 +399,32 @@
         }).join('');
       }
 
+      function renderPlatformUpiQr(upi) {
+        var vpa = String(upi || '').trim();
+        platformUpiValue.textContent = vpa || 'Set a Platform UPI ID to preview its scan code.';
+        platformUpiQr.innerHTML = '';
+        if (!vpa) return;
+        if (typeof QRCode !== 'function') {
+          platformUpiQr.textContent = 'QR unavailable';
+          return;
+        }
+        try {
+          new QRCode(platformUpiQr, {
+            text: 'upi://pay?pa=' + encodeURIComponent(vpa) + '&pn=' + encodeURIComponent('EzziBook'),
+            width: 120,
+            height: 120,
+            colorDark: '#0f172a',
+            colorLight: '#ffffff',
+            correctLevel: QRCode.CorrectLevel.M
+          });
+        } catch (error) {
+          platformUpiQr.textContent = 'QR unavailable';
+        }
+      }
+
       function fillForm(plan) {
+        form.elements['platform_upi_id'].value = String(plan.platform_upi_id || '');
+        renderPlatformUpiQr(plan.platform_upi_id);
         form.elements['first_venue_rupees'].value = String(plan.first_venue_paise / 100);
         form.elements['first_venue_included_facilities'].value = String(plan.first_venue_included_facilities);
         form.elements['additional_venue_rupees'].value = String(plan.additional_venue_paise / 100);
@@ -403,6 +496,10 @@
           '    <span class="font-medium">' + EZB.esc(venue.name) + '</span>',
           '    <span class="ml-2 font-mono text-xs text-slate-400">' + EZB.esc(venue.venue_code) + '</span>',
           (isSuspended ? '<br><span class="text-xs text-rose-600">' + EZB.esc(venue.suspension_reason) + '</span>' : ''),
+          (venue.about_text ? '<br><span class="mt-1 block max-w-lg text-xs text-slate-500">' + EZB.esc(venue.about_text) + '</span>' : ''),
+          (venue.gstin ? '<br><span class="mt-1 inline-block rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-600">GSTIN ' + EZB.esc(venue.gstin) + '</span>' : ''),
+          (venue.google_maps_url ? '<br><a href="' + EZB.esc(venue.google_maps_url) + '" target="_blank" rel="noopener noreferrer" class="mt-1 inline-block text-xs font-medium text-sky-600 hover:underline">Open Google Maps ↗</a>' : ''),
+          '<br><span class="mt-1 inline-block text-[11px] font-medium ' + (venue.payout_ready ? 'text-emerald-600' : 'text-amber-600') + '">Payout: ' + (venue.payout_ready ? 'UPI/Razorpay Ready' : 'Not Ready') + '</span>',
           '  </div>',
           '  <div class="flex flex-wrap items-center justify-end gap-2">',
           '    <span class="text-xs text-slate-400">' + venue.facility_count + ' facilities</span>',
@@ -463,6 +560,7 @@
         var start = total ? (page - 1) * pageSize + 1 : 0;
         var end = Math.min(page * pageSize, total);
         ownerSummary.textContent = 'Showing ' + start + '–' + end + ' of ' + total + ' owners';
+        if (ownersSectionCount) { ownersSectionCount.textContent = String(total); }
         pageLabel.textContent = 'Page ' + page + ' of ' + totalPages;
         ownerPrev.disabled = page <= 1;
         ownerNext.disabled = end >= total;
@@ -493,6 +591,7 @@
           (summary.invoice_count || 0) + ' invoices · Taxable ' + EZB.money(summary.taxable_value_paise || 0) +
           ' · GST ' + EZB.money(summary.tax_amount_paise || 0) +
           ' · Total ' + EZB.money(summary.total_paise || 0);
+        if (invoicesSectionCount) { invoicesSectionCount.textContent = String(summary.invoice_count || 0) + ' invoices'; }
         invoiceRows.innerHTML = (data.invoices || []).map(function (row) {
           var tax = Number(row.cgst_amount_paise || 0) + Number(row.sgst_amount_paise || 0) + Number(row.igst_amount_paise || 0);
           return [
@@ -572,6 +671,7 @@
         try {
           var items = await EZB.api('/api/v1/admin/refund-disputes');
           refundDisputeSummary.textContent = items.length + ' open refund dispute/follow-up' + (items.length === 1 ? '' : 's') + '. Private Super Admin mediation view.';
+          if (refundBadge) { refundBadge.textContent = items.length + ' open'; }
           if (!items.length) {
             refundDisputeRows.innerHTML = '<tr><td colspan="5" class="py-3 text-sm text-slate-400">No open refund disputes.</td></tr>';
             return;
@@ -595,6 +695,70 @@
         }
       }
 
+      function renderSupportTickets(tickets) {
+        var items = tickets || [];
+        var open = items.filter(function (ticket) { return ticket.status === 'OPEN'; }).length;
+        if (supportBadge) { supportBadge.textContent = open + ' open'; }
+        supportSummary.textContent = items.length
+          ? open + ' open · ' + (items.length - open) + ' resolved. Owner-raised billing and technical issues; replies stay inside this portal.'
+          : 'No support issues raised by owners yet.';
+        supportRows.innerHTML = items.map(function (ticket) {
+          var resolved = ticket.status === 'RESOLVED';
+          return '<div class="rounded-xl border border-slate-200 p-4">' +
+            '<div class="flex flex-wrap items-center justify-between gap-2">' +
+              '<p class="font-semibold text-slate-900">' + EZB.esc(ticket.subject) + '</p>' +
+              '<span class="rounded-full px-2 py-0.5 text-xs font-medium ' + (resolved ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700') + '">' + (resolved ? 'Resolved' : 'Open') + '</span>' +
+            '</div>' +
+            '<p class="mt-1 text-xs text-slate-500">' + EZB.esc(ticket.owner_name || 'Owner') + ' · ' + EZB.esc(ticket.venue_name || ('Venue #' + ticket.venue_id)) + ' · ' + EZB.esc(String(ticket.created_at || '').slice(0, 16).replace('T', ' ')) + '</p>' +
+            '<p class="mt-3 whitespace-pre-wrap text-sm text-slate-700">' + EZB.esc(ticket.message) + '</p>' +
+            (ticket.admin_reply ? '<div class="mt-3 rounded-lg bg-indigo-50 p-3 text-sm text-indigo-900"><span class="text-xs font-bold uppercase tracking-wide text-indigo-700">Admin reply</span><p class="mt-1 whitespace-pre-wrap">' + EZB.esc(ticket.admin_reply) + '</p></div>' : '') +
+            '<label class="mt-3 block text-xs font-medium text-slate-500">Private reply / note' +
+              '<textarea id="support-reply-' + ticket.id + '" rows="2" maxlength="5000" placeholder="Reply to the owner..." class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"></textarea>' +
+            '</label>' +
+            '<div class="mt-2 flex flex-wrap gap-2">' +
+              '<button type="button" data-ticket="' + ticket.id + '" data-mode="reply" class="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50">Save Reply</button>' +
+              (resolved
+                ? '<button type="button" data-ticket="' + ticket.id + '" data-mode="reopen" class="rounded-lg border border-amber-200 px-3 py-1.5 text-xs font-medium text-amber-700 hover:bg-amber-50">Reopen</button>'
+                : '<button type="button" data-ticket="' + ticket.id + '" data-mode="resolve" class="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700">Reply &amp; Resolve</button>') +
+            '</div>' +
+          '</div>';
+        }).join('') || '<p class="py-4 text-sm text-slate-400">No support tickets.</p>';
+      }
+
+      async function loadSupportTickets() {
+        try {
+          renderSupportTickets(await EZB.api('/api/v1/admin/support-tickets'));
+        } catch (error) {
+          supportRows.innerHTML = '<p class="py-4 text-sm text-rose-600">' + EZB.esc(error.message) + '</p>';
+        }
+      }
+
+      supportRows.addEventListener('click', async function (event) {
+        var button = event.target.closest('[data-ticket]');
+        if (!button) return;
+        var ticketId = Number(button.getAttribute('data-ticket'));
+        var mode = button.getAttribute('data-mode');
+        var replyBox = document.getElementById('support-reply-' + ticketId);
+        var reply = replyBox ? replyBox.value.trim() : '';
+        var payload = {};
+        if (mode === 'reply') {
+          if (!reply) { EZB.toast('Enter a reply before saving.'); return; }
+          payload.admin_reply = reply;
+        } else if (mode === 'resolve') {
+          payload.status = 'RESOLVED';
+          if (reply) payload.admin_reply = reply;
+        } else if (mode === 'reopen') {
+          payload.status = 'OPEN';
+        }
+        try {
+          await EZB.api('/api/v1/admin/support-tickets/' + ticketId, { method: 'PATCH', body: JSON.stringify(payload) });
+          EZB.toast(mode === 'reply' ? 'Reply saved.' : (mode === 'reopen' ? 'Ticket reopened.' : 'Ticket resolved.'), 'success');
+          await loadSupportTickets();
+        } catch (error) {
+          EZB.toast(error.message);
+        }
+      });
+
       async function load() {
         try {
           var pricing = await EZB.api('/admin/pricing');
@@ -602,9 +766,13 @@
             planCard('Upcoming plan', pricing.upcoming_plan) +
             soloPlanCard(pricing.solo_plan);
           fillForm(pricing.current_plan);
+          if (pricingSectionCount) {
+            pricingSectionCount.textContent = String((pricing.current_plan ? 1 : 0) + (pricing.upcoming_plan ? 1 : 0)) + ' plans';
+          }
           await loadOverview();
           await loadInvoices();
           await loadRefundDisputes();
+          await loadSupportTickets();
         } catch (error) {
           EZB.toast(error.message);
         }
@@ -783,11 +951,16 @@
         }
       });
 
+      form.elements['platform_upi_id'].addEventListener('input', function () {
+        renderPlatformUpiQr(form.elements['platform_upi_id'].value);
+      });
+
       form.addEventListener('submit', async function (event) {
         event.preventDefault();
         var mode = form.elements['effective_mode'].value;
         var payload = {
           effective_mode: mode,
+          platform_upi_id: form.elements['platform_upi_id'].value.trim() || null,
           notice_message: form.elements['notice_message'].value.trim() || null,
           first_venue_paise: Math.round(Number(form.elements['first_venue_rupees'].value) * 100),
           first_venue_included_facilities: Number(form.elements['first_venue_included_facilities'].value),
@@ -861,11 +1034,10 @@
       });
 
       document.getElementById('logout-btn').addEventListener('click', function () {
-        EZB.clearSession();
-        EZB.renderIdentityPill();
-        location.href = '/';
+        EZB.logout();
       });
 
+      if (window.__ezbPortalGuardFired) return;
       var session = EZB.session();
       EZB.renderIdentityPill();
       if (!session.token || session.role !== 'admin') {

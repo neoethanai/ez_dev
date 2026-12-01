@@ -368,7 +368,11 @@ def test_quota_unlock_payment_auto_issues_invoice(
     order_data = order.json()
     verified = client.post(
         f"/api/v1/venues/{venue_id}/quota-unlock/verify",
-        json={"order_id": order_data["gateway_order_id"], "confirm_manual": True},
+        json={
+            "order_id": order_data["gateway_order_id"],
+            "confirm_manual": True,
+            "utr": "123456789012",
+        },
         headers=headers,
     )
     assert verified.status_code == 200, verified.text
@@ -383,7 +387,11 @@ def test_quota_unlock_payment_auto_issues_invoice(
 
     repeat = client.post(
         f"/api/v1/venues/{venue_id}/quota-unlock/verify",
-        json={"order_id": order_data["gateway_order_id"], "confirm_manual": True},
+        json={
+            "order_id": order_data["gateway_order_id"],
+            "confirm_manual": True,
+            "utr": "123456789012",
+        },
         headers=headers,
     )
     assert repeat.json()["status"] == "already_unlocked"

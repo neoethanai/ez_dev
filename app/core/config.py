@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     RAZORPAY_KEY_SECRET: str = ""
     RAZORPAY_API_URL: str = "https://api.razorpay.com/v1"
     UPI_ID: str = ""
+    # Public platform VPA for the manual category-quota unlock fallback.
+    # Never an owner/venue UPI ID; the owner UI shows this as Platform UPI.
+    PLATFORM_UPI_ID: str = ""
     WHATSAPP_SUPPORT_URL: str = ""
     # Digits (with country code) used by public pricing for owner support links.
     WHATSAPP_SUPPORT_NUMBER: str = ""

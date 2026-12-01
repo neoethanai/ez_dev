@@ -109,6 +109,30 @@ def support_whatsapp_number() -> str | None:
     return digits or None
 
 
+def support_whatsapp_url() -> str | None:
+    """Return the owner-support wa.me URL for the manual payment fallback."""
+    digits = support_whatsapp_number()
+    return f"https://wa.me/{digits}" if digits else None
+
+
+def platform_upi_id(db: Session | None = None) -> str | None:
+    """Return the live platform VPA: Super-Admin value first, env value second.
+
+    The gateway-only fallback still hides env VPA when Razorpay keys are configured,
+    but an explicit Super-Admin VPA on the active plan always wins.
+    """
+    if db is not None:
+        try:
+            configured = (get_current_pricing(db).platform_upi_id or "").strip()
+        except Exception:
+            configured = ""
+        if configured:
+            return configured
+    if settings.RAZORPAY_KEY_ID and settings.RAZORPAY_KEY_SECRET:
+        return None
+    return settings.PLATFORM_UPI_ID.strip() or None
+
+
 def rupees_to_paise(value: Decimal | int | str) -> int:
     """Convert a rupee amount to integer paise with half-up rounding."""
     amount = value if isinstance(value, Decimal) else Decimal(str(value))
@@ -135,6 +159,8 @@ def get_public_pricing(db: Session) -> PublicPricingOut:
         effective_from=current.effective_from,
         notice_message=latest_notice.notice_message if latest_notice is not None else None,
         whatsapp_support_number=support_whatsapp_number(),
+        platform_upi_id=platform_upi_id(db),
+        support_whatsapp=support_whatsapp_url(),
         gst_enabled=bool(current.gst_enabled),
         gst_rate_percent=current.gst_rate_percent,
         gst_inclusive=bool(current.gst_inclusive),

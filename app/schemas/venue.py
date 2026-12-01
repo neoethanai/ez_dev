@@ -52,6 +52,14 @@ def _validate_google_maps_url(value: str | None) -> str | None:
     return cleaned or None
 
 
+def _validate_gstin(value: str | None) -> str | None:
+    """Store a clean uppercase GSTIN; blank means 'not supplied'."""
+    if value is None:
+        return None
+    cleaned = value.strip().upper()
+    return cleaned or None
+
+
 def _validate_razorpay_key_id(value: str | None) -> str | None:
     """Accept only a venue-owned live/test key id, never a secret."""
     cleaned = value.strip() if value is not None else ""
@@ -75,6 +83,8 @@ class VenueCreate(BaseModel):
     google_maps_url: str | None = Field(default=None, max_length=500)
     business_category: str | None = Field(default=None, max_length=50)
     registration_number: str | None = Field(default=None, max_length=100)
+    about_text: str | None = Field(default=None, max_length=5000)
+    gstin: str | None = Field(default=None, max_length=20)
     venue_type: VenueType | None = None
     photos_json: VenuePhotos = None
     house_rules: str | None = Field(default=None, max_length=5000)
@@ -92,6 +102,10 @@ class VenueCreate(BaseModel):
     @field_validator("google_maps_url")
     def validate_maps_url(cls, value: str | None) -> str | None:
         return _validate_google_maps_url(value)
+
+    @field_validator("gstin")
+    def validate_gstin(cls, value: str | None) -> str | None:
+        return _validate_gstin(value)
 
     @field_validator("razorpay_key_id")
     def validate_key_id(cls, value: str | None) -> str | None:
@@ -111,6 +125,8 @@ class VenueUpdate(BaseModel):
     google_maps_url: str | None = Field(default=None, max_length=500)
     business_category: str | None = Field(default=None, max_length=50)
     registration_number: str | None = Field(default=None, max_length=100)
+    about_text: str | None = Field(default=None, max_length=5000)
+    gstin: str | None = Field(default=None, max_length=20)
     venue_type: VenueType | None = None
     photos_json: VenuePhotos = None
     house_rules: str | None = Field(default=None, max_length=5000)
@@ -131,6 +147,10 @@ class VenueUpdate(BaseModel):
     def validate_maps_url(cls, value: str | None) -> str | None:
         return _validate_google_maps_url(value)
 
+    @field_validator("gstin")
+    def validate_gstin(cls, value: str | None) -> str | None:
+        return _validate_gstin(value)
+
     @field_validator("razorpay_key_id")
     def validate_key_id(cls, value: str | None) -> str | None:
         return _validate_razorpay_key_id(value)
@@ -147,6 +167,8 @@ class VenueOut(BaseModel):
     google_maps_url: str | None = None
     business_category: str | None = None
     registration_number: str | None = None
+    about_text: str | None = None
+    gstin: str | None = None
     venue_type: str | None = Field(default=None, max_length=40)
     photos_json: VenuePhotos = None
     house_rules: str | None = None
@@ -304,13 +326,15 @@ class VenuePhotoOut(BaseModel):
 
 
 class QuotaUnlockVerify(BaseModel):
-    """Razorpay callback fields; manual UPI verification only needs `order_id`."""
+    """Razorpay callback fields; manual UPI verification requires a valid UTR."""
 
     razorpay_order_id: str | None = None
     razorpay_payment_id: str | None = None
     razorpay_signature: str | None = None
     order_id: str | None = None
     confirm_manual: bool = False
+    # 12-35 alphanumeric characters; short, blank or punctuated references are rejected.
+    utr: str | None = Field(default=None, pattern=r"^[A-Za-z0-9]{12,35}$")
 
 
 class PaymentOrderOut(BaseModel):
@@ -513,6 +537,42 @@ class UnblockRangeOut(BaseModel):
     date_from: date
     date_to: date
     updated_count: int
+
+
+class SupportTicketCreate(BaseModel):
+    """Owner-grievance form payload; the venue must belong to the signed-in owner."""
+
+    venue_id: int = Field(ge=1)
+    subject: str = Field(min_length=3, max_length=150)
+    message: str = Field(min_length=5, max_length=5000)
+
+    @field_validator("subject", "message")
+    @classmethod
+    def _clean_text(cls, value: str) -> str:
+        cleaned = " ".join(value.split()) if value is not None else ""
+        if not cleaned:
+            raise ValueError("text must not be blank")
+        return cleaned
+
+
+class SupportTicketUpdate(BaseModel):
+    """Super-Admin reply and/or resolution state for an owner support issue."""
+
+    status: Literal["OPEN", "RESOLVED"] | None = None
+    admin_reply: str | None = Field(default=None, max_length=5000)
+
+
+class SupportTicketOut(BaseModel):
+    id: int
+    venue_id: int
+    owner_id: int
+    subject: str
+    message: str
+    status: Literal["OPEN", "RESOLVED"] = "OPEN"
+    admin_reply: str | None = None
+    created_at: datetime
+    venue_name: str | None = None
+    owner_name: str | None = None
 
 
 class PublicVenueOut(PublicPaymentOptionsOut):

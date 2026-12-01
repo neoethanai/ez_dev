@@ -18,6 +18,8 @@ from app.schemas.booking import (
 from app.schemas.slot import BlockRangeRequest, BulkActionOut, BulkPriceUpdateRequest
 from app.schemas.venue import (
     CounterFacilityOut,
+    SupportTicketCreate,
+    SupportTicketOut,
     VenueStaffCreate,
     VenueStaffOut,
     WhatsAppLinkOut,
@@ -30,6 +32,27 @@ router = APIRouter(prefix="/api/v1/owner", tags=["owner"])
 STAFF_COLLECTION_ROUTE = "/venues/{venue_id}/staff"
 STAFF_MEMBER_ROUTE = "/venues/{venue_id}/staff/{staff_id}"
 WALK_IN_ROUTE = "/facilities/{facility_id}/slots/{slot_id}/walk-in"
+
+
+@router.get("/support-tickets", response_model=list[SupportTicketOut])
+def list_my_support_tickets(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[SupportTicketOut]:
+    return venue_service.list_owner_support_tickets(db=db, owner=current_user)
+
+
+@router.post(
+    "/support-tickets",
+    response_model=SupportTicketOut,
+    status_code=status.HTTP_201_CREATED,
+)
+def raise_support_ticket(
+    payload: SupportTicketCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> SupportTicketOut:
+    return venue_service.create_support_ticket(db=db, owner=current_user, payload=payload)
 
 
 @router.get("/counter/facilities", response_model=list[CounterFacilityOut])

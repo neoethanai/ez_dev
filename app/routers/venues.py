@@ -368,7 +368,7 @@ def verify_quota_unlock(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Verify the signature once and increment max_facilities exactly once."""
+    """Verify the gateway signature or manual UTR once; increment quota exactly once."""
     return venue_service.verify_quota_unlock(
         db=db, owner=current_user, venue_id=venue_id, payload=payload
     )

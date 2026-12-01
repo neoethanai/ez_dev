@@ -20,6 +20,7 @@ from app.schemas.subscription import (
     SubscriptionOut,
     TrialGrantRequest,
 )
+from app.schemas.venue import SupportTicketOut, SupportTicketUpdate
 from app.services import admin_service, booking_service, subscription_service
 
 router = APIRouter(tags=["admin"])
@@ -153,6 +154,29 @@ def set_facility_status(
 ) -> ModerationOut:
     return admin_service.set_facility_status(
         db=db, admin=current_user, facility_id=facility_id, payload=payload
+    )
+
+
+@router.get("/api/v1/admin/support-tickets", response_model=list[SupportTicketOut])
+def list_support_tickets(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[SupportTicketOut]:
+    return admin_service.list_support_tickets(db=db, admin=current_user)
+
+
+@router.patch(
+    "/api/v1/admin/support-tickets/{ticket_id}",
+    response_model=SupportTicketOut,
+)
+def update_support_ticket(
+    ticket_id: int,
+    payload: SupportTicketUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> SupportTicketOut:
+    return admin_service.update_support_ticket(
+        db=db, admin=current_user, ticket_id=ticket_id, payload=payload
     )
 
 

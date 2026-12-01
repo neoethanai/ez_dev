@@ -148,7 +148,11 @@ def test_category_quota_unlock_is_idempotent_and_unit_cap_holds(
     )
     assert missing_confirm.status_code == 400
 
-    verify_body = {"order_id": payload["gateway_order_id"], "confirm_manual": True}
+    verify_body = {
+        "order_id": payload["gateway_order_id"],
+        "confirm_manual": True,
+        "utr": "123456789012",
+    }
     unlocked = client.post(
         f"/api/v1/venues/{venue_id}/quota-unlock/verify",
         json=verify_body,

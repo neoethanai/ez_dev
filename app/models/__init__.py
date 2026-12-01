@@ -9,6 +9,7 @@ from app.models.venue import (
     FacilityScheduleLog,
     PaymentTransaction,
     PlatformPricingPlan,
+    SupportTicket,
     Venue,
     VenueStaff,
 )
@@ -30,4 +31,5 @@ __all__ = [
     "AdminAuditLog",
     "VenueStaff",
     "CustomerFollowUpLog",
+    "SupportTicket",
 ]

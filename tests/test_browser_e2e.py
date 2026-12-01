@@ -1222,8 +1222,17 @@ def admin_token(live_server: str, monkeypatch: pytest.MonkeyPatch) -> str:
     return token
 
 
+def _open_admin_section(page: Page, section_id: str) -> None:
+    """Expand a collapsible admin <details> section before driving its DOM."""
+    section = page.locator(f"#{section_id}")
+    if section.get_attribute("open") is None:
+        section.locator("summary").click()
+    assert section.evaluate("(element) => element.open") is True
+
+
 def _configure_gst_in_admin_ui(page: Page) -> None:
     """Drive the real GST configuration form (never API seeding)."""
+    _open_admin_section(page, "pricing-section")
     form = page.locator("#pricing-form")
     form.locator("[name='gst_enabled']").check()
     form.locator("[name='supplier_legal_name']").fill("EzziBook QA Supplier LLP")
@@ -1246,6 +1255,7 @@ def _configure_gst_in_admin_ui(page: Page) -> None:
 
 
 def _record_invoice_in_admin_ui(page: Page) -> None:
+    _open_admin_section(page, "invoices-section")
     manual = page.locator("#manual-invoice-form")
     manual.locator("[name='recipient_legal_name']").fill("QA Buyer")
     manual.locator("[name='recipient_state_code']").select_option("29")
@@ -1274,6 +1284,8 @@ def test_desktop_admin_gst_and_invoice_lifecycle(
         page.goto(f"{live_server}/admin", wait_until="domcontentloaded")
         expect(page.locator("#admin-app")).to_be_visible(timeout=25_000)
         expect(page.locator("#login-guard")).to_be_hidden()
+        _open_admin_section(page, "pricing-section")
+        _open_admin_section(page, "invoices-section")
         expect(page.locator("#pricing-form")).to_be_visible()
         expect(page.locator("#invoices-panel")).to_be_visible()
         expect(page.locator("#invoice-summary")).to_contain_text(
@@ -1297,6 +1309,93 @@ def test_desktop_admin_gst_and_invoice_lifecycle(
 
         _assert_no_horizontal_overflow(page, "desktop /admin")
         _assert_clean(errors, "desktop /admin")
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize(
+    ("viewport", "label"),
+    [(DESKTOP_VIEWPORT, "desktop"), (MOBILE_VIEWPORT, "mobile")],
+)
+def test_logout_back_button_never_exposes_owner_dashboard(
+    live_server: str, browser_engine: Browser, viewport: dict[str, int], label: str
+) -> None:
+    """Logout replaces /owner in history; pageshow blocks any bfcache restore."""
+    with httpx.Client(base_url=live_server, timeout=10.0) as client:
+        for path in ("/owner", "/admin", "/login", "/ticket/EBTEST"):
+            response = client.get(path)
+            assert response.status_code == 200
+            assert response.headers["cache-control"] == (
+                "no-store, no-cache, must-revalidate, max-age=0"
+            )
+            assert response.headers["pragma"] == "no-cache"
+
+    token, _ = _register(live_server, "owner")
+    venue = _create_paid_venue(live_server, token, f"E2E Logout {uuid4().hex[:6]}")
+    context, page = _new_page(browser_engine, viewport)
+    errors = _attach_error_collectors(page)
+    auth_keys = [
+        "ezzibook_token",
+        "ezzibook_role",
+        "ezzibook_phone",
+        "ezzibook_full_name",
+    ]
+
+    def set_owner_session() -> None:
+        page.evaluate(
+            """([token, keys]) => {
+              localStorage.setItem(keys[0], token);
+              localStorage.setItem(keys[1], 'owner');
+              localStorage.setItem(keys[2], '9999999999');
+              localStorage.setItem(keys[3], 'E2E Owner');
+            }""",
+            [token, auth_keys],
+        )
+
+    def clear_owner_session() -> None:
+        page.evaluate(
+            """(keys) => keys.forEach((key) => localStorage.removeItem(key))""",
+            auth_keys,
+        )
+
+    try:
+        page.goto(live_server, wait_until="domcontentloaded")
+        set_owner_session()
+        page.goto(f"{live_server}/owner", wait_until="domcontentloaded")
+        expect(page.locator("#venues-list")).to_contain_text(
+            venue["name"], timeout=25_000
+        )
+
+        # Logout must replace the history entry, not push /login on top of /owner.
+        page.locator("#logout-btn").click()
+        expect(page).to_have_url(re.compile(r"/login$"), timeout=25_000)
+        stored = page.evaluate(
+            """(keys) => keys.map((key) => localStorage.getItem(key))""", auth_keys
+        )
+        assert all(value is None for value in stored), stored
+
+        page.go_back(wait_until="domcontentloaded")
+        assert not page.url.endswith("/owner"), page.url
+        expect(page.locator("#venues-list")).to_have_count(0)
+        expect(page.get_by_text(venue["name"], exact=False)).to_have_count(0)
+
+        # Back/Forward restore of /owner after the auth keys were removed: the
+        # pageshow guard hides the DOM and replaces to /login with next=/owner.
+        set_owner_session()
+        page.goto(f"{live_server}/owner", wait_until="domcontentloaded")
+        expect(page.locator("#venues-list")).to_contain_text(
+            venue["name"], timeout=25_000
+        )
+        page.goto(f"{live_server}/terms", wait_until="domcontentloaded")
+        clear_owner_session()
+        page.go_back(wait_until="domcontentloaded")
+        expect(page).to_have_url(re.compile(r"/login\?next=%2Fowner$"), timeout=25_000)
+        expect(page.locator("#venues-list")).to_have_count(0)
+        expect(page.get_by_text(venue["name"], exact=False)).to_have_count(0)
+
+        if viewport == MOBILE_VIEWPORT:
+            _assert_no_horizontal_overflow(page, f"{label} logout back")
+        _assert_clean(errors, f"{label} logout back")
     finally:
         context.close()
 

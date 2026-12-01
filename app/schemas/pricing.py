@@ -16,6 +16,8 @@ class PricingGstFieldsMixin(BaseModel):
     """Super-Admin controlled Rule 46 supplier configuration."""
 
     gst_enabled: bool = False
+    # Editable in /admin; blank preserves the settings.PLATFORM_UPI_ID fallback.
+    platform_upi_id: str | None = Field(default=None, max_length=120)
     supplier_legal_name: str | None = Field(default=None, max_length=200)
     supplier_trade_name: str | None = Field(default=None, max_length=200)
     supplier_gstin: str | None = Field(default=None, max_length=15)
@@ -27,7 +29,7 @@ class PricingGstFieldsMixin(BaseModel):
     invoice_prefix: str = Field(default="EZB", max_length=5)
     assisted_setup_fee_inr: Decimal = Field(default=Decimal("1000.00"), ge=0)
 
-    @field_validator("supplier_gstin", "supplier_trade_name", mode="before")
+    @field_validator("platform_upi_id", "supplier_gstin", "supplier_trade_name", mode="before")
     @classmethod
     def _normalise_optional_text(cls, value: object) -> object:
         if isinstance(value, str):
@@ -96,6 +98,7 @@ class PricingPlanOut(PricingGstFieldsMixin):
     extra_facility_paise: int
     effective_from: datetime
     notice_message: str | None = None
+    platform_upi_id: str | None = None
     is_active: bool
 
     @field_validator("supplier_state_code", mode="before")
@@ -127,6 +130,9 @@ class PublicPricingOut(BaseModel):
     notice_message: str | None = None
     # wa.me destination digits used by owner support CTAs; never a secret.
     whatsapp_support_number: str | None = None
+    # Manual quota-unlock fallback contact details (never a secret or owner VPA).
+    platform_upi_id: str | None = None
+    support_whatsapp: str | None = None
     # Live GST settings drive the owner-side tax breakdown without hardcoding rates.
     gst_enabled: bool = False
     gst_rate_percent: Decimal = Decimal("0.00")

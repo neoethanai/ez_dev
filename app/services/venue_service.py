@@ -31,6 +31,7 @@ from app.models.venue import (
     FacilityScheduleLog,
     PaymentTransaction,
     PlatformPricingPlan,
+    SupportTicket,
     Venue,
     VenueStaff,
 )
@@ -59,6 +60,8 @@ from app.schemas.venue import (
     FollowUpsOut,
     PaymentSettingsUpdateOut,
     ScheduleAlertOut,
+    SupportTicketCreate,
+    SupportTicketOut,
     ScheduleOverviewOut,
     UnblockRangeOut,
     UpcomingHolidayOut,
@@ -79,6 +82,8 @@ from app.services.booking_service import (
 from app.services.pricing_service import (
     format_rupees,
     get_current_pricing,
+    platform_upi_id,
+    support_whatsapp_url,
     venue_fee_and_quota,
 )
 from app.services import auth_service, invoice_service, staff_service, subscription_service
@@ -816,6 +821,8 @@ def create_venue(db: Session, owner: User, payload: VenueCreate) -> Venue:
         google_maps_url=_clean_optional(payload.google_maps_url),
         business_category=_clean_optional(payload.business_category),
         registration_number=_clean_optional(payload.registration_number),
+        about_text=_clean_optional(getattr(payload, "about_text", None)),
+        gstin=_clean_optional(getattr(payload, "gstin", None)),
         venue_type=getattr(payload, "venue_type", None),
         photos_json=(
             json.dumps(payload.photos_json)
@@ -872,6 +879,8 @@ def update_venue(db: Session, owner: User, venue_id: int, payload: VenueUpdate) 
         "google_maps_url",
         "business_category",
         "registration_number",
+        "about_text",
+        "gstin",
         "house_rules",
         "razorpay_account_id",
         "razorpay_key_id",
@@ -1328,7 +1337,7 @@ def create_quota_unlock_order(
         .order_by(PaymentTransaction.id.desc())
     ).scalars().first()
     if pending is not None:
-        return _quota_order_response(pending)
+        return _quota_order_response(pending, db)
 
     if settings.RAZORPAY_KEY_ID and settings.RAZORPAY_KEY_SECRET:
         try:
@@ -1364,22 +1373,29 @@ def create_quota_unlock_order(
     db.add(payment)
     db.commit()
     db.refresh(payment)
-    return _quota_order_response(payment)
+    return _quota_order_response(payment, db)
 
 
-def _quota_order_response(payment: PaymentTransaction) -> dict[str, Any]:
+def _quota_order_response(payment: PaymentTransaction, db: Session) -> dict[str, Any]:
     result: dict[str, Any] = {
         "mode": "razorpay" if not payment.gateway_order_id.startswith("manual_") else "manual_upi",
         "gateway_order_id": payment.gateway_order_id,
         "amount_paise": int(payment.amount_paise),
         "amount_inr": int(payment.amount_paise) / 100,
     }
+    support_url = support_whatsapp_url()
+    live_vpa = platform_upi_id(db)
+    result.update(
+        platform_upi_id=live_vpa,
+        support_whatsapp=support_url,
+    )
     if result["mode"] == "razorpay":
         result["razorpay_key_id"] = settings.RAZORPAY_KEY_ID
     else:
         result.update(
-            upi_id=settings.UPI_ID,
-            whatsapp_support_url=settings.WHATSAPP_SUPPORT_URL,
+            # Legacy alias kept for older clients; it is the platform VPA, never an owner VPA.
+            upi_id=live_vpa or "",
+            whatsapp_support_url=settings.WHATSAPP_SUPPORT_URL or support_url,
         )
     return result
 
@@ -1413,6 +1429,7 @@ def verify_quota_unlock(
         )
 
     manual = payment.gateway_order_id.startswith("manual_")
+    utr = ""
     if not manual:
         payment_id = str(data.get("razorpay_payment_id") or "").strip()
         signature = str(data.get("razorpay_signature") or "").strip()
@@ -1431,13 +1448,18 @@ def verify_quota_unlock(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Invalid Razorpay signature",
             )
-    elif payment.status == "created" and not str(data.get("confirm_manual", "")).lower() in {
-        "1", "true", "yes"
-    }:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Confirm the manual UPI payment before verifying",
-        )
+    else:
+        utr = str(data.get("utr") or "").strip()
+        if not utr:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="A valid UTR / Transaction Reference is required to unlock",
+            )
+        if not re.fullmatch(r"[A-Za-z0-9]{12,35}", utr):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Enter a valid 12-character UTR / Transaction Reference",
+            )
 
     locked_venue = db.execute(
         select(Venue).where(Venue.id == venue.id).with_for_update()
@@ -1459,8 +1481,12 @@ def verify_quota_unlock(
 
     payment.status = "paid"
     payment.gateway_payment_id = (
-        str(data.get("razorpay_payment_id") or f"manual_{secrets.token_hex(6)}")
+        str(data.get("razorpay_payment_id") or f"manual_{utr}")
+        if manual
+        else str(data.get("razorpay_payment_id") or "")
     )
+    if manual:
+        payment.manual_utr = utr
     locked_venue.max_facilities = _quota_limit(locked_venue) + 1
     db.add(payment)
     db.add(locked_venue)
@@ -1697,6 +1723,50 @@ def list_my_venues(db: Session, owner: User) -> list[Venue]:
         select(Venue).where(Venue.owner_id == owner.id).order_by(Venue.id)
     ).scalars().all()
     return list(venues)
+
+
+def _support_ticket_out(ticket: SupportTicket, venue: Venue | None = None) -> SupportTicketOut:
+    return SupportTicketOut(
+        id=ticket.id,
+        venue_id=ticket.venue_id,
+        owner_id=ticket.owner_id,
+        subject=ticket.subject,
+        message=ticket.message,
+        status=ticket.status,
+        admin_reply=ticket.admin_reply,
+        created_at=ticket.created_at,
+        venue_name=venue.name if venue is not None else None,
+    )
+
+
+def create_support_ticket(
+    db: Session, owner: User, payload: SupportTicketCreate
+) -> SupportTicketOut:
+    """Raise a billing/technical issue from the owner portal for one owned venue."""
+    venue = _get_owned_venue(db=db, owner=owner, venue_id=payload.venue_id)
+    ticket = SupportTicket(
+        venue_id=venue.id,
+        owner_id=owner.id,
+        subject=payload.subject.strip(),
+        message=payload.message.strip(),
+        status="OPEN",
+    )
+    db.add(ticket)
+    db.commit()
+    db.refresh(ticket)
+    return _support_ticket_out(ticket, venue)
+
+
+def list_owner_support_tickets(db: Session, owner: User) -> list[SupportTicketOut]:
+    """Only the signed-in owner's tickets are visible in /owner."""
+    _require_owner(owner)
+    rows = db.execute(
+        select(SupportTicket, Venue)
+        .join(Venue, Venue.id == SupportTicket.venue_id)
+        .where(SupportTicket.owner_id == owner.id)
+        .order_by(SupportTicket.created_at.desc(), SupportTicket.id.desc())
+    ).all()
+    return [_support_ticket_out(ticket, venue) for ticket, venue in rows]
 
 
 def get_public_venue_by_code(db: Session, venue_code: str) -> tuple[Venue, list[Facility]]:
