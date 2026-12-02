@@ -29,6 +29,10 @@ INVALID_VENUE_REPLY = (
 NEW_VENUE_PROMPT = (
     "Hi! Please scan the venue's QR standee or reply with its Venue Code to book there."
 )
+UNSUPPORTED_MESSAGE_REPLY = (
+    "I can only read text messages. Please reply with the venue's Venue Code "
+    "(for example SHAKTI01) or tap one of the options above."
+)
 SELECT_CATEGORY_MARKER = "SELECT_CATEGORY"
 SELECT_FACILITY_MARKER = "SELECT_FACILITY"
 WHATSAPP_SESSION_MINUTES = 30
@@ -155,6 +159,15 @@ def _send_cloud_api_payload(payload: dict[str, Any]) -> dict[str, Any]:
         response.raise_for_status()
         result: Any = response.json()
         return result if isinstance(result, dict) else {"status": "sent"}
+    except httpx.HTTPStatusError as exc:
+        # A wrong WHATSAPP_PHONE_NUMBER_ID shows up here as a 400/404 and used to be invisible.
+        logger.error(
+            "WhatsApp Cloud API rejected WHATSAPP_PHONE_NUMBER_ID=%s (HTTP %s): %s",
+            settings.WHATSAPP_PHONE_NUMBER_ID,
+            exc.response.status_code,
+            exc.response.text[:300],
+        )
+        return {"status": "error", "error": str(exc)}
     except (httpx.HTTPError, ValueError) as exc:
         # Delivery failures must never break the booking or OTP flow.
         logger.warning("WhatsApp Cloud API request failed: %s", exc)
@@ -848,6 +861,13 @@ def _handle_selection_reply(db: Session, phone: str, message_text: str) -> str |
     selected = next(facility for facility in facilities if facility.name == chosen)
     _forget_selection(phone)
     return _send_booking_link(db=db, phone=phone, venue=venue, facility=selected)
+
+
+def handle_unsupported_whatsapp_message(db: Session, sender_phone: str) -> str:
+    """Reply to media/sticker/location messages instead of dropping them silently."""
+    phone = normalize_phone(sender_phone)
+    send_whatsapp_text(phone=phone, text=UNSUPPORTED_MESSAGE_REPLY)
+    return UNSUPPORTED_MESSAGE_REPLY
 
 
 def handle_incoming_whatsapp_message(

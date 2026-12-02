@@ -297,6 +297,97 @@ def test_returning_user_with_seven_plus_venues_gets_capped_menus(
     assert all(len(button["title"]) <= 20 for button in _buttons(state["payloads"]))
 
 
+def test_template_button_reply_is_handled_and_echoes_are_ignored(
+    client: TestClient, monkeypatch: Any
+) -> None:
+    state = _capture(monkeypatch)
+    phone = "+919000000010"
+
+    # Legacy template quick replies arrive as {"type": "button", "button": {"payload": ...}}.
+    response = client.post(
+        "/webhooks/whatsapp",
+        json={
+            "entry": [
+                {
+                    "changes": [
+                        {
+                            "field": "messages",
+                            "value": {
+                                "messages": [
+                                    {
+                                        "from": phone,
+                                        "type": "button",
+                                        "button": {"payload": "MENU_PASSES", "text": "My Passes"},
+                                    }
+                                ]
+                            },
+                        }
+                    ]
+                }
+            ]
+        },
+    )
+    assert response.status_code == 200
+    assert any("don't have any passes yet" in text for _, text in state["texts"])
+
+    # Coexistence echoes are the business's own messages and must never be answered.
+    state["texts"].clear()
+    state["payloads"].clear()
+    response = client.post(
+        "/webhooks/whatsapp",
+        json={
+            "entry": [
+                {
+                    "changes": [
+                        {
+                            "field": "smb_message_echoes",
+                            "value": {
+                                "messages": [{"from": phone, "text": {"body": "SHAKTI01"}}]
+                            },
+                        }
+                    ]
+                }
+            ]
+        },
+    )
+    assert response.status_code == 200
+    assert state["texts"] == []
+    assert state["payloads"] == []
+
+
+def test_media_message_gets_guidance_instead_of_silence(
+    client: TestClient, monkeypatch: Any
+) -> None:
+    state = _capture(monkeypatch)
+    response = client.post(
+        "/webhooks/whatsapp",
+        json={
+            "entry": [
+                {
+                    "changes": [
+                        {
+                            "field": "messages",
+                            "value": {
+                                "messages": [
+                                    {
+                                        "from": "+919000000011",
+                                        "type": "image",
+                                        "image": {"id": "media-1"},
+                                    }
+                                ]
+                            },
+                        }
+                    ]
+                }
+            ]
+        },
+    )
+    assert response.status_code == 200
+    assert state["texts"] == [
+        ("+919000000011", whatsapp_service.UNSUPPORTED_MESSAGE_REPLY)
+    ]
+
+
 def test_refund_keyword_opens_passes_and_invalid_code_offers_history(
     client: TestClient, monkeypatch: Any
 ) -> None:

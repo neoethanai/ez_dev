@@ -1,3 +1,4 @@
+import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -7,6 +8,8 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.database import get_db
 from app.services import whatsapp_service
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["webhooks"])
 
@@ -49,9 +52,20 @@ async def receive_whatsapp_webhook(
             value = change.get("value", {})
             if not isinstance(value, dict):
                 continue
-            for message in value.get("messages", []):
-                if not isinstance(message, dict):
-                    continue
+            field = change.get("field")
+            messages = [m for m in value.get("messages", []) if isinstance(m, dict)]
+            metadata = value.get("metadata") if isinstance(value.get("metadata"), dict) else {}
+            # Coexistence echoes are messages the business sent from the WhatsApp app; never reply to them.
+            logger.info(
+                "WhatsApp webhook field=%s phone_number_id=%s messages=%d statuses=%d",
+                field,
+                metadata.get("phone_number_id"),
+                len(messages),
+                len(value.get("statuses") or []),
+            )
+            if field == "smb_message_echoes":
+                continue
+            for message in messages:
                 sender = message.get("from")
                 text = message.get("text", {})
                 body = text.get("body") if isinstance(text, dict) else None
@@ -63,11 +77,27 @@ async def receive_whatsapp_webhook(
                         if isinstance(reply, dict) and isinstance(reply.get("id"), str):
                             button_id = reply["id"]
                             break
-                if isinstance(sender, str) and (isinstance(body, str) or button_id):
+                # Template quick replies arrive as {"type": "button", "button": {"payload": ...}}.
+                button = message.get("button")
+                if button_id is None and isinstance(button, dict) and isinstance(button.get("payload"), str):
+                    button_id = button["payload"]
+                if not isinstance(sender, str):
+                    continue
+                if isinstance(body, str) or button_id:
                     whatsapp_service.handle_incoming_whatsapp_message(
                         db=db,
                         sender_phone=sender,
                         message_text=body or "",
                         button_id=button_id,
                     )
+                    continue
+                # Never drop a real inbound message silently: media/sticker/location get a reply.
+                logger.warning(
+                    "WhatsApp inbound type=%s from=%s has no text; sending guidance",
+                    message.get("type"),
+                    sender,
+                )
+                whatsapp_service.handle_unsupported_whatsapp_message(
+                    db=db, sender_phone=sender
+                )
     return {"status": "ok"}
