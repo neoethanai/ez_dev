@@ -1,0 +1,111 @@
+﻿Continue from the following context summary.
+
+Background:
+- Project: EzziBook (`dev_eb`), a multi-industry booking SaaS (Web + WhatsApp Cloud API) supporting three user roles: Super Admin (`/admin`), Venue Owner & Counter Staff (`/owner`), and Customer (`/`, `/book/{slug}`, `/ticket/{code}`), with authentication at `/login` and terms at `/terms`.
+- Location & Context: Pune, Maharashtra, India (IST / `Asia/Calcutta` timezone, `₹` INR currency, Indian CGST Rule-46 invoicing + GSTR-1 exports).
+- Local Project Directory: `C:\Users\Dell\Downloads\misc\niftyflow\hopeless\ezzibook\dev_eb` on Git branch `main` tracking `origin/main`.
+- Core Brand Motto & Vision: Deliver a **safe, delightful, and trusted** booking experience for **both customers and venue partners** across **Web and WhatsApp**—with an **"energetic yet calm"** visual vibe, minimal redirects/clutter, and **zero middleman intervention** between customers and venue owners.
+
+Requirements:
+- **Multi-Industry Identity:** Support sports turfs, dental/medical clinics, salons/wellness, and studios/co-working spaces without sports-only titles or copy.
+- **Unified Design System:**
+  - `app/static/css/tokens.css` & `app/static/css/components.css` implementing the "Energetic Yet Calm" palette (`--brand-primary: #4f46e5`, `--brand-primary-hover: #4338ca`, `--brand-calm-teal: #0d9488`, `--brand-navy: #0f172a`, `--surface-canvas: #f8fafc`, `--surface-card: #ffffff`, WCAG AA `--text-secondary: #475569`, `--status-success: #059669`, `--status-warning: #d97706`, `--status-danger: #dc2626`, `44px` minimum mobile touch targets, `.ezb-*` scoped classes).
+  - Imported across all 6 main HTML pages (`index.html`, `book.html`, `ticket.html`, `owner.html`, `admin.html`, `login.html`).
+- **Front Page (`/`, `app/static/index.html`):**
+  - Grounded multi-industry hero (`Book turfs, clinics, salons & studios in seconds.`), sticky single-row responsive header (`56px`, zero wrapping/truncation on `375x812` mobile), `Edit Name` removed from public header, strict logged-in vs. logged-out auth buttons (`Sign In` hidden whenever a valid token exists; `OWNER`/`STAFF` -> `Dashboard →` + `Logout`; `ADMIN` -> `Admin →` + `Logout`; `CUSTOMER` -> `My Bookings` + `Logout`; logged out -> `Sign In` + `List Your Venue`).
+  - Unified Search + 6-character Venue Code (`VN...`) bar that smooth-scrolls (`#explore-venues`) on `Search →` or `Enter` submit and jumps directly to `/book/{code}` when a venue code is entered.
+  - Live Verified/Active Venues Grid powered by `GET /api/v1/public/venues` (`• Live Slots` badge, no `"✓ Verified"` hype), 4-industry interactive switcher (*Sports & Turfs*, *Clinics & Doctors*, *Salons & Wellness*, *Studios & Co-Working*), grounded trust strip (`Real-Time Slot Sync — Live calendars across Web & WhatsApp prevent double bookings`, direct venue payment, easy self-serve reschedule & refund), and live pricing cards powered by `GET /api/v1/public/pricing`.
+- **Public Venue Discovery Endpoint (`app/routers/public.py`, `app/services/venue_service.py`, `app/schemas/venue.py`):**
+  - `GET /api/v1/public/venues` (registered in `app/main.py` before venue routers) returning `PublicVenueDiscoveryOut` (`slug`, `venue_code`, `name`, `city`, `address`, `about_text`, `is_verified`, `cover_photo_url`, `categories`, `starting_price_paise`) for venues where `is_paid_active=True` and `suspension_reason` is `NULL`/blank.
+  - Multi-word token matching + fuzzy similarity (`difflib.SequenceMatcher` ratio `>= 0.72` across venue name, city/locality, address, and active category labels) so typos like `"sanjeevni"` match `"Sanjeevani Dental Clinic"` (`ratio 0.947`).
+- **Customer Booking & Pass Experience (`/book/{slug}` & `/ticket/{code}`):**
+  - Seamless slot discovery, venue profile (`about_text`, `google_maps_url`, photos, house rules), multi-slot atomic cart checkout (`cart_group_code`), Razorpay + direct venue UPI QR/ID payment, digital QR pass, and self-serve rescheduling & transparent venue-direct refunds.
+- **Owner & Staff Cockpit (`/owner`, `app/static/owner.html`):**
+  - Mobile (`<768px`) decluttered header: oversized `Owner / Staff Portal` hero block and bulky horizontal KPI strip hidden on mobile, replaced by compact 1-line summary bar (`Today: ₹… · N bookings` backed by `OwnerBookingsResponse.today_total_paise` and `today_count`) and single-row horizontally scrollable tab strip (`Bookings`, `Calendar`, `Venues`, `Follow-Ups`).
+  - 2-step `+ Walk-In / Block Slot` modal/sheet: Step 1 selects Venue/Category/Unit (`<optgroup>`) + Date + available time pills; Step 2 lets staff toggle between `Block Slot (Offline / Maintenance)` (zero customer phone required, optional reason) or `Walk-In Guest` (name required, phone optional, paid toggle).
+  - Archived units (`is_active === false`) show a 1-click `Reactivate` button (`PATCH /api/v1/venues/{venue_id}/facilities/{facility_id}` with `{"is_active": true}`) and inline unit edit includes `Active (accepting bookings)` checkbox.
+  - Category-level bulk actions (`All <Category> (<N> units)` in calendar and `Bulk Edit Pricing & Rules` in `Venues & Facilities`), max 8 units per category safety cap, dynamic category quota unlocking (`max_facilities`), and portal-only support ticket submission (`/api/v1/owner/support-tickets`).
+- **Super Admin Portal (`/admin`, `app/static/admin.html`):**
+  - Collapsible `<details>` sections (*Owners & Venues* open by default; *Platform Pricing & EzziBook UPI QR*, *Owner Support Tickets*, *GST Invoices & GSTR-1*, *Venue Dispute Oversight* collapsed by default).
+  - Displays venue `about_text`, clickable `Open Google Maps ↗` (`google_maps_url`), `GSTIN`, and `Payout: UPI/Razorpay Ready` / `Payout: Not Ready`.
+  - Editable platform UPI ID (`platform_upi_id`) with instant QR preview, admin support ticket inbox (`/api/v1/admin/support-tickets`), and manual `Verify / Unverify / Suspend` administrative overrides.
+- **WhatsApp Cloud API Integration:**
+  - Webhook endpoint `POST /api/v1/webhooks/whatsapp` (and `GET` verification) verifying `X-Hub-Signature-256` with `WHATSAPP_APP_SECRET` and `WHATSAPP_VERIFY_TOKEN`, replying to customer messages (`Hi VN6918`) inside Meta's free 24-hour Customer Service Window with category options and direct `/book/{slug}?category=...` links.
+- **Testing & Cache-Bust Standards (`AGENTS.md`):**
+  - Current cache-bust version: `app.js?v=41` across all 6 HTML pages (`index.html`, `book.html`, `ticket.html`, `owner.html`, `admin.html`, `login.html`).
+  - Run `pytest` commands sequentially (never in parallel) and verify Playwright browser tests at both `1280x800` and `375x812` with zero `pageerror`, zero `console.error`, and zero horizontal overflow.
+
+Goals:
+- **Primary Goal:** Complete live end-to-end WhatsApp + Web booking verification using a permanent HTTPS callback URL, then execute Day 2 and Day 3 of `ezzibook_architecture_and_ux_roadmap.md` to make role routing, owner onboarding, reception check-ins, and frontend modularity production-ready.
+- **Secondary Goal:** Keep AI/OpenCode token consumption low (~75% reduction) by writing concise, surgical prompts, avoiding re-reading large docs unless required, extracting inline JS out of monolithic HTML files, and running targeted `pytest -k` subsets during iteration.
+- **Success Criteria:**
+  1. Permanent HTTPS URL configured in `.env` (`PUBLIC_BASE_URL`) and Meta Webhook Configuration (`/api/v1/webhooks/whatsapp` verified and subscribed to `messages`).
+  2. Sending `Hi VN6918` on WhatsApp triggers EzziBook's live booking flow through `/book/VN6918` to `/ticket/{code}`.
+  3. `/login` routes users automatically by role (`ADMIN -> /admin`, `OWNER/STAFF -> /owner`), expired `401` tokens redirect cleanly, `/owner` has a 1-tap `BK...` check-in bar and guided first-venue onboarding card, and inline JS is extracted into `app/static/js/*.js`.
+
+Decisions Made:
+- **No Manual Venue Verification Bottleneck & No `"Verified"` Hype:** Removed `"✓ Verified"` badges and `"Verified Venue Profiles"` claims from `/` (replaced with `"• Live Slots"` and `"Real-Time Slot Sync"`), matching Playo and District where venues self-list and go live immediately. Manual SA `Verify / Unverify / Suspend` remains purely an admin override.
+- **Meta Developer App Naming:** Named the Meta Developer App `EzziSlot` (because Meta blocks `"book"` in Developer App names due to Facebook trademark rules), while keeping `EzziBook` as the customer-facing WhatsApp Business Display Name.
+- **Zero WhatsApp Templates Needed for MVP:** Customer-initiated messages (`wa.me` / QR standee) automatically open Meta's free 24-hour Customer Service Window at `₹0` messaging cost; optional `UTILITY` templates (`booking_confirmed_pass`, `booking_reminder_2h`) are deferred to post-launch.
+- **Shared Webhook App Decision:** User decided to reuse the existing `EzziSlot` Developer App webhook configuration for the new `EzziBook` WhatsApp phone number rather than creating a second Developer App, and has already updated `.env` with the Meta credentials.
+- **Permanent Callback URL Over Ephemeral Quick Tunnels:** Decided to replace temporary `*.trycloudflare.com` quick tunnels with a permanent HTTPS URL (`ngrok` static domain, Cloudflare Named Tunnel on a custom domain, or 24/7 Mumbai VPS `Docker + Caddy`) so Meta Webhook Configuration never needs repeated edits.
+- **OpenCode Model & Token Discipline:** OpenCode free model (`Big Pickle`) has a daily token quota cap (resets daily, e.g. 5:42 AM IST); users can also connect GitHub Copilot or Google Gemini (`aistudio.google.com`) via `/connect` and must use lean, targeted prompts.
+
+Key Facts:
+- **Git Repository & Commits (`C:\Users\Dell\Downloads\misc\niftyflow\hopeless\ezzibook\dev_eb`):**
+  - Commit `cbaf817`: `"Checkpoint: MVP v38 complete before Day-1 design system and front page overhaul"` (29 files changed, `1252 insertions(+)`, `97 deletions(-)`; created `ezzibook_architecture_and_ux_roadmap.md` and `get_cloudfareurl.ps1`).
+• Subsequent v40 checkpoint committed before v41; v41 edits are complete and tested in working tree (ready for git commit).
+• Saved Roadmap File: C:\Users\Dell\Downloads\misc\niftyflow\hopeless\ezzibook\dev_eb\ezzibook_architecture_and_ux_roadmap.md contains the full UX/architecture audit, "Energetic Yet Calm" token spec, role flow maps, and 5-day roadmap.
+• Test Suite Status (v41):
+	• .\.venv\Scripts\python.exe -m pytest -q tests/test_route_smoke.py -> 8 passed.
+	• .\.venv\Scripts\python.exe -m pytest -q tests/test_browser_e2e.py -k "index or owner" -> 8 passed, 14 deselected (22 total browser E2E tests in tests/test_browser_e2e.py, 199 total tests in full suite at v39).
+• Database & Seeded Venue Details:
+	• PostgreSQL local DB; sample venue Sanjeevani Dental Clinic (VN6918, Kharadi, Pune, GST0001TEST).
+	• Dev OTP is 000000 when DEBUG=true (must be set to DEBUG=false in production .env).
+• Meta WhatsApp & Business Manager Details:
+	• Meta Business Portfolio: Ezzibook (Business ID: 235064605462509).
+	• Meta Developer App: EzziSlot (contact email: rentlet.service@gmail.com, App Settings -> Basic -> App secret located top-right).
+	• WhatsApp Business Account (EzziBook): Display Name EzziBook, Category Professional Services, Timezone (GMT+05:30) Asia/Kolkata, Status Connected.
+	• Previous Webhook Callback URL in EzziSlot -> WhatsApp -> Configuration: https://vastadf.dev (messages subscribed at v25.0).
+	• Required .env keys:
+		• PUBLIC_BASE_URL
+		• WHATSAPP_BOT_NUMBER
+		• WHATSAPP_ACCESS_TOKEN (Permanent System User token from ://facebook.com -> Users -> System users with whatsapp_business_messaging & whatsapp_business_management)
+		• WHATSAPP_PHONE_NUMBER_ID (from EzziSlot -> WhatsApp -> API Setup)
+		• WHATSAPP_VERIFY_TOKEN (e.g. ezzibook_verify_2026)
+		• WHATSAPP_APP_SECRET (from EzziSlot -> App settings -> Basic)
+• Local Scripts & Commands:
+	• Start server: .\run_ezzibook.ps1
+	• Cloudflare tunnel helper: .\get_cloudfareurl.ps1
+	• ngrok permanent static domain command: ngrok config add-authtoken <TOKEN> then ngrok http --url=<your-domain>.ngrok-free.app 8000
+	• Cloudflare Named Tunnel command: cloudflared tunnel login, cloudflared tunnel create ezzibook, cloudflared tunnel route dns ezzibook <subdomain>, cloudflared tunnel run --url http://localhost:8000 ezzibook
+Unfinished Tasks:
+1. Commit v41 to Git: v41 code and tests passed (8 passed smoke + 8 passed browser E2E), still needs git add -A && git commit -m "v41: typo-tolerant search, smooth scroll, clean auth header, mobile owner cockpit & 2-step quick blocker".
+2. Permanent HTTPS Tunnel + Live Meta Webhook Verification:
+	• User asked whether to set up a permanent URL via ngrok or Cloudflare instead of ephemeral Cloudflare quick tunnels; still need to start the chosen permanent tunnel, set PUBLIC_BASE_URL in .env, restart Uvicorn (.\run_ezzibook.ps1), update Meta EzziSlot -> WhatsApp -> Configuration Callback URL to https://<permanent-domain>/api/v1/webhooks/whatsapp + Verify Token, and click Verify and Save.
+3. End-to-End Live WhatsApp Booking Smoke Test:
+	• Send Hi VN6918 from a personal WhatsApp number to the connected EzziBook number and complete a full booking -> /book/VN6918 -> /ticket/{code} test.
+4. Roadmap Day 2 (Lean OpenCode Prompt):
+	• Role-aware post-login redirect in app/static/login.html (ADMIN -> /admin, OWNER/STAFF -> /owner, honoring safe ?next=) + global 401 session-expiry redirect in app/static/app.js.
+	• Pinned 1-tap Quick Check-In by Booking Code (BK...) bar + collapsed filter drawer (Today | Upcoming | Needs Action | All) + time-window grouping (Happening Now / Next 2 Hours, Later Today, Completed / Past) on /owner.
+	• Guided 3-step onboarding checklist card on /owner when an owner has 0 venues, 0 active facilities, or 0 upcoming slots.
+5. Roadmap Day 3 (Token-Saving Modularization):
+	• Extract inline <script> blocks from owner.html, admin.html, and book.html into app/static/js/owner.js, app/static/js/admin.js, and app/static/js/book.js to cut AI context size by ~75%.
+6. Roadmap Day 4–5 (Staging & 24/7 Production Launch):
+	• Test Razorpay live/test payment capture + webhook, then deploy Docker + Caddy HTTPS stack (DEBUG=false, automated PostgreSQL backups, ./uploads persistence) on a 24/7 Mumbai VPS.
+Open Issues:
+• Shared Webhook Routing Side-Effect: Because user chose to reuse the existing EzziSlot app webhook (previously https://vastadf.dev) for both phone numbers, updating the Callback URL to EzziBook's /api/v1/webhooks/whatsapp will send webhooks for both numbers to EzziBook unless the older number is unused or moved to its own app later.
+• Permanent URL Method Pending Execution: User has not yet confirmed/run either the free ngrok static domain (*.ngrok-free.app) or Cloudflare Named Tunnel (cloudflared tunnel create ezzibook).
+• Meta Payment Method Banner: WhatsApp Manager shows "Missing valid payment method — Free tier conversations can only be initiated by your customers", which is fine for customer-initiated bookings (₹0), though a card would be required later if proactive business-initiated templates are ever sent.
+Preferences:
+• Design & UX: "Energetic yet calm" aesthetic, clean single-row headers, zero exaggerated marketing buzzwords, mobile-first (375x812) ergonomics, minimal clicks/redirects for reception staff (2-tap slot blocking & check-in), and self-serve transparency for customers.
+• Platform Philosophy: EzziBook acts as a trusted, delightful enabler and never intervenes directly between venue owners and customers.
+• Engineering Workflow: Always take Git commits before/after major milestones; keep OpenCode prompts short, surgical, and low-token; verify both desktop (1280x800) and mobile (375x812) viewports.
+Next Steps:
+1. Run git add -A && git commit -m "v41: typo-tolerant search, smooth scroll, clean auth header, mobile owner cockpit & 2-step quick blocker" in dev_eb.
+2. Choose and start the permanent HTTPS tunnel (ngrok http --url=<static-domain>.ngrok-free.app 8000 for immediate 2-minute setup with no domain purchase, or Cloudflare Named Tunnel on a custom domain), update PUBLIC_BASE_URL in .env, restart Uvicorn (.\run_ezzibook.ps1), and click Verify and Save in Meta EzziSlot -> WhatsApp -> Configuration (https://<domain>/api/v1/webhooks/whatsapp).
+3. Send Hi VN6918 on WhatsApp to verify live end-to-end WhatsApp -> Web booking -> entry pass flow.
+4. Run a lean Day-2 OpenCode prompt implementing role-aware post-login redirects (login.html), global 401 handling (app.js), /owner 1-tap BK... check-in bar + collapsed filter drawer, and the 3-step new-owner onboarding checklist.
+5. Extract inline JS from owner.html, admin.html, and book.html into app/static/js/*.js and deploy 24/7 on Mumbai VPS (Docker + Caddy).
+
+

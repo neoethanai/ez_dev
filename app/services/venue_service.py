@@ -8,6 +8,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
+from difflib import SequenceMatcher
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -17,7 +18,7 @@ from zoneinfo import ZoneInfo
 from fastapi import HTTPException, status
 from PIL import Image, ImageOps, UnidentifiedImageError
 import httpx
-from sqlalchemy import delete, exists, func, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings, uploads_root
@@ -1771,6 +1772,49 @@ def list_owner_support_tickets(db: Session, owner: User) -> list[SupportTicketOu
 
 
 MAX_PUBLIC_DISCOVERY_VENUES = 24
+MAX_PUBLIC_SEARCH_CANDIDATES = 600
+PUBLIC_FUZZY_TOKEN_LENGTH = 3
+PUBLIC_FUZZY_RATIO = 0.72
+
+
+def _searchable_text(value: Any) -> str:
+    """Normalize one searchable field for both exact and fuzzy comparisons."""
+    return " ".join(str(value or "").split()).casefold()
+
+
+def _text_matches_fuzzy(token: str, texts: list[str]) -> bool:
+    """Match a token exactly, or fuzzily against a full field or one of its words."""
+    if any(token in text for text in texts):
+        return True
+    if len(token) < PUBLIC_FUZZY_TOKEN_LENGTH:
+        return False
+    words = {
+        word
+        for text in texts
+        for word in re.split(r"\W+", text)
+        if len(word) >= PUBLIC_FUZZY_TOKEN_LENGTH
+    }
+    return any(
+        SequenceMatcher(None, token, word).ratio() >= PUBLIC_FUZZY_RATIO for word in words
+    )
+
+
+def _venue_matches_search(term: str, venue: Venue, categories: list[str]) -> bool:
+    """Every query token must match a name, locality, address or category value.
+
+    Multi-word queries are ANDed across tokens; a mistyped token such as
+    "sanjeevni" still matches "Sanjeevani" through SequenceMatcher similarity.
+    """
+    texts = [
+        _searchable_text(venue.name),
+        _searchable_text(venue.city),
+        _searchable_text(venue.address),
+        *(_searchable_text(category) for category in categories),
+    ]
+    tokens = [token for token in re.split(r"\W+", term.casefold()) if token]
+    if not tokens:
+        return True
+    return all(_text_matches_fuzzy(token, texts) for token in tokens)
 
 
 def list_public_venues(
@@ -1778,9 +1822,10 @@ def list_public_venues(
 ) -> list[PublicVenueDiscoveryOut]:
     """Build the storefront's live venue cards for anonymous visitors.
 
-    Only paid, unsuspended venues are discoverable. A search term matches the
-    venue name, city/locality, address or an active unit's category. No
-    credentials, contact numbers or booking history leave this service.
+    Only paid, unsuspended venues are discoverable. Typo-tolerant search checks
+    every query token against the venue name, city/locality, address and active
+    unit categories. No credentials, contact numbers or booking history leave
+    this service.
     """
     term = _clean_optional(q)
     conditions = [
@@ -1790,42 +1835,20 @@ def list_public_venues(
             func.trim(Venue.suspension_reason) == "",
         ),
     ]
-    if term:
-        pattern = f"%{term[:100]}%"
-        category_match = exists(
-            select(Facility.id).where(
-                Facility.venue_id == Venue.id,
-                Facility.is_active.is_(True),
-                or_(
-                    Facility.category.ilike(pattern),
-                    Facility.sport_or_category.ilike(pattern),
-                ),
-            )
-        )
-        conditions.append(
-            or_(
-                Venue.name.ilike(pattern),
-                Venue.city.ilike(pattern),
-                Venue.address.ilike(pattern),
-                category_match,
-            )
-        )
-
-    capped = max(1, min(MAX_PUBLIC_DISCOVERY_VENUES, int(limit)))
-    venues = list(
+    candidates = list(
         db.execute(
             select(Venue)
             .where(*conditions)
             .order_by(Venue.is_verified.desc(), Venue.name.asc(), Venue.id.asc())
-            .limit(capped)
+            .limit(MAX_PUBLIC_SEARCH_CANDIDATES)
         )
         .scalars()
         .all()
     )
-    if not venues:
+    if not candidates:
         return []
 
-    venue_ids = [venue.id for venue in venues]
+    venue_ids = [venue.id for venue in candidates]
     rows = db.execute(
         select(
             Facility.venue_id,
@@ -1848,6 +1871,16 @@ def list_public_venues(
         if is_paid:
             paid_prices.setdefault(int(venue_id), []).append(max(0, int(price_paise or 0)))
 
+    venues = (
+        [
+            venue
+            for venue in candidates
+            if _venue_matches_search(term or "", venue, categories.get(venue.id, []))
+        ]
+        if term
+        else candidates
+    )
+    capped = max(1, min(MAX_PUBLIC_DISCOVERY_VENUES, int(limit)))
     return [
         PublicVenueDiscoveryOut(
             slug=venue.venue_code,
@@ -1861,7 +1894,7 @@ def list_public_venues(
             categories=categories.get(venue.id, []),
             starting_price_paise=min(paid_prices.get(venue.id, [0])),
         )
-        for venue in venues
+        for venue in venues[:capped]
     ]
 
 

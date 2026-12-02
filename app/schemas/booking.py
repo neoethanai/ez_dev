@@ -231,6 +231,9 @@ class OwnerBookingsResponse(BaseModel):
     limit: int
     offset: int
     summary: OwnerBookingsSummary
+    # Always today's cockpit headline, independent of the active ledger filter.
+    today_total_paise: int = 0
+    today_count: int = 0
 
 
 class OwnerBookingActionRequest(BaseModel):

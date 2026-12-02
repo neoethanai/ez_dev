@@ -678,7 +678,7 @@ def test_landing_page_marketing_contract(client: TestClient) -> None:
     assert 'id="discovery-form"' in html
     assert "/static/css/tokens.css" in html
     assert "/static/css/components.css" in html
-    assert "app.js?v=40" in html
+    assert "app.js?v=41" in html
 
     for industry in ("sports", "clinic", "salon", "coworking"):
         assert f'data-industry="{industry}"' in html
@@ -696,5 +696,5 @@ def test_shared_cache_bust_matches_current_app_js() -> None:
     )
     for name in pages:
         html = (STATIC_DIR / name).read_text(encoding="utf-8")
-        assert "app.js?v=40" in html, f"{name} is not on the current app.js build"
+        assert "app.js?v=41" in html, f"{name} is not on the current app.js build"
         assert "app.js?v=39" not in html, f"{name} still references the old build"

@@ -2431,6 +2431,17 @@ def list_owner_bookings(
         .join(Venue, Booking.venue_id == Venue.id)
         .where(staff_service.venue_access_clause(db, owner))
     )
+    # The compact cockpit headline always describes today, independent of the
+    # active ledger filter, so it is computed before that filter is applied.
+    today_rows = db.execute(
+        _apply_ledger_date_filter(summary_base, "today", today_ist, None, None)
+    ).all()
+    active_today_rows = [
+        row
+        for row in today_rows
+        if str(row[3] or "").upper() not in {"CANCELLED", "NO_SHOW"}
+        and str(row[1] or "").upper() != "UNPAID_NO_SHOW"
+    ]
     summary_base = _apply_ledger_date_filter(
         summary_base, date_filter, today_ist, start_date, end_date
     )
@@ -2458,12 +2469,16 @@ def list_owner_bookings(
         elif pm == "PAY_AT_VENUE" and ps == "PENDING":
             summary.venue_pending_total += amt
 
+    # (today headline rows are computed before the ledger date filter above.)
+
     return OwnerBookingsResponse(
         items=[_owner_booking_out(r) for r in rows],
         total=int(total),
         limit=limit,
         offset=offset,
         summary=summary,
+        today_total_paise=sum(int(row[2] or 0) for row in active_today_rows),
+        today_count=len(active_today_rows),
     )
 
 

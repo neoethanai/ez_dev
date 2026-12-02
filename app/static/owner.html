@@ -88,6 +88,62 @@
       transform: translateX(102%); transition: transform .18s ease;
     }
     .ezb-quick-panel.is-open { transform: translateX(0); }
+    /* Compact mobile cockpit: one summary line + one scrollable tab row. */
+    .ezb-owner-summary {
+      display: flex; align-items: center; justify-content: space-between; gap: .5rem;
+      min-width: 0; padding: .45rem .7rem; border-radius: .75rem;
+      border: 1px solid #e2e8f0; background: #fff; font-size: .8125rem;
+      font-weight: 700; color: #0f172a;
+    }
+    .ezb-owner-summary strong { color: #4338ca; }
+    .ezb-owner-tabs {
+      display: flex; align-items: center; gap: .5rem; min-width: 0;
+      overflow-x: auto; scrollbar-width: none; -ms-overflow-style: none;
+      padding-bottom: .25rem;
+    }
+    .ezb-owner-tabs::-webkit-scrollbar { display: none; }
+    .ezb-owner-tabs .tab-btn { flex: 0 0 auto; min-height: 44px; white-space: nowrap; font-size: 13px; }
+    .ezb-tab-short { display: none; }
+    .quick-time-pill, .quick-mode-btn {
+      min-height: 44px; padding: .4rem .5rem; border-radius: .5rem;
+      border: 1px solid #cbd5e1; background: #fff; font-size: .75rem;
+      font-weight: 700; color: #334155;
+    }
+    .quick-time-pill[aria-pressed="true"], .quick-mode-btn[aria-pressed="true"] {
+      border-color: #4f46e5; background: #4f46e5; color: #fff;
+    }
+    @media (max-width: 767px) {
+      .ezb-owner-hero, #tab-bookings > .ezb-kpi-strip { display: none !important; }
+      .ezb-tab-long { display: none; }
+      .ezb-tab-short { display: inline; }
+    }
+    @media (min-width: 768px) {
+      /* Desktop already shows the hero + KPI strip; the compact line is phone-only. */
+      .ezb-owner-summary { display: none; }
+    }
+    .quick-step-badge {
+      border-radius: 9999px; padding: .15rem .55rem; font-size: 11px;
+      font-weight: 800; background: #e2e8f0; color: #475569;
+    }
+    .quick-step-badge.is-active { background: #4f46e5; color: #fff; }
+    #quick-slot-pills { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .4rem; }
+    @media (min-width: 480px) { #quick-slot-pills { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    .quick-choice-btn {
+      width: 100%; border-radius: .6rem; border: 1px solid #cbd5e1; background: #fff;
+      padding: .65rem .75rem; font-size: .8125rem; font-weight: 700; color: #1e293b;
+      text-align: left;
+    }
+    .quick-choice-btn:hover { border-color: #6366f1; background: #eef2ff; }
+    .quick-choice-btn strong { display: block; font-size: .875rem; color: #0f172a; }
+    .quick-choice-btn span { display: block; margin-top: .1rem; font-size: .6875rem; font-weight: 600; color: #64748b; }
+    @media (max-width: 640px) {
+      /* Bottom sheet on phones, right-hand drawer on tablets/desktop. */
+      .ezb-quick-panel {
+        inset: auto 0 0 0; width: 100%; max-height: 88vh;
+        border-radius: 16px 16px 0 0; transform: translateY(102%);
+      }
+      .ezb-quick-panel.is-open { transform: translateY(0); }
+    }
   </style>
 </head>
 <body class="min-h-screen bg-slate-50 font-sans text-slate-900 antialiased">
@@ -128,25 +184,26 @@
       </div>
     </div>
     <div id="schedule-alerts-banner" class="mb-4 hidden rounded-2xl border p-4 shadow-sm"></div>
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <div>
-        <p class="text-xs font-bold uppercase tracking-widest text-indigo-600">Owner / Staff Workspace</p>
-        <h1 class="text-2xl font-bold tracking-tight">Owner / Staff Portal</h1>
-        <p class="mt-1 text-xs text-slate-500">Owners and assigned counter staff sign in here with their mobile number.</p>
-      </div>
-      <div class="flex flex-wrap gap-2">
-        <button data-tab="bookings" class="tab-btn tab-active rounded-xl px-4 py-2 text-sm font-semibold border border-indigo-600">Bookings & Payments</button>
-        <button data-tab="slots" class="tab-btn tab-inactive rounded-xl px-4 py-2 text-sm font-semibold border border-slate-300">Slot Calendar & Walk-ins</button>
-        <button data-tab="venues" class="tab-btn tab-inactive rounded-xl px-4 py-2 text-sm font-semibold border border-slate-300">Venues & Facilities</button>
-        <button data-tab="followups" class="tab-btn tab-inactive rounded-xl px-4 py-2 text-sm font-semibold border border-slate-300">Follow-Ups <span id="followup-count" class="ml-1 hidden rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-black text-white">0</span></button>
-        <button id="schedule-alerts-reopen" type="button" class="hidden shrink-0 self-center rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-bold text-amber-800 hover:bg-amber-100" aria-label="Show slot expiry alerts">⚠ Alerts (<span id="schedule-alerts-count">0</span>)</button>
-      </div>
+    <div class="ezb-owner-hero mb-3">
+      <p class="text-xs font-bold uppercase tracking-widest text-indigo-600">Owner / Staff Workspace</p>
+      <h1 class="text-2xl font-bold tracking-tight">Owner / Staff Portal</h1>
+      <p class="mt-1 text-xs text-slate-500">Owners and assigned counter staff sign in here with their mobile number.</p>
     </div>
+    <div class="mb-2 flex items-center justify-between gap-2">
+      <div id="today-summary" class="ezb-owner-summary">Today: ₹0 · 0 bookings</div>
+      <button id="schedule-alerts-reopen" type="button" class="hidden shrink-0 self-center rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-bold text-amber-800 hover:bg-amber-100" aria-label="Show slot expiry alerts">⚠ Alerts (<span id="schedule-alerts-count">0</span>)</button>
+    </div>
+    <nav class="ezb-owner-tabs mb-3" aria-label="Owner sections">
+      <button data-tab="bookings" class="tab-btn tab-active rounded-xl px-4 py-2 text-sm font-semibold border border-indigo-600"><span class="ezb-tab-long">Bookings & Payments</span><span class="ezb-tab-short">Bookings</span></button>
+      <button data-tab="slots" class="tab-btn tab-inactive rounded-xl px-4 py-2 text-sm font-semibold border border-slate-300"><span class="ezb-tab-long">Slot Calendar & Walk-ins</span><span class="ezb-tab-short">Calendar</span></button>
+      <button data-tab="venues" class="tab-btn tab-inactive rounded-xl px-4 py-2 text-sm font-semibold border border-slate-300"><span class="ezb-tab-long">Venues & Facilities</span><span class="ezb-tab-short">Venues</span></button>
+      <button data-tab="followups" class="tab-btn tab-inactive rounded-xl px-4 py-2 text-sm font-semibold border border-slate-300"><span class="ezb-tab-long">Follow-Ups</span><span class="ezb-tab-short">Follow-Ups</span> <span id="followup-count" class="ml-1 hidden rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-black text-white">0</span></button>
+    </nav>
 
     <!-- TAB 1: BOOKINGS & PAYMENTS -->
     <section id="tab-bookings" class="tab-panel mt-6 space-y-4">
       <!-- Compact totals strip: glanceable, never pushes Today's list below the fold. -->
-      <div class="flex gap-2 overflow-x-auto pb-1">
+      <div class="ezb-kpi-strip flex gap-2 overflow-x-auto pb-1">
         <div class="min-w-[108px] shrink-0 rounded-xl border border-slate-200 bg-white px-3 py-2"><p class="text-[10px] font-semibold uppercase text-slate-500">Online Paid</p><p id="sum-online" class="mt-0.5 text-base font-bold text-emerald-600">₹0</p></div>
         <div class="min-w-[108px] shrink-0 rounded-xl border border-slate-200 bg-white px-3 py-2"><p class="text-[10px] font-semibold uppercase text-slate-500">Venue Paid</p><p id="sum-venue-paid" class="mt-0.5 text-base font-bold text-indigo-600">₹0</p></div>
         <div class="min-w-[108px] shrink-0 rounded-xl border border-slate-200 bg-white px-3 py-2"><p class="text-[10px] font-semibold uppercase text-slate-500">Venue Pending</p><p id="sum-venue-pending" class="mt-0.5 text-base font-bold text-amber-600">₹0</p></div>
@@ -658,7 +715,7 @@
     <img id="photo-lightbox-img" src="" alt="Venue photo preview" class="rounded-xl shadow-2xl">
   </div>
 
-  <!-- One-step reception slide-over: walk-in booking or slot block, no tab switch. -->
+  <!-- Two-step reception sheet: (1) unit + date + time pills, (2) Block Slot or Walk-In Guest. -->
   <div id="quick-action-overlay" class="fixed inset-0 z-[70] hidden bg-slate-900/40"></div>
   <aside id="quick-action-panel" class="ezb-quick-panel flex flex-col" role="dialog" aria-modal="true" aria-labelledby="quick-action-title" aria-hidden="true">
     <div class="flex items-center justify-between border-b border-slate-200 px-4 py-3">
@@ -668,52 +725,60 @@
       </div>
       <button id="quick-action-close" type="button" aria-label="Close quick action" class="grid h-9 w-9 place-items-center rounded-lg text-xl font-black text-slate-500 hover:bg-slate-100">×</button>
     </div>
+    <div class="flex items-center gap-2 px-4 pt-3 text-[11px] font-bold uppercase tracking-wide text-slate-500">
+      <span id="quick-step-1-badge" class="quick-step-badge is-active">1 · Unit &amp; Time</span>
+      <span id="quick-step-2-badge" class="quick-step-badge">2 · Action</span>
+    </div>
     <form id="quick-action-form" class="flex-1 space-y-3 overflow-y-auto p-4">
-      <div>
-        <label for="quick-facility" class="block text-xs font-bold uppercase tracking-wide text-slate-500">Unit</label>
-        <select id="quick-facility" required class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"></select>
-      </div>
-      <div class="grid grid-cols-2 gap-2">
+      <div id="quick-step-1" class="space-y-3">
+        <div>
+          <label for="quick-facility" class="block text-xs font-bold uppercase tracking-wide text-slate-500">Venue / Category / Unit</label>
+          <select id="quick-facility" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"></select>
+        </div>
         <div>
           <label for="quick-date" class="block text-xs font-bold uppercase tracking-wide text-slate-500">Date</label>
-          <input id="quick-date" type="date" required class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
+          <input id="quick-date" type="date" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
         </div>
         <div>
-          <label for="quick-slot" class="block text-xs font-bold uppercase tracking-wide text-slate-500">Slot</label>
-          <select id="quick-slot" required class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"></select>
+          <p class="text-xs font-bold uppercase tracking-wide text-slate-500">Available Times</p>
+          <div id="quick-slot-pills" class="mt-1" role="group" aria-label="Available time slots">
+            <p class="text-xs text-slate-500">Choose a unit and date.</p>
+          </div>
         </div>
+        <button id="quick-next" type="button" class="w-full rounded-lg bg-indigo-600 px-4 py-3 text-sm font-bold text-white hover:bg-indigo-700">Next · Choose Action →</button>
       </div>
-      <div>
-        <label for="quick-mode" class="block text-xs font-bold uppercase tracking-wide text-slate-500">Action</label>
-        <select id="quick-mode" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
-          <option value="walk_in">Walk-In / Phone Booking</option>
-          <option value="block">Block Slot</option>
-        </select>
-      </div>
-      <div id="quick-guest-fields" class="space-y-3">
-        <div>
-          <label for="quick-name" class="block text-xs font-bold uppercase tracking-wide text-slate-500">Customer name</label>
-          <input id="quick-name" type="text" placeholder="Guest name" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
+      <div id="quick-step-2" class="hidden space-y-3">
+        <p id="quick-step-summary" class="rounded-lg bg-slate-100 px-3 py-2 text-xs font-semibold text-slate-700">—</p>
+        <div class="space-y-2">
+          <button id="quick-block-submit" type="button" class="quick-choice-btn"><strong>Block Slot (Offline / Maintenance)</strong><span>Hides the slot from customers · no phone number needed</span></button>
+          <div>
+            <label for="quick-reason" class="block text-xs font-bold uppercase tracking-wide text-slate-500">Block reason (optional)</label>
+            <input id="quick-reason" type="text" placeholder="Maintenance, private event..." class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
+          </div>
         </div>
-        <div>
-          <label for="quick-phone" class="block text-xs font-bold uppercase tracking-wide text-slate-500">Phone (optional)</label>
-          <input id="quick-phone" type="text" placeholder="+91..." class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
+        <div id="quick-guest-fields" class="space-y-2 border-t border-slate-200 pt-3">
+          <p class="text-xs font-bold uppercase tracking-wide text-slate-500">Walk-In Guest</p>
+          <div>
+            <label for="quick-name" class="block text-xs font-bold uppercase tracking-wide text-slate-500">Customer name</label>
+            <input id="quick-name" type="text" placeholder="Guest name" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
+          </div>
+          <div>
+            <label for="quick-phone" class="block text-xs font-bold uppercase tracking-wide text-slate-500">Phone (optional)</label>
+            <input id="quick-phone" type="text" placeholder="+91..." class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
+          </div>
+          <label class="flex items-center gap-2 text-sm text-slate-700"><input id="quick-paid" type="checkbox" class="accent-emerald-600"> Paid at venue now</label>
+          <button id="quick-submit" type="submit" class="w-full rounded-lg bg-emerald-600 px-4 py-3 text-sm font-bold text-white hover:bg-emerald-700">Walk-In Guest</button>
         </div>
-        <label class="flex items-center gap-2 text-sm text-slate-700"><input id="quick-paid" type="checkbox" class="accent-emerald-600"> Paid at venue now</label>
+        <button id="quick-back" type="button" class="w-full rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">← Back to times</button>
       </div>
-      <div id="quick-reason-field" class="hidden">
-        <label for="quick-reason" class="block text-xs font-bold uppercase tracking-wide text-slate-500">Block reason</label>
-        <input id="quick-reason" type="text" placeholder="Maintenance, private event..." class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
-      </div>
-      <button id="quick-submit" type="submit" class="w-full rounded-lg bg-indigo-600 px-4 py-3 text-sm font-bold text-white hover:bg-indigo-700">Record Walk-In</button>
     </form>
   </aside>
 
-  <script src="/static/app.js?v=40"></script>
+  <script src="/static/app.js?v=41"></script>
 
   <script>
   (function () {
-    var state = { venues: [], facilities: [], presets: [], selectedFacilityId: null, slotCategoryKey: '', slotAllCategory: false, bookings: [], bookingOffset: 0, bookingFilter: 'today', needsActionOnly: false, bookingSearch: '', bookingFacilityId: '', bookingStatusFilter: 'all', bookingTotal: 0, bookingsRequestSeq: 0, ledgerStartDate: '', ledgerEndDate: '', slotModal: null, isStaff: false, staffByVenue: {}, extraFacilityFeePaise: null, gstEnabled: false, gstRatePercent: 0, gstInclusive: false, assistedSetupFeePaise: null, assistedSetupFeeInr: null, supportWhatsappNumber: '', platformNotice: '', followupVenueId: null, followups: null, seenBookingIds: Object.create(null), syncInFlight: false, quotaError: null, scheduleAlerts: [], scheduleAlertsHidden: false, scheduleAlertsShowAll: false, scheduleOverview: null, scheduleHistoryLogs: [], scheduleHistoryShowAll: false, scheduleHistoryFilter: 'all', quotaUnlockOrder: null, supportTickets: [] };
+    var state = { venues: [], facilities: [], presets: [], selectedFacilityId: null, slotCategoryKey: '', slotAllCategory: false, bookings: [], bookingOffset: 0, bookingFilter: 'today', needsActionOnly: false, bookingSearch: '', bookingFacilityId: '', bookingStatusFilter: 'all', bookingTotal: 0, bookingsRequestSeq: 0, ledgerStartDate: '', ledgerEndDate: '', slotModal: null, isStaff: false, staffByVenue: {}, extraFacilityFeePaise: null, gstEnabled: false, gstRatePercent: 0, gstInclusive: false, assistedSetupFeePaise: null, assistedSetupFeeInr: null, supportWhatsappNumber: '', platformNotice: '', followupVenueId: null, followups: null, seenBookingIds: Object.create(null), syncInFlight: false, quotaError: null, scheduleAlerts: [], scheduleAlertsHidden: false, scheduleAlertsShowAll: false, scheduleOverview: null, scheduleHistoryLogs: [], scheduleHistoryShowAll: false, scheduleHistoryFilter: 'all', quotaUnlockOrder: null, supportTickets: [], quickSlotIds: [] };
     var NOTICE_DISMISS_KEY = 'ezzibook_platform_notice_dismissed';
     var QUOTA_UTR_PATTERN = /^[A-Za-z0-9]{12,35}$/;
     // Keep this identical to WALK_IN_ROUTE in app/routers/owner.py (plus the router prefix).
@@ -1469,6 +1534,14 @@
       return sections.join('');
     }
 
+    function renderTodaySummary(totalPaise, bookingsCount) {
+      const el = $('today-summary');
+      if (!el) return;
+      const paise = Math.max(0, Number(totalPaise) || 0);
+      const count = Math.max(0, Number(bookingsCount) || 0);
+      el.textContent = `Today: ₹${(paise / 100).toLocaleString('en-IN')} · ${count} ${count === 1 ? 'booking' : 'bookings'}`;
+    }
+
     function renderNoBookings() {
       state.bookings = [];
       state.bookingTotal = 0;
@@ -1479,6 +1552,7 @@
       $('sum-open-disputes').textContent = '0';
       $('sum-no-shows').textContent = '0';
       $('sum-cancelled').textContent = '0';
+      renderTodaySummary(0, 0);
       $('owner-bookings').innerHTML = '<div class="rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">No bookings found.</div>';
       $('bookings-load-more').classList.add('hidden');
     }
@@ -1515,6 +1589,7 @@
         $('sum-open-disputes').textContent = String(res.summary.open_disputes_count || 0);
         $('sum-no-shows').textContent = String(res.summary.no_show_count || 0);
         $('sum-cancelled').textContent = String(res.summary.cancelled_count || 0);
+        renderTodaySummary(res.today_total_paise || 0, res.today_count || 0);
         $('owner-bookings').innerHTML = state.bookings.length ? renderBookingGroups(state.bookings) : '<div class="rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">No bookings found.</div>';
         $('bookings-load-more').classList.toggle('hidden', state.bookings.length >= state.bookingTotal);
       } catch (e) {
@@ -3635,78 +3710,162 @@
       var active = state.facilities.filter(function(f){ return f.is_active !== false; });
       var select = $('quick-facility');
       var previous = select.value;
-      select.innerHTML = active.map(function(f){
-        return '<option value="' + f.id + '">' + esc(f.name) + ' · ' + esc(f.venue_name || '') + '</option>';
+      // One optgroup per Venue · Category keeps the unit pick a single tap.
+      var groups = {};
+      var order = [];
+      active.forEach(function(f){
+        var key = [f.venue_name || 'Venue', f.category || f.sport_or_category || 'General'].join(' · ');
+        if (!groups[key]) { groups[key] = []; order.push(key); }
+        groups[key].push(f);
+      });
+      select.innerHTML = order.map(function(key){
+        return '<optgroup label="' + esc(key) + '">' + groups[key].map(function(f){
+          return '<option value="' + f.id + '">' + esc(f.name) + '</option>';
+        }).join('') + '</optgroup>';
       }).join('');
       if (previous && active.some(function(f){ return String(f.id) === previous; })) select.value = previous;
-      if (!select.value && $('quick-facility').dataset.preselect) select.value = $('quick-facility').dataset.preselect;
+      if (!select.value && select.dataset.preselect) select.value = select.dataset.preselect;
+    }
+
+    function renderQuickPills(slots) {
+      var box = $('quick-slot-pills');
+      state.quickSlotIds = [];
+      var available = (slots || []).filter(function(s){ return s.status === 'available'; });
+      if (!available.length) {
+        box.innerHTML = '<p class="text-xs text-slate-500">No available slots on this date. Try another date.</p>';
+        return;
+      }
+      box.innerHTML = available.map(function(s){
+        var price = Number(s.effective_price_paise || 0) > 0 ? money(s.effective_price_paise) : 'Free';
+        return '<button type="button" class="quick-time-pill" data-quick-slot="' + s.id + '" aria-pressed="false">' +
+          EZB.timeShort(s.start_time) + ' – ' + EZB.timeShort(s.end_time) +
+          '<span class="block text-[10px] font-semibold">' + price + '</span></button>';
+      }).join('');
     }
 
     async function loadQuickSlots() {
       var fid = $('quick-facility').value;
       var date = $('quick-date').value || istToday();
-      var select = $('quick-slot');
-      if (!fid) { select.innerHTML = '<option value="">No unit selected</option>'; return; }
-      select.innerHTML = '<option value="">Loading slots…</option>';
+      var box = $('quick-slot-pills');
+      state.quickSlotIds = [];
+      if (!fid) { box.innerHTML = '<p class="text-xs text-slate-500">No unit selected.</p>'; return; }
+      box.innerHTML = '<p class="text-xs text-slate-500">Loading slots…</p>';
       try {
         var slots = await EZB.api('/facilities/' + fid + '/slots?slot_date=' + encodeURIComponent(date));
-        var options = (slots || []).filter(function(s){ return s.status === 'available'; }).map(function(s){
-          return '<option value="' + s.id + '">' + EZB.timeShort(s.start_time) + ' – ' + EZB.timeShort(s.end_time) +
-            (s.effective_price_paise ? ' · ' + money(s.effective_price_paise) : ' · Free') + '</option>';
-        });
-        select.innerHTML = options.length ? options.join('') : '<option value="">No available slots on this date</option>';
+        renderQuickPills(slots);
       } catch (err) {
-        select.innerHTML = '<option value="">Slots unavailable</option>';
+        box.innerHTML = '<p class="text-xs text-slate-500">Slots unavailable. Try another date.</p>';
       }
     }
 
-    function syncQuickMode() {
-      var block = $('quick-mode').value === 'block';
-      $('quick-guest-fields').classList.toggle('hidden', block);
-      $('quick-reason-field').classList.toggle('hidden', !block);
-      $('quick-submit').textContent = block ? 'Block Slot' : 'Record Walk-In';
+    function showQuickStep(step) {
+      var isTwo = step === 2;
+      $('quick-step-1').classList.toggle('hidden', isTwo);
+      $('quick-step-2').classList.toggle('hidden', !isTwo);
+      $('quick-step-1-badge').classList.toggle('is-active', !isTwo);
+      $('quick-step-2-badge').classList.toggle('is-active', isTwo);
+      if (!isTwo) return;
+      var unit = state.facilities.filter(function(f){
+        return String(f.id) === String($('quick-facility').value);
+      })[0] || {};
+      var times = Array.prototype.slice.call(
+        document.querySelectorAll('#quick-slot-pills [data-quick-slot][aria-pressed="true"]')
+      ).map(function(pill){ return (pill.firstChild ? pill.firstChild.textContent : pill.textContent).trim(); });
+      $('quick-step-summary').textContent = [
+        unit.name || 'Unit',
+        unit.category || unit.sport_or_category || '',
+        $('quick-date').value,
+        times.join(', '),
+        state.quickSlotIds.length + (state.quickSlotIds.length === 1 ? ' slot' : ' slots'),
+      ].filter(Boolean).join(' · ');
     }
 
-    function openQuickAction() {
-      if (!state.facilities.length && !state.isStaff) loadVenues();
+    async function openQuickAction() {
+      if (!state.facilities.length && !state.isStaff) { try { await loadVenues(); } catch (err) {} }
       populateQuickFacilities();
       $('quick-date').value = $('quick-date').value || istToday();
       $('quick-action-overlay').classList.remove('hidden');
       $('quick-action-panel').classList.add('is-open');
       $('quick-action-panel').setAttribute('aria-hidden', 'false');
-      syncQuickMode();
+      showQuickStep(1);
       loadQuickSlots();
-      $('quick-name').focus();
     }
     function closeQuickAction() {
       $('quick-action-overlay').classList.add('hidden');
       $('quick-action-panel').classList.remove('is-open');
       $('quick-action-panel').setAttribute('aria-hidden', 'true');
     }
+    function finishQuickAction() {
+      var count = state.quickSlotIds.length;
+      closeQuickAction();
+      state.quickSlotIds = [];
+      $('quick-name').value = '';
+      $('quick-phone').value = '';
+      $('quick-paid').checked = false;
+      $('quick-reason').value = '';
+      loadBookings(true);
+      if (state.selectedFacilityId) { loadSlots(); loadScheduleOverview(); }
+      return count;
+    }
+
+    function selectedQuickSlotIds() { return state.quickSlotIds.slice(); }
+
     $('quick-action-btn').addEventListener('click', openQuickAction);
     $('quick-action-close').addEventListener('click', closeQuickAction);
     $('quick-action-overlay').addEventListener('click', closeQuickAction);
-    $('quick-mode').addEventListener('change', syncQuickMode);
     $('quick-facility').addEventListener('change', loadQuickSlots);
     $('quick-date').addEventListener('change', loadQuickSlots);
+    $('quick-slot-pills').addEventListener('click', function(event){
+      var pill = event.target.closest('[data-quick-slot]');
+      if (!pill) return;
+      var id = pill.getAttribute('data-quick-slot');
+      var index = state.quickSlotIds.indexOf(id);
+      if (index >= 0) state.quickSlotIds.splice(index, 1); else state.quickSlotIds.push(id);
+      pill.setAttribute('aria-pressed', String(index < 0));
+    });
+    $('quick-next').addEventListener('click', function(){
+      if (!state.quickSlotIds.length) { EZB.toast('Pick at least one time slot.'); return; }
+      showQuickStep(2);
+      $('quick-name').focus();
+    });
+    $('quick-back').addEventListener('click', function(){ showQuickStep(1); });
+
+    // Block needs no phone: just the selected slot(s) and an optional reason.
+    $('quick-block-submit').addEventListener('click', async function(){
+      var ids = selectedQuickSlotIds();
+      if (!ids.length) { showQuickStep(1); return; }
+      var reason = $('quick-reason').value.trim() || 'Blocked';
+      try {
+        for (var i = 0; i < ids.length; i++) {
+          await EZB.api('/slots/' + ids[i] + '/status', {
+            method: 'PATCH',
+            body: JSON.stringify({ status: 'blocked', block_reason: reason }),
+          });
+        }
+        var blocked = finishQuickAction();
+        EZB.toast(blocked === 1 ? 'Slot blocked.' : blocked + ' slots blocked.', 'success');
+      } catch (err) {
+        EZB.toast(err.message);
+      }
+    });
+
     $('quick-action-form').addEventListener('submit', async function(event){
       event.preventDefault();
+      // Enter on step 1 advances instead of submitting the walk-in form.
+      if ($('quick-step-2').classList.contains('hidden')) {
+        if (!state.quickSlotIds.length) { EZB.toast('Pick at least one time slot.'); return; }
+        showQuickStep(2);
+        return;
+      }
+      var ids = selectedQuickSlotIds();
+      if (!ids.length) { showQuickStep(1); return; }
       var fid = $('quick-facility').value;
-      var slotId = $('quick-slot').value;
-      if (!fid || !slotId) { EZB.toast('Choose a unit and slot.'); return; }
-      var block = $('quick-mode').value === 'block';
+      var name = $('quick-name').value.trim();
+      if (!name) { EZB.toast('Guest name required for a walk-in.'); $('quick-name').focus(); return; }
       try {
-        if (block) {
-          await EZB.api('/slots/' + slotId + '/status', {
-            method: 'PATCH',
-            body: JSON.stringify({ status: 'blocked', block_reason: $('quick-reason').value.trim() || 'Blocked' }),
-          });
-          EZB.toast('Slot blocked.', 'success');
-        } else {
-          var name = $('quick-name').value.trim();
-          if (!name) { EZB.toast('Customer name required.'); return; }
+        for (var i = 0; i < ids.length; i++) {
           // Keep this literal template aligned with WALK_IN_ROUTE in app/routers/owner.py.
-          await EZB.api(`/api/v1/owner/facilities/${fid}/slots/${slotId}/walk-in`, {
+          await EZB.api(`/api/v1/owner/facilities/${fid}/slots/${ids[i]}/walk-in`, {
             method: 'POST',
             body: JSON.stringify({
               customer_name: name,
@@ -3715,11 +3874,9 @@
               paid_at_venue: $('quick-paid').checked,
             }),
           });
-          EZB.toast('Walk-in booking recorded.', 'success');
         }
-        closeQuickAction();
-        loadBookings(true);
-        if (state.selectedFacilityId) { loadSlots(); loadScheduleOverview(); }
+        var recorded = finishQuickAction();
+        EZB.toast(recorded === 1 ? 'Walk-in booking recorded.' : recorded + ' walk-in bookings recorded.', 'success');
       } catch (err) {
         EZB.toast(err.message);
       }
