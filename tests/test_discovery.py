@@ -70,7 +70,13 @@ def test_whatsapp_finds_venue_code_anywhere_in_message(
     venue = _create_active_venue(client, token, "Standee Venue", "Pune")
     captured: dict[str, Any] = {}
 
-    def fake_cta(phone: str, body_text: str, url: str, button_text: str = "Book Slot Now") -> dict[str, str]:
+    def fake_cta(
+        phone: str,
+        body_text: str,
+        url: str,
+        button_text: str = "Click Here",
+        footer_text: str = "",
+    ) -> dict[str, str]:
         captured["url"] = url
         captured["body"] = body_text
         return {"status": "ok"}

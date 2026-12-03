@@ -12,6 +12,8 @@ class BookingCreateRequest(BaseModel):
     slot_id: int
     booking_source: Literal["web", "whatsapp"] = "web"
     payment_method: Literal["ONLINE", "PAY_AT_VENUE"] | None = None
+    # Signed WhatsApp link token; burned on the first successful booking.
+    wa_token: str | None = Field(default=None, max_length=4096)
 
 
 class BookingOut(PublicPaymentOptionsOut):

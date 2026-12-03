@@ -139,7 +139,9 @@
     if (!headers['Content-Type']) {
       headers['Content-Type'] = 'application/json';
     }
-    var token = getToken();
+    /* Read-only signed links set `auth: false` so a stale local token can never
+     * block a zero-login pass view with a redirect to /login. */
+    var token = opts.auth === false ? null : getToken();
     if (token && !headers.Authorization) {
       headers.Authorization = 'Bearer ' + token;
     }
@@ -658,10 +660,7 @@
             '        </div>',
             '      </fieldset>',
           ].join(''),
-      '      <label class="flex items-start gap-2 text-sm text-slate-600">',
-      '        <input id="ezb-consent" type="checkbox" class="mt-0.5 h-4 w-4 accent-indigo-600">',
-      '        <span>I agree to the Privacy Policy (v1.0) for OTP login and booking notifications</span>',
-      '      </label>',
+      '      <p class="text-xs leading-snug text-slate-500">By continuing you agree to our <a href="/terms" target="_blank" rel="noopener" class="font-semibold text-indigo-600 underline">Terms</a> and Privacy Policy (v1.0). OTP login and booking updates only.</p>',
       '      <label id="ezb-owner-terms-wrap" class="hidden items-start gap-2 text-sm text-slate-600">',
       '        <input id="ezb-owner-terms" type="checkbox" class="mt-0.5 h-4 w-4 accent-indigo-600">',
       '        <span>I have read and agree to the <a href="/terms" target="_blank" rel="noopener" class="font-semibold text-indigo-600 underline">Venue Owner Merchant Terms</a> and Customer Booking &amp; Cancellation Terms.</span>',
@@ -742,7 +741,6 @@
     var setupSection = q('#ezb-password-setup-section');
     var devBanner = q('#ezb-dev-otp');
     var codeInput = q('#ezb-otp-code');
-    var consentInput = q('#ezb-consent');
     var ownerTermsWrap = q('#ezb-owner-terms-wrap');
     var ownerTermsInput = q('#ezb-owner-terms');
 
@@ -862,9 +860,7 @@
           body: JSON.stringify({ privacy_policy_version: 'v1.0' }),
         });
       } catch (error) {
-        clearSession();
-        showError(error.message);
-        return;
+        // Privacy notice is passive; never block a self-initiated booking on it.
       }
       close();
       if (typeof opts.onSuccess === 'function') {
@@ -913,10 +909,6 @@
       var role = lockedRole || (roleChecked && roleChecked.value) || 'user';
       if (!phone) {
         showError('Enter your phone number.');
-        return;
-      }
-      if (!consentInput.checked) {
-        showError('Please accept the privacy policy to continue.');
         return;
       }
       if (role === 'owner' && !ownerTermsInput.checked) {

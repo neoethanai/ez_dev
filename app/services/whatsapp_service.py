@@ -1,6 +1,8 @@
+import hashlib
 import logging
 import os
 import re
+import secrets
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -12,6 +14,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from fastapi import HTTPException, status
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -19,6 +22,7 @@ from app.core.security import create_access_token, decode_access_token, normaliz
 from app.models.booking import Booking
 from app.models.user import User
 from app.models.venue import Facility, Venue
+from app.models.whatsapp_link import WhatsAppLinkUse
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +41,15 @@ SELECT_CATEGORY_MARKER = "SELECT_CATEGORY"
 SELECT_FACILITY_MARKER = "SELECT_FACILITY"
 WHATSAPP_SESSION_MINUTES = 30
 WHATSAPP_SESSION_PURPOSE = "wa_booking_session"
+# Read-only pass tokens stay reusable until they expire so a customer can open
+# their ENTRY PASS at the venue gate without another OTP round-trip.
+WHATSAPP_PASS_PURPOSE = "wa_pass_view"
+WHATSAPP_PASS_TTL_DAYS = 30
 WHATSAPP_SELECTION_TTL_SECONDS = 30 * 60
+WHATSAPP_LINK_USED_DETAIL = (
+    "This WhatsApp booking link has already been used. "
+    "Please ask for a fresh link on WhatsApp or sign in with OTP."
+)
 _VENUE_CODE_PATTERN = re.compile(r"\b[A-Za-z][A-Za-z0-9]{2,19}\b")
 _MENU_STOPWORDS = {
     "HI", "HIGH", "HELLO", "HEY", "HELP", "NEED", "MENU", "BOOK", "BOOKING",
@@ -212,12 +224,17 @@ def send_whatsapp_text(phone: str, text: str) -> dict[str, Any]:
 
 
 def create_whatsapp_booking_token(phone: str, venue_code: str) -> str:
-    """Issue a short-lived signed token bound to the WhatsApp sender phone."""
+    """Issue a short-lived signed token bound to the WhatsApp sender phone.
+
+    Each token carries a random ``jti`` nonce. Once a booking completes with the
+    token, the nonce is recorded as consumed, so the link cannot be replayed.
+    """
     return create_access_token(
         {
             "sub": phone,
             "purpose": WHATSAPP_SESSION_PURPOSE,
             "venue_code": venue_code.strip().upper(),
+            "jti": secrets.token_urlsafe(18),
         },
         expires_delta=timedelta(minutes=WHATSAPP_SESSION_MINUTES),
     )
@@ -235,6 +252,132 @@ def decode_whatsapp_booking_token(wa_token: str) -> dict[str, Any]:
     return payload
 
 
+def create_whatsapp_pass_token(phone: str, booking_code: str | None = None) -> str:
+    """Issue a reusable, read-only ENTRY PASS token bound to the sender phone.
+
+    Unlike the booking link in :func:`create_whatsapp_booking_token`, this token
+    is never burned: the customer can reopen the pass at the gate until expiry.
+    An optional ``booking_code`` scopes it to one booking (or cart group).
+    """
+    claims: dict[str, Any] = {
+        "sub": phone,
+        "purpose": WHATSAPP_PASS_PURPOSE,
+        "scope": "pass_view",
+        "jti": secrets.token_urlsafe(18),
+    }
+    if booking_code and booking_code.strip():
+        claims["booking_code"] = booking_code.strip().upper()
+    return create_access_token(
+        claims, expires_delta=timedelta(days=WHATSAPP_PASS_TTL_DAYS)
+    )
+
+
+def decode_whatsapp_pass_token(wa_token: str) -> dict[str, Any]:
+    """Validate a read-only WhatsApp pass token and return its claims."""
+    payload = decode_access_token(wa_token)
+    subject = payload.get("sub")
+    if payload.get("purpose") != WHATSAPP_PASS_PURPOSE or not isinstance(subject, str) or not subject:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid WhatsApp pass token",
+        )
+    return payload
+
+
+def whatsapp_pass_viewer(
+    db: Session,
+    wa_token: str,
+    *,
+    booking_code: str | None = None,
+    cart_group_code: str | None = None,
+) -> User | None:
+    """Resolve the read-only viewer for a pass token without minting a session.
+
+    A token bound to one booking only opens that booking (or its shared cart
+    group); a phone-scoped token opens every pass that phone owns.
+    """
+    claims = decode_whatsapp_pass_token(wa_token)
+    bound = str(claims.get("booking_code") or "").strip().upper()
+    if bound:
+        allowed = {
+            str(code).strip().upper()
+            for code in (booking_code, cart_group_code)
+            if code
+        }
+        if bound not in allowed:
+            return None
+    phone = normalize_phone(str(claims["sub"]))
+    return db.execute(select(User).where(User.phone == phone)).scalars().first()
+
+
+def _token_nonce(claims: dict[str, Any], raw_token: str) -> str:
+    """Stable nonce for a token, with a hash fallback for pre-nonce tokens."""
+    jti = claims.get("jti")
+    if isinstance(jti, str) and jti.strip():
+        return jti.strip()
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def is_whatsapp_booking_token_used(
+    db: Session, wa_token: str, claims: dict[str, Any] | None = None
+) -> bool:
+    """True once a booking has been completed with this signed link."""
+    resolved = claims or decode_whatsapp_booking_token(wa_token)
+    nonce = _token_nonce(resolved, wa_token)
+    return (
+        db.execute(select(WhatsAppLinkUse.id).where(WhatsAppLinkUse.nonce == nonce)).first()
+        is not None
+    )
+
+
+def consume_whatsapp_booking_token(
+    db: Session,
+    wa_token: str,
+    *,
+    booking_code: str | None = None,
+    expected_phone: str | None = None,
+    expected_venue_code: str | None = None,
+) -> None:
+    """Atomically burn a WhatsApp link so it can never create a second booking.
+
+    Called inside the booking transaction: a slot conflict rolls the consumption
+    back with the booking, while a successful commit makes the link single-use.
+    """
+    claims = decode_whatsapp_booking_token(wa_token)
+    subject = normalize_phone(str(claims.get("sub") or ""))
+    if expected_phone is not None and subject != normalize_phone(expected_phone):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="This WhatsApp link belongs to a different phone number.",
+        )
+    token_venue = str(claims.get("venue_code") or "").strip().upper()
+    if expected_venue_code is not None and token_venue != expected_venue_code.strip().upper():
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="This WhatsApp link is for a different venue.",
+        )
+    nonce = _token_nonce(claims, wa_token)
+    if is_whatsapp_booking_token_used(db, wa_token, claims):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail=WHATSAPP_LINK_USED_DETAIL
+        )
+    db.add(
+        WhatsAppLinkUse(
+            nonce=nonce,
+            phone=subject,
+            venue_code=token_venue,
+            booking_code=booking_code,
+        )
+    )
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail=WHATSAPP_LINK_USED_DETAIL
+        ) from exc
+
+
 def build_whatsapp_booking_url(
     venue_code: str,
     wa_token: str,
@@ -242,7 +385,7 @@ def build_whatsapp_booking_url(
     category: str | None = None,
 ) -> str:
     """Build the seamless booking URL carrying the signed WhatsApp session token."""
-    base_url = _public_base_url()
+    base_url = public_base_url()
     facility_param = f"&facility_id={facility_id}" if facility_id is not None else ""
     category_param = f"&category={quote(category.strip(), safe='')}" if category and category.strip() else ""
     return (
@@ -251,7 +394,25 @@ def build_whatsapp_booking_url(
     )
 
 
-def _public_base_url() -> str:
+def build_whatsapp_pass_url(booking_code: str, phone: str) -> str:
+    """Build a reusable, zero-login ENTRY PASS URL for one booking or cart group."""
+    token = create_whatsapp_pass_token(phone, booking_code)
+    return (
+        f"{public_base_url()}/ticket/{booking_code.strip().upper()}"
+        f"?source=whatsapp&wa_token={quote(token, safe='')}"
+    )
+
+
+def build_whatsapp_bookings_url(phone: str) -> str:
+    """Build the reusable My Bookings URL carrying a phone-scoped pass token."""
+    token = create_whatsapp_pass_token(phone)
+    return (
+        f"{public_base_url()}/my-bookings"
+        f"?source=whatsapp&wa_token={quote(token, safe='')}"
+    )
+
+
+def public_base_url() -> str:
     """Resolve the public origin used in all customer-facing WhatsApp links."""
     configured = str(getattr(settings, "PUBLIC_BASE_URL", "") or "").strip()
     return (configured or settings.FRONTEND_BASE_URL).rstrip("/")
@@ -269,27 +430,45 @@ def build_booking_cta_payload(
     phone: str,
     body_text: str,
     url: str,
-    button_text: str = "Book Slot Now",
+    button_text: str = "Click Here",
+    footer_text: str = "",
 ) -> dict[str, Any]:
-    """Build a Meta Cloud API interactive CTA URL button payload."""
+    """Build a Meta Cloud API interactive CTA URL button payload.
+
+    Schema per Meta: ``type="interactive"`` -> ``interactive.type="cta_url"`` with
+    a required ``body.text`` and ``action.name="cta_url"`` whose ``parameters``
+    carry a <=20 character ``display_text`` and an https ``url``. ``header`` and
+    ``footer`` are optional, so the bubble stays one short line plus one footer.
+    """
+    interactive: dict[str, Any] = {
+        "type": "cta_url",
+        "header": {"type": "text", "text": "EzziBook"},
+        "body": {"text": body_text},
+        "action": {
+            "name": "cta_url",
+            "parameters": {
+                "display_text": _clip(button_text, _BUTTON_TITLE_LIMIT),
+                "url": url,
+            },
+        },
+    }
+    if footer_text.strip():
+        interactive["footer"] = {"text": _clip(footer_text, _FOOTER_LIMIT)}
     return {
         "messaging_product": "whatsapp",
         "to": phone,
         "type": "interactive",
-        "interactive": {
-            "type": "cta_url",
-            "header": {"type": "text", "text": "EzziBook"},
-            "body": {"text": body_text},
-            "footer": {"text": "Secure your slot in under a minute"},
-            "action": {
-                "name": "cta_url",
-                "parameters": {"display_text": _clip(button_text, _BUTTON_TITLE_LIMIT), "url": url},
-            },
-        },
+        "interactive": interactive,
     }
 
 
-def build_ticket_cta_payload(phone: str, body_text: str, url: str) -> dict[str, Any]:
+def build_ticket_cta_payload(
+    phone: str,
+    body_text: str,
+    url: str,
+    button_text: str = "View Entry Pass",
+    footer_text: str = "Show your ENTRY PASS at the counter",
+) -> dict[str, Any]:
     """Build the direct ENTRY PASS CTA URL button for one booking."""
     return {
         "messaging_product": "whatsapp",
@@ -299,10 +478,13 @@ def build_ticket_cta_payload(phone: str, body_text: str, url: str) -> dict[str, 
             "type": "cta_url",
             "header": {"type": "text", "text": "EzziBook"},
             "body": {"text": body_text},
-            "footer": {"text": "Show your ENTRY PASS at the counter"},
+            "footer": {"text": _clip(footer_text, _FOOTER_LIMIT)},
             "action": {
                 "name": "cta_url",
-                "parameters": {"display_text": "View Pass", "url": url},
+                "parameters": {
+                    "display_text": _clip(button_text, _BUTTON_TITLE_LIMIT),
+                    "url": url,
+                },
             },
         },
     }
@@ -341,15 +523,50 @@ def build_list_payload(
     button_title: str = "View Options",
     footer: str = "Tap a row to continue",
 ) -> dict[str, Any]:
-    """Build at most five list rows, each within Meta's 24-character title cap."""
-    safe_rows = [
-        {
-            "id": str(row_id),
-            "title": _clip(title, _ROW_TITLE_LIMIT),
-            "description": _clip(description, _ROW_DESCRIPTION_LIMIT),
-        }
-        for row_id, title, description in rows[:_MAX_LIST_ROWS]
-    ]
+    """Build a single-section interactive list (at most five rows)."""
+    return build_multi_list_payload(
+        phone=phone,
+        body_text=body_text,
+        sections=[(section_title, rows)],
+        button_title=button_title,
+        footer=footer,
+    )
+
+
+def build_multi_list_payload(
+    phone: str,
+    body_text: str,
+    sections: list[tuple[str, list[tuple[str, str, str]]]],
+    button_title: str = "View Options",
+    footer: str = "Tap a row to continue",
+) -> dict[str, Any]:
+    """Build up to ten list rows across sections, honouring Meta's caps.
+
+    Each section holds at most five rows and each title is clipped to 24
+    characters; the whole list never exceeds Meta's ten-row limit.
+    """
+    safe_sections: list[dict[str, Any]] = []
+    remaining = _MAX_LIST_ROWS * 2
+    for section_title, rows in sections:
+        if remaining <= 0:
+            break
+        safe_rows = [
+            {
+                "id": str(row_id),
+                "title": _clip(title, _ROW_TITLE_LIMIT),
+                "description": _clip(description, _ROW_DESCRIPTION_LIMIT),
+            }
+            for row_id, title, description in rows[: min(_MAX_LIST_ROWS, remaining)]
+        ]
+        if not safe_rows:
+            continue
+        remaining -= len(safe_rows)
+        safe_sections.append(
+            {
+                "title": _clip(section_title, _ROW_TITLE_LIMIT),
+                "rows": safe_rows,
+            }
+        )
     return {
         "messaging_product": "whatsapp",
         "to": phone,
@@ -361,21 +578,20 @@ def build_list_payload(
             "footer": {"text": _clip(footer, _FOOTER_LIMIT)},
             "action": {
                 "button": _clip(button_title, _BUTTON_TITLE_LIMIT),
-                "sections": [
-                    {
-                        "title": _clip(section_title, _ROW_TITLE_LIMIT),
-                        "rows": safe_rows,
-                    }
-                ],
+                "sections": safe_sections,
             },
         },
     }
 
 
 def _offline_interactive() -> bool:
-    """Dev/test/offline senders need a text mirror of every interactive message."""
+    """Only mirror interactives as text when there is no live sender at all.
+
+    A dev box wired to real WhatsApp credentials (ngrok + live token) must still
+    get the native button; ``APP_ENV=dev`` alone is not "offline".
+    """
     return (
-        settings.APP_ENV.strip().lower() in {"dev", "test"}
+        settings.APP_ENV.strip().lower() == "test"
         or not settings.WHATSAPP_ACCESS_TOKEN
         or not settings.WHATSAPP_PHONE_NUMBER_ID
     )
@@ -390,19 +606,52 @@ def send_whatsapp_booking_cta(
     phone: str,
     body_text: str,
     url: str,
-    button_text: str = "Book Slot Now",
+    button_text: str = "Click Here",
+    footer_text: str = "",
 ) -> dict[str, Any]:
-    """Send the interactive booking button, falling back to plain text in dev/offline mode."""
+    """Send the interactive booking button, with a clean text fallback.
+
+    Offline/test mode and any Cloud API rejection fall back to one short body
+    plus the booking URL so the customer can still tap through.
+    """
     if _offline_interactive():
-        return send_whatsapp_text(phone=phone, text=f"{body_text}\n{url}")
-    return _send_cloud_api_payload(
+        return send_whatsapp_text(phone=phone, text=f"{body_text}\n\nBook here: {url}")
+    result = _send_cloud_api_payload(
         build_booking_cta_payload(
             phone=phone,
             body_text=body_text,
             url=url,
             button_text=button_text,
+            footer_text=footer_text,
         )
     )
+    if str(result.get("status", "")).lower() == "error":
+        return send_whatsapp_text(phone=phone, text=f"{body_text}\n\nBook here: {url}")
+    return result
+
+
+def send_whatsapp_ticket_cta(
+    phone: str,
+    body_text: str,
+    url: str,
+    button_text: str = "View Entry Pass",
+    footer_text: str = "Show your ENTRY PASS at the counter",
+) -> dict[str, Any]:
+    """Send the reusable ENTRY PASS button, with a text fallback on failure."""
+    if _offline_interactive():
+        return send_whatsapp_text(phone=phone, text=f"{body_text}\n\nView pass: {url}")
+    result = _send_cloud_api_payload(
+        build_ticket_cta_payload(
+            phone=phone,
+            body_text=body_text,
+            url=url,
+            button_text=button_text,
+            footer_text=footer_text,
+        )
+    )
+    if str(result.get("status", "")).lower() == "error":
+        return send_whatsapp_text(phone=phone, text=f"{body_text}\n\nView pass: {url}")
+    return result
 
 
 def active_categories(db: Session, venue: Venue) -> list[str]:
@@ -475,6 +724,54 @@ def _send_facility_prompt(
     return text
 
 
+def _format_rupees(paise: int) -> str:
+    """Render integer paise as a crisp rupee label for WhatsApp body text."""
+    amount = max(0, int(paise))
+    if amount % 100 == 0:
+        return f"₹{amount // 100}"
+    return f"₹{amount / 100:.2f}"
+
+
+def _starting_price_label(
+    db: Session, venue: Venue, category: str | None = None
+) -> str:
+    """Lowest paid price (or a free note) among the active units in scope."""
+    query = select(Facility).where(
+        Facility.venue_id == venue.id, Facility.is_active.is_(True)
+    )
+    if category and category.strip():
+        query = query.where(
+            func.lower(func.trim(Facility.category)) == category.strip().lower()
+        )
+    facilities = list(db.execute(query).scalars().all())
+    if not facilities:
+        return ""
+    paid_prices = [
+        max(0, int(facility.price_per_slot_paise or 0))
+        for facility in facilities
+        if facility.is_paid_booking
+    ]
+    paid_prices = [price for price in paid_prices if price > 0]
+    if not paid_prices:
+        return "Free slots available"
+    return f"From {_format_rupees(min(paid_prices))}"
+
+
+def _booking_body_text(venue: Venue) -> str:
+    """Two crisp lines, Namma-style: no raw URL and no category or price clutter."""
+    return (
+        f"Please click the link below to book your slot at {venue.name} 👇\n"
+        "Pick a date → time → units, pay once for your cart."
+    )
+
+
+def _booking_footer_text(db: Session, venue: Venue, category: str | None = None) -> str:
+    """Keep the Venue Code (plus the starting price) in Meta's small grey footer."""
+    code = venue.venue_code.strip().upper()
+    price_label = _starting_price_label(db=db, venue=venue, category=category)
+    return f"{code} · {price_label}" if price_label else code
+
+
 def _send_booking_link(
     db: Session,
     phone: str,
@@ -482,14 +779,8 @@ def _send_booking_link(
     facility: Facility | None = None,
     category: str | None = None,
 ) -> str:
-    body_text = (
-        f"Welcome to {venue.name}! Choose a date, then a time, then add one or more units "
-        "to your cart. You can add multiple slots and pay once."
-    )
-    if facility is not None:
-        body_text += f" Selected: {facility.name}."
-    if category:
-        body_text += f" Category: {category}."
+    body_text = _booking_body_text(venue)
+    footer_text = _booking_footer_text(db=db, venue=venue, category=category)
     wa_token = create_whatsapp_booking_token(phone, venue.venue_code)
     booking_url = build_whatsapp_booking_url(
         venue.venue_code,
@@ -497,7 +788,13 @@ def _send_booking_link(
         facility.id if facility is not None else None,
         category=category,
     )
-    send_whatsapp_booking_cta(phone=phone, body_text=body_text, url=booking_url)
+    send_whatsapp_booking_cta(
+        phone=phone,
+        body_text=body_text,
+        url=booking_url,
+        button_text="Click Here",
+        footer_text=footer_text,
+    )
     return body_text
 
 
@@ -567,8 +864,8 @@ def _created_sort_key(booking: Booking) -> float:
     return booking.created_at.timestamp() if booking.created_at is not None else 0.0
 
 
-def recent_bookings(db: Session, phone: str, limit: int = _MAX_LIST_ROWS) -> list[Booking]:
-    """Five passes, with refund issues and upcoming confirmed passes first."""
+def recent_bookings(db: Session, phone: str, limit: int = _MAX_LIST_ROWS * 2) -> list[Booking]:
+    """Up to ten passes, with refund issues and upcoming confirmed passes first."""
     rows = customer_bookings(db, phone)
 
     def priority(booking: Booking) -> tuple[int, float]:
@@ -643,11 +940,33 @@ def _send_new_venue_prompt(phone: str, with_help: bool = False) -> str:
     return text
 
 
-def _send_ticket_cta(phone: str, booking: Booking) -> str:
-    url = f"{_public_base_url()}/ticket/{booking.booking_code}"
-    body_text = f"Your ENTRY PASS {booking.booking_code} is ready."
-    _send_interactive_payload(build_ticket_cta_payload(phone, body_text, url))
+def _send_ticket_cta(db: Session, phone: str, booking: Booking) -> str:
+    """Send one reusable, zero-login ENTRY PASS link for a booking or cart group."""
+    venue = db.get(Venue, booking.venue_id)
+    venue_name = venue.name if venue is not None else "your venue"
+    code = (booking.cart_group_code or booking.booking_code).strip().upper()
+    body_text = (
+        f"Your ENTRY PASS for {venue_name} is ready 🎟️\n"
+        "Show it at the gate — no login needed."
+    )
+    send_whatsapp_ticket_cta(
+        phone=phone,
+        body_text=body_text,
+        url=build_whatsapp_pass_url(code, phone),
+        footer_text="Reopen anytime from My Passes & Refunds",
+    )
     return body_text
+
+
+def _pass_row_description(booking: Booking) -> str:
+    """One crisp line: status, date and start time for a pass list row."""
+    status = "Needs attention" if _booking_needs_attention(booking) else "Entry pass"
+    parts = [status]
+    if booking.slot_date is not None:
+        parts.append(booking.slot_date.strftime("%d %b %Y"))
+    if booking.start_time is not None:
+        parts.append(booking.start_time.strftime("%H:%M"))
+    return " · ".join(parts)
 
 
 def _send_passes_menu(db: Session, phone: str) -> str:
@@ -660,33 +979,42 @@ def _send_passes_menu(db: Session, phone: str) -> str:
         send_whatsapp_text(phone=phone, text=text)
         return text
     if len(bookings) == 1:
-        return _send_ticket_cta(phone, bookings[0])
+        return _send_ticket_cta(db, phone, bookings[0])
     rows: list[tuple[str, str, str]] = []
     for booking in bookings:
         venue = db.get(Venue, booking.venue_id)
         venue_name = venue.name if venue is not None else "Venue"
-        status = _booking_needs_attention(booking) and "Needs attention" or "Entry pass"
         rows.append(
             (
                 f"PASS:{booking.booking_code}",
                 f"{booking.booking_code} • {venue_name}",
-                f"{status} · {booking.slot_date or 'Date on pass'}",
+                _pass_row_description(booking),
             )
         )
-    history_url = f"{_public_base_url()}/my-bookings"
+    # Meta allows five rows per section, ten rows in total: split into two.
+    sections = [
+        ("Upcoming & Recent", rows[:_MAX_LIST_ROWS]),
+        ("Earlier Passes", rows[_MAX_LIST_ROWS : _MAX_LIST_ROWS * 2]),
+    ]
     body_text = (
-        f"You have {len(bookings)} recent passes. Tap a row to open its ENTRY PASS. "
-        f"Full history: {history_url}"
+        f"You have {len(bookings)} recent passes. Tap a pass to open its ENTRY PASS."
     )
     _send_interactive_payload(
-        build_list_payload(
+        build_multi_list_payload(
             phone,
             body_text,
-            rows,
-            section_title="Recent Passes",
+            sections,
             button_title="View Passes",
             footer="Tap a pass for its ENTRY PASS",
         )
+    )
+    # Keep raw URLs out of the body: the full history lives behind a CTA button.
+    send_whatsapp_ticket_cta(
+        phone=phone,
+        body_text="See every pass in one place, including older bookings.",
+        url=build_whatsapp_bookings_url(phone),
+        button_text="My Bookings",
+        footer_text="Upcoming & past ENTRY PASSES",
     )
     return body_text
 
@@ -805,7 +1133,7 @@ def _handle_callback(db: Session, phone: str, callback_id: str) -> str:
         ).scalars().first()
         if booking is None or not _owns_booking(db, phone, booking):
             return _send_passes_menu(db, phone)
-        return _send_ticket_cta(phone, booking)
+        return _send_ticket_cta(db, phone, booking)
     if callback_id.startswith("VENUE:"):
         try:
             venue_id = int(callback_id.split(":", 1)[1])

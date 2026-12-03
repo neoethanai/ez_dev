@@ -123,6 +123,43 @@ def _extract_wa_token(message: str) -> str:
     raise AssertionError(f"No wa_token found in WhatsApp message: {message!r}")
 
 
+def _capture_whatsapp_payloads(monkeypatch: Any) -> list[dict[str, Any]]:
+    """Capture every native Cloud API payload (buttons, lists, CTA URLs)."""
+    payloads: list[dict[str, Any]] = []
+
+    def fake_payload(payload: dict[str, Any]) -> dict[str, Any]:
+        payloads.append(payload)
+        return {"status": "ok"}
+
+    monkeypatch.setattr(whatsapp_service, "_send_cloud_api_payload", fake_payload)
+    return payloads
+
+
+def _last_cta_url(payloads: list[dict[str, Any]]) -> str:
+    """The most recent interactive CTA URL, i.e. what the customer can tap."""
+    for payload in reversed(payloads):
+        interactive = payload.get("interactive") or {}
+        if interactive.get("type") == "cta_url":
+            return str(interactive["action"]["parameters"]["url"])
+    raise AssertionError(f"No CTA URL in payloads: {payloads!r}")
+
+
+def _last_cta_payload(payloads: list[dict[str, Any]]) -> dict[str, Any]:
+    """The most recent interactive CTA payload (button text, body, footer)."""
+    for payload in reversed(payloads):
+        interactive = payload.get("interactive") or {}
+        if interactive.get("type") == "cta_url":
+            return payload
+    raise AssertionError(f"No CTA payload in payloads: {payloads!r}")
+
+
+def _token_from_url(url: str) -> str:
+    token = parse_qs(urlparse(url).query).get("wa_token")
+    if not token:
+        raise AssertionError(f"No wa_token found in URL: {url!r}")
+    return token[0]
+
+
 def _create_paid_facility_with_slot(
     client: TestClient,
     token: str,
@@ -177,6 +214,7 @@ def test_paid_whatsapp_booking_confirms_after_mock_payment(
 ) -> None:
     sent: list[tuple[str, str]] = []
     _capture_whatsapp_text(monkeypatch, sent)
+    payloads = _capture_whatsapp_payloads(monkeypatch)
 
     owner_token = _register(client, "+916666660003", "owner")
     venue = _create_active_venue(client, owner_token, "Paid Sports Club")
@@ -215,12 +253,33 @@ def test_paid_whatsapp_booking_confirms_after_mock_payment(
     assert confirmed["status"] == "confirmed"
     assert confirmed["gateway_order_id"] == booking["gateway_order_id"]
     assert confirmed["confirmation_sent_via"] == "whatsapp"
-    assert len(sent) == 1
-    assert sent[0][0] == user_phone
-    assert booking["booking_code"] in sent[0][1]
-    assert "EZZIBOOK ENTRY PASS" in sent[0][1]
-    assert "Show this code at the counter (QR optional)" in sent[0][1]
-    assert f"/ticket/{booking['booking_code']}" in sent[0][1]
+    assert len(sent) == 0
+    assert payloads and payloads[-1]["to"] == user_phone
+    cta = _last_cta_payload(payloads)["interactive"]
+    assert cta["type"] == "cta_url"
+    assert cta["action"]["parameters"]["display_text"] == "View Entry Pass"
+    assert "EZZIBOOK ENTRY PASS" in cta["body"]["text"]
+    assert "http" not in cta["body"]["text"]
+    assert booking["booking_code"] in cta["footer"]["text"]
+    pass_url = cta["action"]["parameters"]["url"]
+    expected_base = (settings.PUBLIC_BASE_URL or settings.FRONTEND_BASE_URL).rstrip("/")
+    assert pass_url.startswith(
+        f"{expected_base}/ticket/{booking['booking_code']}?source=whatsapp&wa_token="
+    )
+    # The pass token is reusable and opens the ENTRY PASS without any session.
+    pass_token = _token_from_url(pass_url)
+    pass_ticket = client.get(
+        f"/bookings/{booking['booking_code']}/ticket",
+        params={"wa_token": pass_token},
+    )
+    assert pass_ticket.status_code == 200, pass_ticket.text
+    assert pass_ticket.json()["can_view_entry_pass"] is True
+    replay = client.get(
+        f"/bookings/{booking['booking_code']}/ticket",
+        params={"wa_token": pass_token},
+    )
+    assert replay.status_code == 200
+    assert replay.json()["can_view_entry_pass"] is True
 
 
 def test_meta_webhook_verification_and_hi_venue_code(client: TestClient, monkeypatch: Any) -> None:
@@ -250,6 +309,7 @@ def test_meta_webhook_verification_and_hi_venue_code(client: TestClient, monkeyp
 
     sent: list[tuple[str, str]] = []
     _capture_whatsapp_text(monkeypatch, sent)
+    payloads = _capture_whatsapp_payloads(monkeypatch)
     sender_phone = "+916666660006"
     payload = {
         "object": "whatsapp_business_account",
@@ -276,14 +336,22 @@ def test_meta_webhook_verification_and_hi_venue_code(client: TestClient, monkeyp
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
 
-    assert sent and sent[-1][0] == sender_phone
-    reply = sent[-1][1]
-    assert f"Welcome to {venue['name']}!" in reply
-    assert (
-        f"{settings.FRONTEND_BASE_URL}/book/{venue['venue_code']}?source=whatsapp&wa_token="
-        in reply
+    assert payloads and payloads[-1]["to"] == sender_phone
+    cta = payloads[-1]["interactive"]
+    assert cta["type"] == "cta_url"
+    assert cta["action"]["name"] == "cta_url"
+    assert cta["action"]["parameters"]["display_text"] == "Click Here"
+    body_text = cta["body"]["text"]
+    assert "Please click the link below" in body_text
+    assert venue["name"] in body_text
+    assert "http" not in body_text
+    assert venue["venue_code"] in cta["footer"]["text"]
+    expected_base = (settings.PUBLIC_BASE_URL or settings.FRONTEND_BASE_URL).rstrip("/")
+    cta_url = cta["action"]["parameters"]["url"]
+    assert cta_url.startswith(
+        f"{expected_base}/book/{venue['venue_code']}?source=whatsapp&wa_token="
     )
-    wa_token = _extract_wa_token(reply)
+    wa_token = _extract_wa_token(cta_url)
     session = client.post(
         "/auth/whatsapp-session",
         json={"wa_token": wa_token, "consent_accepted": True},
@@ -327,6 +395,7 @@ def test_entry_pass_whatsapp_flow_qr_ticket_and_single_check_in(
 ) -> None:
     sent: list[tuple[str, str]] = []
     _capture_whatsapp_text(monkeypatch, sent)
+    payloads = _capture_whatsapp_payloads(monkeypatch)
 
     owner_phone = "+916666660007"
     owner_token = _register(client, owner_phone, "owner")
@@ -348,15 +417,14 @@ def test_entry_pass_whatsapp_flow_qr_ticket_and_single_check_in(
 
     customer_phone = "+916666660008"
     _send_hi_webhook(client, customer_phone, f"HI {venue['venue_code']}")
-    welcome_message = sent[-1][1]
-    wa_token = _extract_wa_token(welcome_message)
+    wa_token = _extract_wa_token(_last_cta_url(payloads))
 
     no_consent = client.post(
         "/auth/whatsapp-session",
-        json={"wa_token": wa_token, "consent_accepted": False},
+        json={"wa_token": wa_token},
     )
-    assert no_consent.status_code == 400
-    assert "privacy policy" in no_consent.json()["detail"]
+    assert no_consent.status_code == 200
+    assert no_consent.json()["role"] == "user"
 
     session = client.post(
         "/auth/whatsapp-session",
@@ -402,13 +470,25 @@ def test_entry_pass_whatsapp_flow_qr_ticket_and_single_check_in(
     assert confirm.status_code == 200
     assert confirm.json()["status"] == "paid"
 
-    ticket_message = sent[-1][1]
-    assert sent[-1][0] == customer_phone
+    cta = _last_cta_payload(payloads)["interactive"]
+    ticket_message = cta["body"]["text"]
+    assert payloads[-1]["to"] == customer_phone
     assert "EZZIBOOK ENTRY PASS" in ticket_message
-    assert booking_code in ticket_message
     assert venue["name"] in ticket_message
-    assert f"/ticket/{booking_code}" in ticket_message
-    assert "Show this code at the counter (QR optional)" in ticket_message
+    assert "http" not in ticket_message
+    assert booking_code in cta["footer"]["text"]
+    ticket_url = cta["action"]["parameters"]["url"]
+    assert f"/ticket/{booking_code}" in ticket_url
+    assert "counter" in cta["footer"]["text"]
+
+    # A reusable pass token opens the same pass with zero OTP login.
+    pass_token = _token_from_url(ticket_url)
+    token_ticket = client.get(
+        f"/bookings/{booking_code}/ticket", params={"wa_token": pass_token}
+    )
+    assert token_ticket.status_code == 200, token_ticket.text
+    assert token_ticket.json()["can_view_entry_pass"] is True
+    assert token_ticket.json()["venue_name"] == venue["name"]
 
     ticket_page = client.get(f"/ticket/{booking_code}")
     assert ticket_page.status_code == 200
@@ -631,4 +711,172 @@ def test_my_bookings_pagination_includes_display_fields(client: TestClient) -> N
 
     invalid = client.get("/bookings/me", params={"limit": 0}, headers=headers)
     assert invalid.status_code == 422
+
+
+def test_whatsapp_link_is_single_use_after_first_booking(
+    client: TestClient, monkeypatch: Any
+) -> None:
+    """A booked WhatsApp link cannot open a session or create another booking."""
+    sent: list[tuple[str, str]] = []
+    _capture_whatsapp_text(monkeypatch, sent)
+    payloads = _capture_whatsapp_payloads(monkeypatch)
+
+    owner_token = _register(client, "+916666660021", "owner")
+    venue = _create_active_venue(client, owner_token, "Single Use Club")
+    first_facility_id, _ = _create_paid_facility_with_slot(
+        client, owner_token, venue["id"]
+    )
+    second_facility_id, _ = _create_paid_facility_with_slot(
+        client, owner_token, venue["id"]
+    )
+
+    customer_phone = "+916666660022"
+    _send_hi_webhook(client, customer_phone, f"HI {venue['venue_code']}")
+    wa_token = _extract_wa_token(_last_cta_url(payloads))
+
+    session = client.post("/auth/whatsapp-session", json={"wa_token": wa_token})
+    assert session.status_code == 200, session.text
+    user_headers = {"Authorization": f"Bearer {session.json()['access_token']}"}
+
+    def cart_body(facility_id: int, token: str | None) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "venue_slug": venue["venue_code"],
+            "customer_name": "WhatsApp Customer",
+            "customer_phone": customer_phone,
+            "items": [
+                {
+                    "facility_id": facility_id,
+                    "booking_date": SLOT_DATE.isoformat(),
+                    "start_time": "09:00",
+                    "duration_minutes": 60,
+                }
+            ],
+            "booking_source": "whatsapp",
+        }
+        if token is not None:
+            body["wa_token"] = token
+        return body
+
+    first = client.post(
+        "/api/v1/public/bookings/cart",
+        json=cart_body(first_facility_id, wa_token),
+        headers=user_headers,
+    )
+    assert first.status_code == 201, first.text
+    group_code = first.json()["cart_group_code"]
+
+    # The link can no longer mint a session for a forwarded recipient.
+    replay_session = client.post("/auth/whatsapp-session", json={"wa_token": wa_token})
+    assert replay_session.status_code == 401
+    assert "already been used" in replay_session.json()["detail"]
+
+    # The link can no longer create a second booking, even with a valid session.
+    replay_booking = client.post(
+        "/api/v1/public/bookings/cart",
+        json=cart_body(second_facility_id, wa_token),
+        headers=user_headers,
+    )
+    assert replay_booking.status_code == 401
+    assert "already been used" in replay_booking.json()["detail"]
+
+    # The original customer's browser session still opens the ENTRY PASS.
+    ticket = client.get(f"/bookings/{group_code}/ticket", headers=user_headers)
+    assert ticket.status_code == 200
+    assert ticket.json()["venue_name"] == venue["name"]
+
+    # A fresh WhatsApp link still works for the same phone.
+    _send_hi_webhook(client, customer_phone, f"HI {venue['venue_code']}")
+    fresh_token = _extract_wa_token(_last_cta_url(payloads))
+    fresh_session = client.post("/auth/whatsapp-session", json={"wa_token": fresh_token})
+    assert fresh_session.status_code == 200
+
+
+def test_whatsapp_passes_menu_and_my_bookings_zero_login(
+    client: TestClient, monkeypatch: Any
+) -> None:
+    """Passes menu lists up to ten passes and links to a working /my-bookings."""
+    payloads = _capture_whatsapp_payloads(monkeypatch)
+
+    owner_token = _register(client, "+916666660031", "owner")
+    venue = _create_active_venue(client, owner_token, "Pass List Club")
+    facility_id = _create_facility(
+        client,
+        owner_token,
+        venue["id"],
+        "Pass Court",
+        is_paid_booking=False,
+        price_per_slot_paise=0,
+    )
+    first_slot = _create_slot(client, owner_token, facility_id)
+    second = client.post(
+        f"/facilities/{facility_id}/slots",
+        json={
+            "slot_date": SLOT_DATE.isoformat(),
+            "start_time": "10:00",
+            "end_time": "11:00",
+        },
+        headers={"Authorization": f"Bearer {owner_token}"},
+    )
+    assert second.status_code == 201, second.text
+    second_slot = int(second.json()["id"])
+
+    customer_phone = "+916666660032"
+    user_token = _register(client, customer_phone, "user")
+    headers = {"Authorization": f"Bearer {user_token}"}
+    codes: list[str] = []
+    for slot_id in (first_slot, second_slot):
+        booked = client.post(
+            "/bookings",
+            json={"slot_id": slot_id, "booking_source": "whatsapp"},
+            headers=headers,
+        )
+        assert booked.status_code == 201, booked.text
+        codes.append(booked.json()["booking_code"])
+
+    payloads.clear()
+    with TestingSessionLocal() as db:
+        whatsapp_service._send_passes_menu(db, customer_phone)
+
+    list_interactive = payloads[0]["interactive"]
+    assert list_interactive["type"] == "list"
+    rows = [
+        row
+        for section in list_interactive["action"]["sections"]
+        for row in section["rows"]
+    ]
+    assert len(rows) == 2
+    assert all(len(row["title"]) <= 24 for row in rows)
+    assert all(len(row["description"]) <= 72 for row in rows)
+    assert "http" not in list_interactive["body"]["text"]
+
+    cta = _last_cta_payload(payloads)["interactive"]
+    assert cta["action"]["parameters"]["display_text"] == "My Bookings"
+    history_url = cta["action"]["parameters"]["url"]
+    expected_base = (settings.PUBLIC_BASE_URL or settings.FRONTEND_BASE_URL).rstrip("/")
+    assert history_url.startswith(f"{expected_base}/my-bookings?source=whatsapp&wa_token=")
+    token = _token_from_url(history_url)
+
+    page = client.get("/my-bookings", params={"source": "whatsapp", "wa_token": token})
+    assert page.status_code == 200, page.text
+    assert "My Bookings" in page.text
+    assert "app.js?v=43" in page.text
+
+    passes = client.get("/api/v1/public/whatsapp-passes", params={"wa_token": token})
+    assert passes.status_code == 200, passes.text
+    returned_codes = {item["booking_code"] for item in passes.json()}
+    assert set(codes).issubset(returned_codes)
+
+    # A scoped pass token opens that single ticket with no Authorization header.
+    scoped = whatsapp_service.build_whatsapp_pass_url(codes[0], customer_phone)
+    scoped_token = _token_from_url(scoped)
+    ticket = client.get(
+        f"/bookings/{codes[0]}/ticket", params={"wa_token": scoped_token}
+    )
+    assert ticket.status_code == 200, ticket.text
+    assert ticket.json()["can_view_entry_pass"] is True
+    other = client.get(
+        f"/bookings/{codes[1]}/ticket", params={"wa_token": scoped_token}
+    )
+    assert other.status_code == 200
+    assert other.json()["can_view_entry_pass"] is False
 

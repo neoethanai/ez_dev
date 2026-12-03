@@ -79,17 +79,13 @@
 
   <main class="mx-auto max-w-5xl px-4 pb-28 pt-6 lg:pb-16">
     <div id="source-banner" class="hidden rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
-      💬 You arrived from a WhatsApp link — we'll send your booking confirmation there.
+      💬 You arrived from WhatsApp — pick a slot and pay once. Your ENTRY PASS stays in this browser.
     </div>
 
-    <section id="wa-session-card" class="mt-4 hidden rounded-2xl border border-emerald-300 bg-white p-5 shadow-sm sm:p-6">
-      <p class="text-xs font-bold uppercase tracking-widest text-emerald-600">WhatsApp Verified</p>
-      <h2 class="mt-1 text-xl font-bold">Continue as <span id="wa-phone-label">+91…</span></h2>
-      <p class="mt-1 text-sm text-slate-500">Your number was already verified by WhatsApp. One tap records your DPDP consent and logs you in — no OTP needed.</p>
-      <button id="wa-continue-btn" type="button" class="mt-4 w-full rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-300">
-        Continue with WhatsApp
-      </button>
-      <p class="mt-2 text-center text-[11px] text-slate-400">By continuing you agree to the Privacy Policy (v1.0).</p>
+    <section id="wa-session-card" class="mt-4 hidden rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-800">
+      <span>✓ Verified via WhatsApp</span>
+      <span id="wa-phone-label" class="ml-1 truncate">+91…</span>
+      <span class="ml-1 text-emerald-700">— no login needed.</span>
     </section>
 
     <section id="venue-header" class="mt-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
@@ -205,6 +201,7 @@
         </label>
         <p id="cart-rules" class="mt-3 hidden rounded-lg bg-amber-50 p-2 text-[11px] text-amber-900"></p>
         <a href="/terms" target="_blank" rel="noopener" class="mt-2 inline-block text-[11px] font-semibold text-indigo-700 underline">Terms &amp; Cancellation Policy</a>
+        <p class="mt-1 text-[10px] leading-snug text-slate-400">We use your number only for this booking and its ENTRY PASS. <a href="/terms" target="_blank" rel="noopener" class="font-semibold text-slate-500 underline">Privacy Policy v1.0</a></p>
         <div class="mt-3 flex items-center justify-between text-sm"><span class="text-slate-500">Total</span><strong id="cart-total" class="text-lg text-indigo-700">₹0</strong></div>
         <button id="cart-checkout" type="button" disabled class="mt-3 w-full rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:bg-slate-300">Pay once &amp; get ENTRY PASS</button>
       </div>
@@ -265,7 +262,7 @@
     <img id="photo-lightbox-img" src="" alt="Venue photo preview" class="rounded-xl shadow-2xl">
   </div>
 
-  <script src="/static/app.js?v=41"></script>
+  <script src="/static/app.js?v=43"></script>
   <script>
     (function () {
       var segments = location.pathname.split('/').filter(Boolean);
@@ -342,7 +339,7 @@
       var privacyDialog = document.getElementById('privacy-dialog');
       var authButton = document.getElementById('auth-btn');
       var waSessionCard = document.getElementById('wa-session-card');
-      var waContinueButton = document.getElementById('wa-continue-btn');
+      var waExchangePromise = null;
 
       function istTodayISO() {
         // Match the backend's Asia/Kolkata "today" filter, including the first 5.5 hours of the day.
@@ -586,10 +583,8 @@
       async function checkoutCart() {
         if (!cartItems.length) return;
         if (!EZB.session().token) {
-          if (waToken) {
-            var continued = await continueWithWhatsApp();
-            if (!continued) return;
-          } else {
+          var waReady = waToken ? await ensureWhatsAppSession() : false;
+          if (!waReady) {
             EZB.openAuthModal({
               roleLocked: 'user',
               initialPhone: waPhone || whatsappPhone,
@@ -618,8 +613,11 @@
                 };
               }),
               booking_source: source,
+              wa_token: waToken || undefined,
             }),
           });
+          // The link is single-use now; keep this browser's session for the pass.
+          waToken = '';
           cartItems = [];
           cartCategory = '';
           selectedByTime = Object.create(null);
@@ -706,13 +704,13 @@
 
       function renderWaSessionCard() {
         var signedIn = !!EZB.session().token;
-        if (!waToken || signedIn) {
+        var show = !!waToken || (source === 'whatsapp' && signedIn);
+        if (!show) {
           waSessionCard.classList.add('hidden');
           return;
         }
-        var label = maskPhone(waPhone) || 'your WhatsApp number';
-        document.getElementById('wa-phone-label').textContent = label;
-        waContinueButton.textContent = 'Continue as ' + label + ' (WhatsApp Verified)';
+        document.getElementById('wa-phone-label').textContent =
+          maskPhone(waPhone) || 'your WhatsApp number';
         waSessionCard.classList.remove('hidden');
       }
 
@@ -735,36 +733,41 @@
           };
           userNoShowCount = 0;
         }
-        document.getElementById('inline-login').classList.toggle('hidden', !!current.token);
+        // While the WhatsApp link is being exchanged, never flash the OTP box.
+        document.getElementById('inline-login').classList.toggle('hidden', !!current.token || !!waToken);
         EZB.syncIdentity();
         renderWaSessionCard();
       }
 
-      async function continueWithWhatsApp() {
-        if (!waToken) {
-          return false;
-        }
-        waContinueButton.disabled = true;
-        try {
-          var result = await EZB.api('/auth/whatsapp-session', {
-            method: 'POST',
-            body: JSON.stringify({ wa_token: waToken, consent_accepted: true }),
-          });
-          EZB.saveSession(result.access_token, result.role, waPhone);
-          currentTicket = null;
-          renderAuthNav();
-          EZB.toast('Verified with WhatsApp. You are logged in!', 'success');
-          return true;
-        } catch (error) {
-          EZB.toast(error.message + ' Please log in with OTP instead.');
-          renderWaSessionCard();
-          return false;
-        } finally {
-          waContinueButton.disabled = false;
-        }
+      async function ensureWhatsAppSession() {
+        if (EZB.session().token) return true;
+        if (!waToken) return false;
+        if (waExchangePromise) return waExchangePromise;
+        waExchangePromise = (async function () {
+          try {
+            var result = await EZB.api('/auth/whatsapp-session', {
+              method: 'POST',
+              body: JSON.stringify({ wa_token: waToken }),
+            });
+            // A manual sign-in that finished during the exchange wins.
+            if (EZB.session().token) return true;
+            EZB.saveSession(result.access_token, result.role, waPhone);
+            currentTicket = null;
+            renderAuthNav();
+            EZB.toast('Verified via WhatsApp. No login needed.', 'success');
+            return true;
+          } catch (error) {
+            // Used or expired link: drop it and let the normal inline login show.
+            waToken = '';
+            renderAuthNav();
+            EZB.toast('This WhatsApp link is no longer valid. Please sign in to continue.');
+            return false;
+          } finally {
+            waExchangePromise = null;
+          }
+        })();
+        return waExchangePromise;
       }
-
-      waContinueButton.addEventListener('click', continueWithWhatsApp);
 
       var inlinePhone = EZB.mountPhoneInput(document.getElementById('inline-phone-mount'), {
         id: 'inline-login-phone',
@@ -1899,6 +1902,11 @@
       renderAuthNav();
       renderCart();
       loadVenue();
+      if (waToken) {
+        // WhatsApp arrivals are verified by Meta: exchange in the background,
+        // with no OTP screen and no DPDP checkbox in the way.
+        ensureWhatsAppSession();
+      }
     })();
   </script>
 </body>

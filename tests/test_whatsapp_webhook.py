@@ -1,6 +1,7 @@
 import json
 from datetime import date, datetime, time, timedelta
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 from fastapi.testclient import TestClient
 
@@ -285,15 +286,23 @@ def test_returning_user_with_seven_plus_venues_gets_capped_menus(
     _post_button(client, CUSTOMER_PHONE, "MENU_PASSES")
     pass_lists = _lists(state["payloads"])
     pass_rows = _rows(pass_lists[-1])
-    assert len(pass_rows) == 5
+    assert len(pass_rows) == 8
+    assert len(pass_rows) <= 10
     assert all(len(row["title"]) <= 24 for row in pass_rows)
     assert "BK0001" in pass_rows[0]["title"]
-    assert "/my-bookings" in pass_lists[-1]["body"]["text"]
+    assert len(pass_lists[-1]["action"]["sections"]) == 2
+    assert "/my-bookings" not in pass_lists[-1]["body"]["text"]
+    history_cta = state["payloads"][-1]["interactive"]
+    assert history_cta["type"] == "cta_url"
+    history_url = history_cta["action"]["parameters"]["url"]
+    assert "/my-bookings?source=whatsapp&wa_token=" in history_url
 
     _post_button(client, CUSTOMER_PHONE, "PASS:BK0001")
     cta = state["payloads"][-1]["interactive"]
     assert cta["type"] == "cta_url"
-    assert cta["action"]["parameters"]["url"].endswith("/ticket/BK0001")
+    cta_url = cta["action"]["parameters"]["url"]
+    assert urlparse(cta_url).path == "/ticket/BK0001"
+    assert parse_qs(urlparse(cta_url).query).get("wa_token")
     assert all(len(button["title"]) <= 20 for button in _buttons(state["payloads"]))
 
 
@@ -411,7 +420,9 @@ def test_refund_keyword_opens_passes_and_invalid_code_offers_history(
 
     cta = state["payloads"][-1]["interactive"]
     assert cta["type"] == "cta_url"
-    assert cta["action"]["parameters"]["url"].endswith("/ticket/BK7777")
+    refund_url = cta["action"]["parameters"]["url"]
+    assert urlparse(refund_url).path == "/ticket/BK7777"
+    assert parse_qs(urlparse(refund_url).query).get("wa_token")
 
     state["texts"].clear()
     state["payloads"].clear()

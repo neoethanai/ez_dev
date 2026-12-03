@@ -192,7 +192,13 @@ def test_whatsapp_category_link_and_legacy_single_step(
         texts.append(text)
         return {"status": "ok"}
 
-    def fake_cta(phone: str, body_text: str, url: str, button_text: str = "") -> dict[str, Any]:
+    def fake_cta(
+        phone: str,
+        body_text: str,
+        url: str,
+        button_text: str = "",
+        footer_text: str = "",
+    ) -> dict[str, Any]:
         cta_urls.append(url)
         cta_bodies.append(body_text)
         return {"status": "ok"}
@@ -240,4 +246,4 @@ def test_public_terms_and_login_pages_are_served(client: TestClient) -> None:
     login = client.get("/login")
     assert login.status_code == 200, login.text
     assert "Login / Register" in login.text
-    assert "app.js?v=41" in login.text
+    assert "app.js?v=43" in login.text

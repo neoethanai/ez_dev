@@ -149,20 +149,21 @@ def phone_status(db: Session, phone: str) -> dict[str, bool]:
 def create_session_from_whatsapp(
     db: Session,
     wa_token: str,
-    consent_accepted: bool,
+    consent_accepted: bool = False,
 ) -> dict[str, Any]:
     """Turn a verified WhatsApp booking token into a logged-in user JWT.
 
-    The phone number was already verified by Meta when the customer messaged us, so
-    no extra OTP is required. DPDP consent is recorded as part of this one tap.
+    The phone number was already verified by Meta when the customer messaged us,
+    so no OTP is required. Privacy notice is passive: no blocking DPDP checkbox
+    stands between a WhatsApp arrival and their booking. Once a booking has been
+    completed with this link, the same link cannot open another session.
     """
-    if not consent_accepted:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Please accept the privacy policy to continue.",
-        )
-
     claims = whatsapp_service.decode_whatsapp_booking_token(wa_token)
+    if whatsapp_service.is_whatsapp_booking_token_used(db, wa_token, claims):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=whatsapp_service.WHATSAPP_LINK_USED_DETAIL,
+        )
     phone = normalize_phone(str(claims["sub"]))
     user = db.execute(select(User).where(User.phone == phone)).scalars().first()
     if user is None:

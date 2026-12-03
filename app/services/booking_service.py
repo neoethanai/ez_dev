@@ -208,7 +208,8 @@ def _generate_gateway_order_id(db: Session) -> str:
 
 
 def build_ticket_url(booking_code: str) -> str:
-    base_url = settings.FRONTEND_BASE_URL.rstrip("/")
+    """Public ENTRY PASS URL; always the public origin, never localhost."""
+    base_url = whatsapp_service.public_base_url()
     return f"{base_url}/ticket/{booking_code}"
 
 
@@ -470,7 +471,7 @@ def backfill_booking_slot_fields(db: Session) -> int:
 
 
 def _send_entry_pass(db: Session, booking: Booking) -> None:
-    """Send the digital entry pass to a WhatsApp-originated customer."""
+    """Send the digital ENTRY PASS with a reusable, zero-login pass link."""
     if booking.booking_source != "whatsapp":
         return
     user = db.get(User, booking.user_id)
@@ -481,20 +482,22 @@ def _send_entry_pass(db: Session, booking: Booking) -> None:
         return
 
     amount = "Free" if booking.amount_paise == 0 else f"₹{booking.amount_paise / 100:.2f}"
-    text = "\n".join(
+    pass_code = (booking.cart_group_code or booking.booking_code).strip().upper()
+    body_text = "\n".join(
         [
             "🎟️ EZZIBOOK ENTRY PASS",
-            f"Booking code: {booking.booking_code}",
-            f"Venue: {venue.name}",
-            f"Facility: {facility.name}",
-            f"Date: {slot.slot_date.isoformat()}",
-            f"Time: {slot.start_time.strftime('%H:%M')} - {slot.end_time.strftime('%H:%M')}",
+            f"{venue.name} · {facility.name}",
+            f"{slot.slot_date.strftime('%d %b %Y')} · "
+            f"{slot.start_time.strftime('%H:%M')} - {slot.end_time.strftime('%H:%M')}",
             f"Amount: {amount}",
-            "Show this code at the counter (QR optional)",
-            build_ticket_url(booking.booking_code),
         ]
     )
-    whatsapp_service.send_whatsapp_text(phone=user.phone, text=text)
+    whatsapp_service.send_whatsapp_ticket_cta(
+        phone=user.phone,
+        body_text=body_text,
+        url=whatsapp_service.build_whatsapp_pass_url(pass_code, user.phone),
+        footer_text=f"{pass_code} · Show this at the counter",
+    )
 
 
 def _notify_owner_manual_upi(db: Session, booking: Booking, venue: Venue, customer: User) -> None:
@@ -540,6 +543,15 @@ def create_booking(db: Session, user: User, payload: BookingCreateRequest) -> Bo
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Venue registration payment is not active",
+        )
+    if payload.wa_token:
+        # Burn the signed WhatsApp link before any slot mutation. A later
+        # failure rolls this consumption back with the booking transaction.
+        whatsapp_service.consume_whatsapp_booking_token(
+            db,
+            payload.wa_token,
+            expected_phone=user.phone,
+            expected_venue_code=venue.venue_code,
         )
 
     effective_price = (
@@ -693,6 +705,15 @@ def create_cart_booking(
     ).scalars().first()
     if venue is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Venue not found")
+    if payload.wa_token:
+        # Burn the signed WhatsApp link inside this booking transaction so a
+        # forwarded or replayed link cannot create a second booking.
+        whatsapp_service.consume_whatsapp_booking_token(
+            db,
+            payload.wa_token,
+            expected_phone=user.phone,
+            expected_venue_code=venue.venue_code,
+        )
 
     normalized_items = sorted(
         payload.items,
@@ -1409,15 +1430,26 @@ def _entry_pass_access(
 
 
 def get_booking_ticket(
-    db: Session, booking_code: str, viewer: User | None = None
+    db: Session, booking_code: str, viewer: User | None = None, wa_token: str | None = None
 ) -> TicketOut:
-    """Build the invite/pass view, omitting secret fields for unauthorized viewers."""
+    """Build the invite/pass view, omitting secret fields for unauthorized viewers.
+
+    A signed read-only ``wa_token`` resolves to the WhatsApp customer without an
+    OTP round-trip, so the ENTRY PASS opens instantly from a WhatsApp message.
+    """
     try:
         booking = _get_booking_by_code(db, booking_code)
     except HTTPException as exc:
         if exc.status_code != status.HTTP_404_NOT_FOUND:
             raise
         return get_cart_ticket(db, booking_code)
+    if viewer is None and wa_token:
+        viewer = whatsapp_service.whatsapp_pass_viewer(
+            db,
+            wa_token,
+            booking_code=booking.booking_code,
+            cart_group_code=booking.cart_group_code,
+        )
     venue = db.get(Venue, booking.venue_id)
     facility = db.get(Facility, booking.facility_id)
     slot = db.get(Slot, booking.slot_id)
@@ -1514,7 +1546,7 @@ def get_booking_ticket(
 
 
 def get_ticket_qr(
-    db: Session, booking_code: str, viewer: User | None = None
+    db: Session, booking_code: str, viewer: User | None = None, wa_token: str | None = None
 ) -> TicketQrOut:
     """Return the gate QR only to the host or a JOINED participant."""
     try:
@@ -1530,6 +1562,13 @@ def get_ticket_qr(
             status=cart_ticket.status,
             checked_in_at=cart_ticket.checked_in_at,
             can_view_entry_pass=True,
+        )
+    if viewer is None and wa_token:
+        viewer = whatsapp_service.whatsapp_pass_viewer(
+            db,
+            wa_token,
+            booking_code=booking.booking_code,
+            cart_group_code=booking.cart_group_code,
         )
     can_view_pass, _ = _entry_pass_access(db, booking, viewer)
     data: dict[str, Any] = {
@@ -2245,6 +2284,41 @@ def list_my_bookings(
     for item in results:
         if item.slot_date is not None and item.start_time is not None:
             item.is_upcoming = datetime.combine(item.slot_date, item.start_time) >= now
+    return results
+
+
+def list_whatsapp_passes(
+    db: Session, wa_token: str, limit: int = 50
+) -> list[BookingOut]:
+    """List every pass owned by the phone inside a read-only WhatsApp token.
+
+    Used by the public ``/my-bookings`` page so a WhatsApp arrival can see all
+    upcoming and past ENTRY PASSES without an OTP login.
+    """
+    claims = whatsapp_service.decode_whatsapp_pass_token(wa_token)
+    phone = normalize_phone(str(claims["sub"]))
+    user = db.execute(select(User).where(User.phone == phone)).scalars().first()
+    if user is None:
+        return []
+    rows = whatsapp_service.customer_bookings(db, phone)[:limit]
+    now = datetime.now(IST_TIMEZONE)
+
+    def sort_key(booking: Booking) -> tuple[int, float]:
+        if booking.slot_date is None or booking.start_time is None:
+            return 1, 0.0
+        slot_at = datetime.combine(
+            booking.slot_date, booking.start_time, tzinfo=IST_TIMEZONE
+        )
+        upcoming = slot_at >= now
+        return (0 if upcoming else 1), (slot_at.timestamp() * (-1 if upcoming else 1))
+
+    rows.sort(key=sort_key)
+    results = [_to_out(db, booking) for booking in rows]
+    for item in results:
+        if item.slot_date is not None and item.start_time is not None:
+            item.is_upcoming = datetime.combine(
+                item.slot_date, item.start_time, tzinfo=IST_TIMEZONE
+            ) >= now
     return results
 
 

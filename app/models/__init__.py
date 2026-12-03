@@ -13,6 +13,7 @@ from app.models.venue import (
     Venue,
     VenueStaff,
 )
+from app.models.whatsapp_link import WhatsAppLinkUse
 
 __all__ = [
     "Booking",
@@ -32,4 +33,5 @@ __all__ = [
     "VenueStaff",
     "CustomerFollowUpLog",
     "SupportTicket",
+    "WhatsAppLinkUse",
 ]

@@ -32,7 +32,7 @@ from app.core.database import Base
 from app.main import app as fastapi_app
 from app.models.booking import Booking
 from app.models.slot import Slot
-from app.services import auth_service
+from app.services import auth_service, whatsapp_service
 from tests.conftest import TestingSessionLocal, test_engine
 
 DESKTOP_VIEWPORT: dict[str, int] = {"width": 1280, "height": 800}
@@ -1567,5 +1567,59 @@ def test_owner_active_toggle_archives_and_reactivates_unit(
         if viewport == MOBILE_VIEWPORT:
             _assert_no_horizontal_overflow(page, f"{label} /owner active toggle")
         _assert_clean(errors, f"{label} /owner active toggle")
+    finally:
+        context.close()
+
+@pytest.mark.parametrize(
+    ("viewport", "label"),
+    [(DESKTOP_VIEWPORT, "desktop"), (MOBILE_VIEWPORT, "mobile")],
+)
+def test_whatsapp_pass_token_zero_login_pages(
+    seeded_venue: dict[str, Any],
+    browser_engine: Browser,
+    viewport: dict[str, int],
+    label: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Signed pass links open the ENTRY PASS and /my-bookings with zero OTP."""
+    base_url = str(seeded_venue["base_url"])
+    monkeypatch.setattr(settings, "PUBLIC_BASE_URL", base_url)
+    customer_token, customer_phone = _register(base_url, "user")
+    tomorrow = _ist_today() + timedelta(days=1)
+    booking = _book_first_available(
+        base_url,
+        customer_token,
+        int(seeded_venue["badminton"][0]["id"]),
+        tomorrow,
+    )
+    code = str(booking["booking_code"])
+    pass_url = whatsapp_service.build_whatsapp_pass_url(code, customer_phone)
+    bookings_url = whatsapp_service.build_whatsapp_bookings_url(customer_phone)
+
+    context, page = _new_page(browser_engine, viewport)
+    errors = _attach_error_collectors(page)
+    try:
+        # Token-only ticket view: no "Login to View Pass" fallback anywhere.
+        page.goto(pass_url, wait_until="domcontentloaded")
+        expect(page.locator("#ticket-pass")).to_be_visible(timeout=25_000)
+        expect(page.locator("#ticket-code")).to_have_text(code)
+        expect(page.locator("#ticket-login-prompt")).to_be_hidden()
+        expect(page.get_by_text("Login to View Pass")).to_be_hidden()
+
+        # Same reusable token lists every pass on /my-bookings.
+        page.goto(bookings_url, wait_until="domcontentloaded")
+        expect(page.locator("#mb-list")).to_contain_text(code, timeout=25_000)
+        expect(page.locator("#mb-source")).to_be_visible()
+        expect(page.locator("#mb-signin")).to_be_hidden()
+        page.locator(f'a[href*="{code}"]').first.click()
+        expect(page.locator("#ticket-pass")).to_be_visible(timeout=25_000)
+        expect(page.locator("#ticket-code")).to_have_text(code)
+
+        if viewport == MOBILE_VIEWPORT:
+            _assert_no_horizontal_overflow(page, f"{label} /ticket wa_token")
+            page.goto(bookings_url, wait_until="domcontentloaded")
+            expect(page.locator("#mb-list")).to_contain_text(code, timeout=25_000)
+            _assert_no_horizontal_overflow(page, f"{label} /my-bookings wa_token")
+        _assert_clean(errors, f"{label} pass token pages")
     finally:
         context.close()

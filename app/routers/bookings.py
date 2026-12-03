@@ -107,9 +107,21 @@ def get_public_ticket(
     code: str,
     viewer: User | None = Depends(get_optional_user),
     db: Session = Depends(get_db),
+    wa_token: str | None = Query(default=None, max_length=4096),
 ) -> TicketOut:
     """Look up a single code or a shared cart code and return its ENTRY PASS."""
-    return booking_service.get_booking_ticket(db=db, booking_code=code, viewer=viewer)
+    return booking_service.get_booking_ticket(
+        db=db, booking_code=code, viewer=viewer, wa_token=wa_token
+    )
+
+
+@router.get("/api/v1/public/whatsapp-passes", response_model=list[BookingOut])
+def list_whatsapp_passes(
+    wa_token: str = Query(min_length=8, max_length=4096),
+    db: Session = Depends(get_db),
+) -> list[BookingOut]:
+    """Zero-login pass history for the phone inside a read-only WhatsApp token."""
+    return booking_service.list_whatsapp_passes(db=db, wa_token=wa_token)
 
 
 @router.post("/bookings", response_model=BookingOut, status_code=status.HTTP_201_CREATED)
@@ -182,9 +194,12 @@ def get_booking_ticket(
     booking_code: str,
     viewer: User | None = Depends(get_optional_user),
     db: Session = Depends(get_db),
+    wa_token: str | None = Query(default=None, max_length=4096),
 ) -> TicketOut:
     """Invite data is public; the ENTRY PASS is only returned to host or joined players."""
-    return booking_service.get_booking_ticket(db=db, booking_code=booking_code, viewer=viewer)
+    return booking_service.get_booking_ticket(
+        db=db, booking_code=booking_code, viewer=viewer, wa_token=wa_token
+    )
 
 
 @router.get(
@@ -196,9 +211,12 @@ def get_ticket_qr(
     booking_code: str,
     viewer: User | None = Depends(get_optional_user),
     db: Session = Depends(get_db),
+    wa_token: str | None = Query(default=None, max_length=4096),
 ) -> TicketQrOut:
     """Gate QR is only returned to the host or a JOINED participant."""
-    return booking_service.get_ticket_qr(db=db, booking_code=booking_code, viewer=viewer)
+    return booking_service.get_ticket_qr(
+        db=db, booking_code=booking_code, viewer=viewer, wa_token=wa_token
+    )
 
 
 @router.post("/bookings/{booking_code}/cancel", response_model=CancelBookingOut)

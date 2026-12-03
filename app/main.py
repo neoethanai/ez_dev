@@ -111,6 +111,12 @@ def ticket_page(booking_code: str) -> FileResponse:
     return no_store_html(STATIC_DIR / "ticket.html")
 
 
+@app.get("/my-bookings", response_class=HTMLResponse)
+def my_bookings_page() -> FileResponse:
+    """All upcoming and past passes; a signed wa_token removes the OTP step."""
+    return no_store_html(STATIC_DIR / "my-bookings.html")
+
+
 @app.get("/health")
 def health_check() -> dict[str, str]:
     return {"status": "ok"}

@@ -170,7 +170,7 @@
       </section>
 
       <section id="ticket-login-prompt" class="no-print hidden border-t border-slate-800 p-4 text-center">
-        <p class="text-xs text-slate-400">Log in to view your EzziBook ENTRY PASS.</p>
+        <p id="ticket-login-hint" class="text-xs text-slate-400">Log in to view your EzziBook ENTRY PASS.</p>
         <button id="ticket-login" type="button" class="mt-3 w-full rounded-xl bg-indigo-600 px-3 py-2.5 text-xs font-bold text-white hover:bg-indigo-500">Login to View Pass</button>
       </section>
     </article>
@@ -178,18 +178,22 @@
     <p id="ticket-footer-note" class="no-print mt-5 text-center text-xs text-slate-500">Entry passes are verified by the code above; the QR is optional.</p>
   </main>
 
-  <script src="/static/app.js?v=41"></script>
+  <script src="/static/app.js?v=43"></script>
   <script>
     (function () {
       var segments = location.pathname.split('/').filter(Boolean);
-      var bookingCode = segments[1] || '';
+      var params = new URLSearchParams(location.search);
+      // A signed pass token opens the ENTRY PASS with zero OTP login and stays
+      // reusable until it expires; `group` may point at a combined cart code.
+      var waToken = params.get('wa_token') || '';
+      var bookingCode = params.get('group') || segments[1] || '';
       var currentTicket = null;
 
       var loading = document.getElementById('ticket-loading');
       var errorBox = document.getElementById('ticket-error');
       var errorDetail = document.getElementById('ticket-error-detail');
       var pass = document.getElementById('ticket-pass');
-      var wantsJoin = new URLSearchParams(location.search).get('join') === '1';
+      var wantsJoin = params.get('join') === '1';
       var autoJoinAttempted = false;
 
       function phoneDigits(value) {
@@ -234,7 +238,7 @@
         return ticket.host_name || ticket.primary_booker_phone || 'EzziBook host';
       }
 
-      function renderOpenGame(ticket, loggedIn) {
+      function renderOpenGame(ticket, loggedIn, tokenOnlyView) {
         var box = document.getElementById('ticket-open-game');
         var invite = document.getElementById('og-invite');
         var roster = document.getElementById('ticket-roster');
@@ -246,18 +250,19 @@
         }
         var isBooker = isHostViewer(ticket);
         var authorized = !!ticket.can_view_entry_pass;
+        var readOnly = !!tokenOnlyView;
         var canShowGame = authorized && !!ticket.booking_id && ticket.status === 'confirmed';
         box.classList.toggle('hidden', !canShowGame);
         document.getElementById('og-enabled').checked = !!ticket.is_open_game;
-        document.getElementById('og-enabled').disabled = !isBooker;
+        document.getElementById('og-enabled').disabled = !isBooker || readOnly;
         document.getElementById('og-config').classList.toggle('hidden', !ticket.is_open_game);
         document.getElementById('og-players').value = String(ticket.players_needed || 2);
         document.getElementById('og-skill').value = ticket.skill_level || 'Intermediate';
         document.getElementById('og-status').textContent = ticket.is_open_game
           ? (ticket.spots_remaining || 0) + ' spot(s) left · ' + (ticket.skill_level || 'Any') + ' level · ' + (ticket.players_joined || 0) + ' joined'
           : '';
-        document.getElementById('og-join').classList.toggle('hidden', !canShowGame || !ticket.is_open_game || isBooker || !!ticket.viewer_is_joined || !ticket.spots_remaining);
-        document.getElementById('og-leave').classList.toggle('hidden', !canShowGame || !ticket.is_open_game || isBooker || !ticket.viewer_is_joined);
+        document.getElementById('og-join').classList.toggle('hidden', readOnly || !canShowGame || !ticket.is_open_game || isBooker || !!ticket.viewer_is_joined || !ticket.spots_remaining);
+        document.getElementById('og-leave').classList.toggle('hidden', readOnly || !canShowGame || !ticket.is_open_game || isBooker || !ticket.viewer_is_joined);
 
         roster.classList.toggle('hidden', !canShowGame);
         var joined = Number(ticket.players_joined || (ticket.participants || []).length || 0);
@@ -291,7 +296,7 @@
             (ticket.spots_remaining || 0) + ' spot(s) left · ' + (ticket.skill_level || 'Any') +
             ' level · ' + (ticket.players_joined || 0) + ' joined';
           var inviteJoin = document.getElementById('og-invite-join');
-          inviteJoin.classList.toggle('hidden', isBooker || !!ticket.viewer_is_joined);
+          inviteJoin.classList.toggle('hidden', readOnly || isBooker || !!ticket.viewer_is_joined);
           inviteJoin.disabled = !ticket.spots_remaining;
           inviteJoin.textContent = !ticket.spots_remaining
             ? 'Game Full'
@@ -326,7 +331,17 @@
         document.getElementById('ticket-pass-details').classList.toggle('hidden', !showPass);
         document.getElementById('ticket-actions').classList.toggle('hidden', !showPass);
         document.getElementById('ticket-footer-note').classList.toggle('hidden', !showPass);
-        document.getElementById('ticket-login-prompt').classList.toggle('hidden', showPass || !ticket.booking_id || !!ticket.is_open_game);
+        /* A forwarded/mis-scoped pass link must never fall back to "Login to View
+         * Pass"; explain the mismatch instead, since the token itself is valid. */
+        var needsLogin = !showPass && !!ticket.booking_id && !ticket.is_open_game;
+        if (needsLogin) {
+          var tokenOnly = !!waToken && !EZB.session().token;
+          document.getElementById('ticket-login-hint').textContent = tokenOnly
+            ? "This pass link doesn't match this booking. Open the correct pass from WhatsApp."
+            : 'Log in to view your EzziBook ENTRY PASS.';
+          document.getElementById('ticket-login').classList.toggle('hidden', tokenOnly);
+        }
+        document.getElementById('ticket-login-prompt').classList.toggle('hidden', !needsLogin);
 
         if (showPass) {
           document.getElementById('ticket-code').textContent = ticket.booking_code;
@@ -398,6 +413,9 @@
         }
 
         var loggedIn = !!EZB.session().token;
+        /* A WhatsApp pass token is read-only: never expose manage actions that
+         * would need a full session (they would bounce to /login). */
+        var tokenOnlyView = !!waToken && !loggedIn;
         var refundStatus = String(ticket.refund_status || ticket.payment_status || '').toUpperCase();
         var refundBox = document.getElementById('ticket-refund-box');
         var canDispute = showPass && !isCombined && ['REFUND_DUE','PARTIAL_REFUND_DUE','REFUNDED','REFUND_DISPUTED'].indexOf(refundStatus) >= 0;
@@ -429,14 +447,14 @@
         }
 
         var manage = document.getElementById('ticket-manage');
-        manage.classList.toggle('hidden', !showPass || isCombined || (!ticket.can_cancel && !ticket.can_reschedule && !canDispute));
+        manage.classList.toggle('hidden', tokenOnlyView || !showPass || isCombined || (!ticket.can_cancel && !ticket.can_reschedule && !canDispute));
         document.getElementById('ticket-reschedule').classList.toggle('hidden', !ticket.can_reschedule);
         document.getElementById('ticket-cancel').classList.toggle('hidden', !ticket.can_cancel);
         var disputeButton = document.getElementById('ticket-dispute');
         disputeButton.classList.toggle('hidden', !canDispute);
         disputeButton.textContent = refundStatus === 'REFUND_DISPUTED' ? 'Update Refund Follow-up' : 'Report Refund Issue';
 
-        renderOpenGame(ticket, loggedIn);
+        renderOpenGame(ticket, loggedIn, tokenOnlyView);
 
         loading.classList.add('hidden');
         errorBox.classList.add('hidden');
@@ -572,10 +590,18 @@
           return;
         }
         try {
-          var ticket = await EZB.api('/bookings/' + encodeURIComponent(bookingCode) + '/ticket');
+          var endpoint = '/bookings/' + encodeURIComponent(bookingCode) + '/ticket';
+          if (waToken) {
+            endpoint += '?wa_token=' + encodeURIComponent(waToken);
+          }
+          var ticket = await EZB.api(endpoint, waToken ? { auth: false } : undefined);
           renderTicket(ticket);
         } catch (error) {
-          showError(error.message);
+          showError(
+            waToken
+              ? 'This pass link is invalid or has expired. Ask the venue or reply on WhatsApp for a fresh link.'
+              : error.message
+          );
         }
       }
 
@@ -592,6 +618,7 @@
       renderAuthNav();
       loadTicket().then(function () {
         if (!wantsJoin || !currentTicket || currentTicket.allow_player_joins === false || currentTicket.combined) return;
+        if (waToken && !EZB.session().token) return; // read-only pass view: no auto login
         if (EZB.session().token) {
           joinAfterLogin();
         } else {
