@@ -859,7 +859,7 @@ def test_whatsapp_passes_menu_and_my_bookings_zero_login(
     page = client.get("/my-bookings", params={"source": "whatsapp", "wa_token": token})
     assert page.status_code == 200, page.text
     assert "My Bookings" in page.text
-    assert "app.js?v=43" in page.text
+    assert "app.js?v=44" in page.text
 
     passes = client.get("/api/v1/public/whatsapp-passes", params={"wa_token": token})
     assert passes.status_code == 200, passes.text

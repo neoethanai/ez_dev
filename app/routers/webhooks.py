@@ -70,13 +70,17 @@ async def receive_whatsapp_webhook(
                 text = message.get("text", {})
                 body = text.get("body") if isinstance(text, dict) else None
                 button_id: str | None = None
+                interactive_title: str | None = None
                 interactive = message.get("interactive")
                 if isinstance(interactive, dict):
                     for reply_key in ("button_reply", "list_reply"):
                         reply = interactive.get(reply_key)
-                        if isinstance(reply, dict) and isinstance(reply.get("id"), str):
+                        if not isinstance(reply, dict):
+                            continue
+                        if interactive_title is None and isinstance(reply.get("title"), str):
+                            interactive_title = reply["title"]
+                        if button_id is None and isinstance(reply.get("id"), str):
                             button_id = reply["id"]
-                            break
                 # Template quick replies arrive as {"type": "button", "button": {"payload": ...}}.
                 button = message.get("button")
                 if button_id is None and isinstance(button, dict) and isinstance(button.get("payload"), str):
@@ -87,8 +91,9 @@ async def receive_whatsapp_webhook(
                     whatsapp_service.handle_incoming_whatsapp_message(
                         db=db,
                         sender_phone=sender,
-                        message_text=body or "",
+                        message_text=body or interactive_title or "",
                         button_id=button_id,
+                        interactive_title=interactive_title,
                     )
                     continue
                 # Never drop a real inbound message silently: media/sticker/location get a reply.

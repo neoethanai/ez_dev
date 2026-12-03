@@ -30,14 +30,21 @@
     </section>
   </main>
 
-  <script src="/static/app.js?v=43"></script>
+  <script src="/static/app.js?v=44"></script>
   <script>
+    function routeAfterLogin(session) {
+      var role = String((session && session.role) || EZB.session().role || '').toLowerCase();
+      if (role === 'admin') return EZB.postLoginRedirect('admin');
+      if (role === 'owner' || role === 'staff') return EZB.postLoginRedirect(role);
+      // Customers keep a safe same-origin ?next= path, otherwise land on /.
+      return EZB.postLoginRedirect('user');
+    }
     document.getElementById('login-open-btn').addEventListener('click', function () {
       var params = new URLSearchParams(window.location.search);
       var partnerIntent = params.get('intent') === 'partner' || params.get('next') === '/owner';
       EZB.openAuthModal({
         roleLocked: partnerIntent ? 'owner' : null,
-        onSuccess: function () { EZB.postLoginRedirect(); },
+        onSuccess: routeAfterLogin,
       });
     });
     EZB.syncIdentity();

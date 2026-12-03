@@ -1,0 +1,59 @@
+=== app/services/whatsapp_service.py ===
+40: SELECT_CATEGORY_MARKER = "SELECT_CATEGORY"
+44: # Read-only pass tokens stay reusable until they expire so a customer can open
+81:     step: str = SELECT_CATEGORY_MARKER
+239:         expires_delta=timedelta(minutes=WHATSAPP_SESSION_MINUTES),
+243: def decode_whatsapp_booking_token(wa_token: str) -> dict[str, Any]:
+245:     payload = decode_access_token(wa_token)
+271:         claims, expires_delta=timedelta(days=WHATSAPP_PASS_TTL_DAYS)
+275: def decode_whatsapp_pass_token(wa_token: str) -> dict[str, Any]:
+277:     payload = decode_access_token(wa_token)
+289:     wa_token: str,
+299:     claims = decode_whatsapp_pass_token(wa_token)
+322:     db: Session, wa_token: str, claims: dict[str, Any] | None = None
+325:     resolved = claims or decode_whatsapp_booking_token(wa_token)
+326:     nonce = _token_nonce(resolved, wa_token)
+335:     wa_token: str,
+346:     claims = decode_whatsapp_booking_token(wa_token)
+359:     nonce = _token_nonce(claims, wa_token)
+360:     if is_whatsapp_booking_token_used(db, wa_token, claims):
+383:     wa_token: str,
+393:         f"?source=whatsapp&wa_token={quote(wa_token, safe='')}{facility_param}{category_param}"
+402:         f"?source=whatsapp&wa_token={quote(token, safe='')}"
+411:         f"?source=whatsapp&wa_token={quote(token, safe='')}"
+706:         f"{prefix}{SELECT_CATEGORY_MARKER}: {venue.name} has {len(categories)} categories. "
+784:     wa_token = create_whatsapp_booking_token(phone, venue.venue_code)
+787:         wa_token,
+1169:     if session.step == SELECT_CATEGORY_MARKER:
+1201: def handle_incoming_whatsapp_message(
+=== app/static/book.html ===
+82:       💬 You arrived from WhatsApp — pick a slot and pay once. Your ENTRY PASS stays in this browser.
+86:       <span>✓ Verified via WhatsApp</span>
+206:         <button id="cart-checkout" type="button" disabled class="mt-3 w-full rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:bg-slate-300">Pay once &amp; get ENTRY PASS</button>
+275:       var waToken = params.get('wa_token') || '';
+345:         // Match the backend's Asia/Kolkata "today" filter, including the first 5.5 hours of the day.
+562:             duration_minutes: slot.duration_minutes || 60,
+612:                   duration_minutes: item.duration_minutes,
+616:               wa_token: waToken || undefined,
+671:         var minutes = Number(parts[0]) * 60 + Number(parts[1]);
+672:         if (minutes < 12 * 60) return 'morning';
+673:         if (minutes < 17 * 60) return 'afternoon';
+748:             var result = await EZB.api('/auth/whatsapp-session', {
+750:               body: JSON.stringify({ wa_token: waToken }),
+757:             EZB.toast('Verified via WhatsApp. No login needed.', 'success');
+760:             // Used or expired link: drop it and let the normal inline login show.
+923:                 duration_minutes: Math.max(15, Math.round((Date.parse('1970-01-01T' + slot.end_time + 'Z') - Date.parse('1970-01-01T' + slot.start_time + 'Z')) / 60000)),
+1273:             '<p class="mt-2 text-xs text-slate-500">Waiting for the venue owner to approve your transfer. Your slot is held for 30 minutes.</p>',
+1513:           ? '30 minutes (payment claimed)'
+1514:           : '10 minutes';
+=== app/static/app.js ===
+69:       '/login?next=' + encodeURIComponent(window.location.pathname)
+77:     window.location.replace('/login');
+143:      * block a zero-login pass view with a redirect to /login. */
+165:       /* An authenticated request with an expired token must not leave a stale
+166:        * shell behind. Clear the cached identity and restart at /login with a
+170:         if (window.location.pathname !== '/login') {
+172:           window.location.replace('/login?next=' + encodeURIComponent(returnTo));
+577:     if (next.indexOf('\\') !== -1 || next.indexOf('/login') === 0) return '';
+1002:         var result = await api('/auth/login', {
+1098:         '<p class="text-xs text-slate-500">Choose another available slot at the same facility. Changes close 2 hours before the slot.</p>' +

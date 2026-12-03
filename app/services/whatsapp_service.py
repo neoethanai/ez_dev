@@ -39,7 +39,7 @@ UNSUPPORTED_MESSAGE_REPLY = (
 )
 SELECT_CATEGORY_MARKER = "SELECT_CATEGORY"
 SELECT_FACILITY_MARKER = "SELECT_FACILITY"
-WHATSAPP_SESSION_MINUTES = 30
+WHATSAPP_SESSION_MINUTES = 15
 WHATSAPP_SESSION_PURPOSE = "wa_booking_session"
 # Read-only pass tokens stay reusable until they expire so a customer can open
 # their ENTRY PASS at the venue gate without another OTP round-trip.
@@ -654,6 +654,11 @@ def send_whatsapp_ticket_cta(
     return result
 
 
+def _interactive_failed(result: dict[str, Any]) -> bool:
+    """True only when Meta actually rejected an interactive send."""
+    return str(result.get("status", "")).lower() == "error"
+
+
 def active_categories(db: Session, venue: Venue) -> list[str]:
     """Distinct non-empty categories among this venue's active facilities."""
     rows = db.execute(
@@ -698,9 +703,41 @@ def _choose_reply(reply: str, labels: list[str]) -> str | None:
     return None
 
 
-def _send_category_prompt(
+def _first_line(text: str) -> str:
+    """Meta list replies can carry a two-line title: label then venue name."""
+    return next((line.strip() for line in str(text or "").splitlines() if line.strip()), "")
+
+
+def _clean_category_label(text: str) -> str:
+    """Normalise a category reply from buttons, lists or free text.
+
+    Examples handled: ``Book Table Tennis\\nHealth & Sports Arena``,
+    ``1. Table Tennis`` and plain ``Table Tennis``.
+    """
+    cleaned = _first_line(text)
+    cleaned = re.sub(r"^\d+\s*[.)-]\s*", "", cleaned)
+    cleaned = re.sub(r"^book\s+", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.split(r"\s*[•|—-]\s*", cleaned, maxsplit=1)[0]
+    return cleaned.strip()
+
+
+def _match_category(reply: str, categories: list[str]) -> str | None:
+    """Resolve one active category without treating the venue line as a choice."""
+    cleaned = _clean_category_label(reply)
+    if not cleaned:
+        return None
+    direct = _choose_reply(cleaned, categories)
+    if direct is not None:
+        return direct
+    # A title such as "Book 1. Table Tennis" needs the numbering stripped too.
+    unnumbered = re.sub(r"^\d+\s*[.)-]\s*", "", cleaned)
+    return _choose_reply(unnumbered, categories)
+
+
+def _send_category_prompt_fallback(
     phone: str, venue: Venue, categories: list[str], note: str = ""
 ) -> str:
+    """Raw SELECT_CATEGORY text fallback, only when interactive send fails."""
     prefix = f"{note}\n" if note else ""
     text = (
         f"{prefix}{SELECT_CATEGORY_MARKER}: {venue.name} has {len(categories)} categories. "
@@ -929,15 +966,15 @@ def _send_returning_menu(phone: str) -> str:
 
 
 def _send_new_venue_prompt(phone: str, with_help: bool = False) -> str:
-    text = NEW_VENUE_PROMPT
+    """One bubble: the venue-code prompt, optionally with a single Need Help button."""
     if with_help:
-        text += " Need Help is below if you are stuck."
-    send_whatsapp_text(phone=phone, text=text)
-    if with_help:
+        buttons: list[tuple[str, str]] = [("NEED_HELP", "Need Help")]
         _send_interactive_payload(
-            build_reply_buttons_payload(phone, "Need assistance?", [("NEED_HELP", "Need Help")])
+            build_reply_buttons_payload(phone, NEW_VENUE_PROMPT, buttons)
         )
-    return text
+    else:
+        send_whatsapp_text(phone=phone, text=NEW_VENUE_PROMPT)
+    return NEW_VENUE_PROMPT
 
 
 def _send_ticket_cta(db: Session, phone: str, booking: Booking) -> str:
@@ -991,13 +1028,16 @@ def _send_passes_menu(db: Session, phone: str) -> str:
                 _pass_row_description(booking),
             )
         )
+    # The whole history stays behind one button: no raw URL in the body, and
+    # each user action produces exactly one bubble.
+    rows.append(("MY_BOOKINGS", "My Bookings", "All upcoming & past passes"))
     # Meta allows five rows per section, ten rows in total: split into two.
     sections = [
         ("Upcoming & Recent", rows[:_MAX_LIST_ROWS]),
         ("Earlier Passes", rows[_MAX_LIST_ROWS : _MAX_LIST_ROWS * 2]),
     ]
     body_text = (
-        f"You have {len(bookings)} recent passes. Tap a pass to open its ENTRY PASS."
+        f"You have {len(bookings)} recent passes. Tap a pass or My Bookings for the full history."
     )
     _send_interactive_payload(
         build_multi_list_payload(
@@ -1008,10 +1048,15 @@ def _send_passes_menu(db: Session, phone: str) -> str:
             footer="Tap a pass for its ENTRY PASS",
         )
     )
-    # Keep raw URLs out of the body: the full history lives behind a CTA button.
+    return body_text
+
+
+def _send_my_bookings_cta(phone: str) -> str:
+    """Send the phone-scoped full-history CTA as a single reply bubble."""
+    body_text = "See every pass in one place, including older bookings."
     send_whatsapp_ticket_cta(
         phone=phone,
-        body_text="See every pass in one place, including older bookings.",
+        body_text=body_text,
         url=build_whatsapp_bookings_url(phone),
         button_text="My Bookings",
         footer_text="Upcoming & past ENTRY PASSES",
@@ -1095,6 +1140,42 @@ def _handle_venue_scope(
     return _send_booking_link(db=db, phone=phone, venue=venue)
 
 
+def _handle_category_selection(
+    db: Session, phone: str, venue: Venue, raw_category: str
+) -> str:
+    """Send exactly one fresh booking CTA for a chosen category.
+
+    This path never re-emits the venue greeting buttons, the View Categories
+    list or the numbered SELECT_CATEGORY fallback.
+    """
+    categories = active_categories(db=db, venue=venue)
+    chosen = _match_category(raw_category, categories)
+    if chosen is None:
+        text = "Please tap one of the categories shown for this venue."
+        send_whatsapp_text(phone=phone, text=text)
+        return text
+    if not active_facilities_for_category(db=db, venue=venue, category=chosen):
+        text = f"No active units are available in {chosen}."
+        send_whatsapp_text(phone=phone, text=text)
+        return text
+    _forget_selection(phone)
+    _scope_venue(phone, venue)
+    return _send_booking_link(db=db, phone=phone, venue=venue, category=chosen)
+
+
+def _scoped_category_link(db: Session, phone: str, raw_reply: str) -> str | None:
+    """Resolve a category reply against the venue this sender last opened."""
+    venue_id = current_venue_id(phone)
+    if venue_id is None:
+        return None
+    venue = _active_venue_by_id(db, venue_id)
+    if venue is None:
+        return None
+    if _match_category(raw_reply, active_categories(db=db, venue=venue)) is None:
+        return None
+    return _handle_category_selection(db=db, phone=phone, venue=venue, raw_category=raw_reply)
+
+
 def _candidate_venue_codes(message_text: str) -> list[str]:
     """Words that could be a Venue Code, excluding normal menu phrasing."""
     return [
@@ -1112,7 +1193,9 @@ def _owns_booking(db: Session, phone: str, booking: Booking) -> bool:
     return user is not None and user.phone in variants
 
 
-def _handle_callback(db: Session, phone: str, callback_id: str) -> str:
+def _handle_callback(
+    db: Session, phone: str, callback_id: str, interactive_title: str | None = None
+) -> str:
     if callback_id == "MENU_PASSES":
         return _send_passes_menu(db, phone)
     if callback_id == "BOOK_PAST_VENUES":
@@ -1153,7 +1236,11 @@ def _handle_callback(db: Session, phone: str, callback_id: str) -> str:
                 venue_id = -1
             venue = _active_venue_by_id(db, venue_id)
             if venue is not None:
-                return _handle_venue_scope(db, phone, venue, category=parts[2])
+                # Meta sometimes sends the visible title instead of a clean ID.
+                raw_category = interactive_title or parts[2]
+                return _handle_category_selection(
+                    db=db, phone=phone, venue=venue, raw_category=raw_category
+                )
     return _send_returning_menu(phone)
 
 
@@ -1168,7 +1255,7 @@ def _handle_selection_reply(db: Session, phone: str, message_text: str) -> str |
         return None
     if session.step == SELECT_CATEGORY_MARKER:
         categories = active_categories(db=db, venue=venue)
-        chosen = _choose_reply(message_text, categories)
+        chosen = _match_category(message_text, categories)
         if chosen is None:
             return None
         facilities = active_facilities_for_category(db=db, venue=venue, category=chosen)
@@ -1203,23 +1290,34 @@ def handle_incoming_whatsapp_message(
     sender_phone: str,
     message_text: str,
     button_id: str | None = None,
+    interactive_title: str | None = None,
 ) -> str:
     """Route one inbound WhatsApp message with strict venue-code isolation."""
     sender_phone = normalize_phone(sender_phone)
-    if button_id:
-        return _handle_callback(db, sender_phone, button_id)
-
     text = (message_text or "").strip()
-    selection_reply = _handle_selection_reply(db, sender_phone, text)
+    category_reply = interactive_title or text
+
+    if button_id and button_id.startswith("CAT:"):
+        return _handle_callback(db, sender_phone, button_id, interactive_title)
+
+    # A button/list reply may arrive with a readable title but no CAT id. Resolve
+    # it against the active venue menu and send a single CTA, never three bubbles.
+    selection_reply = _handle_selection_reply(db, sender_phone, category_reply)
     if selection_reply is not None:
         return selection_reply
+    scoped_link = _scoped_category_link(db, sender_phone, category_reply)
+    if scoped_link is not None:
+        return scoped_link
 
-    for token in _candidate_venue_codes(text):
+    if button_id:
+        return _handle_callback(db, sender_phone, button_id, interactive_title)
+
+    for token in _candidate_venue_codes(_first_line(text) or text):
         venue = _active_venue_by_code(db, token)
         if venue is not None:
             return _handle_venue_scope(db, sender_phone, venue)
 
-    if _candidate_venue_codes(text):
+    if _candidate_venue_codes(_first_line(text) or text):
         # Invalid code: offer history shortcuts first, keep the error text last.
         if _has_history(db, sender_phone):
             _send_interactive_payload(

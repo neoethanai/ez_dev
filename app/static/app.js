@@ -165,7 +165,12 @@
       /* An authenticated request with an expired token must not leave a stale
        * shell behind. Clear the cached identity and restart at /login with a
        * safe return path so the user resumes where they left off. */
-      if (response.status === 401 && token && headers.Authorization) {
+      if (
+        response.status === 401 &&
+        token &&
+        headers.Authorization &&
+        opts.authRedirect !== false
+      ) {
         clearSession();
         if (window.location.pathname !== '/login') {
           var returnTo = window.location.pathname + window.location.search;
