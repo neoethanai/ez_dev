@@ -197,9 +197,12 @@ def test_brand_new_user_is_prompted_for_venue_code_without_leaking_venues(
 
     _post_text(client, "+919000000001", "Hi")
 
-    texts = [text for _, text in state["texts"]]
-    assert any("Venue Code" in text and "QR standee" in text for text in texts)
-    assert not any("Hidden Arena" in text for text in texts)
+    # One crisp bubble: no extra text mirror, just the prompt with Need Help.
+    assert state["texts"] == []
+    assert len(state["payloads"]) == 1
+    interactive = state["payloads"][0]["interactive"]
+    assert "Venue Code" in interactive["body"]["text"]
+    assert "QR standee" in interactive["body"]["text"]
     assert not any("Hidden Arena" in json.dumps(payload) for payload in state["payloads"])
     buttons = _buttons(state["payloads"])
     assert len(buttons) <= 3
@@ -221,23 +224,71 @@ def test_venue_code_scopes_session_to_that_venue_categories_and_passes(
     _post_text(client, phone, "Hi SHAKTI01")
 
     assert whatsapp_service.current_venue_id(phone) == venue_id
-    bodies = [payload["interactive"]["body"]["text"] for payload in state["payloads"]]
-    assert any("Welcome to Shakti Club!" in body for body in bodies)
-    texts = [text for _, text in state["texts"]]
-    assert not any("Unvisited Venue" in text for text in texts)
+    # Three categories must be exactly one list bubble: no buttons, no raw
+    # SELECT_CATEGORY text, no separate "View Categories" list.
+    assert state["texts"] == []
+    assert len(state["payloads"]) == 1
+    interactive = state["payloads"][0]["interactive"]
+    assert interactive["type"] == "list"
+    assert interactive["body"]["text"] == (
+        "Welcome to Shakti Club! Tap below to choose a category 👇"
+    )
+    assert interactive["action"]["button"] == "Choose Category"
+    assert _buttons(state["payloads"]) == []
     assert not any("Unvisited Venue" in json.dumps(payload) for payload in state["payloads"])
 
-    buttons = _buttons(state["payloads"])
-    assert {"Book Badminton", "Book Pool", "My Passes & Refunds"}.issubset(
-        {button["title"] for button in buttons}
-    )
-    assert all(len(button["title"]) <= 20 for button in buttons)
-    category_rows = _rows(_lists(state["payloads"])[0])
+    category_rows = _rows(interactive)
     assert [row["title"] for row in category_rows] == [
-        "Book Badminton", "Book Pool", "Book Turf"
+        "Book Badminton", "Book Pool", "Book Turf", "My Passes & Refunds"
     ]
+    assert category_rows[0]["id"].startswith(f"CAT:{venue_id}:")
+    assert category_rows[-1]["id"] == "MENU_PASSES"
     assert all(len(row["title"]) <= 24 for row in category_rows)
     assert all("Unvisited Venue" not in row["title"] for row in category_rows)
+
+
+def test_two_category_venue_sends_one_button_bubble(
+    client: TestClient, monkeypatch: Any
+) -> None:
+    state = _capture(monkeypatch)
+    with TestingSessionLocal() as db:
+        venue = _seed_venue(db, "Duo Club", "DUO0001", 21, ("Pool", "Turf"))
+        db.commit()
+        venue_id = venue.id
+
+    _post_text(client, "+919000000021", "Hi DUO0001")
+
+    assert state["texts"] == []
+    assert len(state["payloads"]) == 1
+    interactive = state["payloads"][0]["interactive"]
+    assert interactive["type"] == "button"
+    assert interactive["body"]["text"] == "Welcome to Duo Club! Tap a category to book 👇"
+    assert [button["title"] for button in _buttons(state["payloads"])] == [
+        "Book Pool", "Book Turf", "My Passes & Refunds"
+    ]
+    assert [button["id"] for button in _buttons(state["payloads"])] == [
+        f"CAT:{venue_id}:Pool", f"CAT:{venue_id}:Turf", "MENU_PASSES"
+    ]
+    assert all(len(button["title"]) <= 20 for button in _buttons(state["payloads"]))
+
+
+def test_offline_mode_sends_one_numbered_category_text(
+    client: TestClient, monkeypatch: Any
+) -> None:
+    state = _capture(monkeypatch)
+    # No live sender: the raw numbered text is the documented fallback.
+    monkeypatch.setattr(settings, "WHATSAPP_ACCESS_TOKEN", "")
+    with TestingSessionLocal() as db:
+        _seed_venue(db, "Offline Club", "OFF0001", 22, ("Pool", "Turf", "Badminton"))
+        db.commit()
+
+    _post_text(client, "+919000000022", "Hi OFF0001")
+
+    assert state["payloads"] == []
+    assert len(state["texts"]) == 1
+    text = state["texts"][0][1]
+    assert "SELECT_CATEGORY" in text
+    assert "1. Badminton" in text and "3. Turf" in text
 
 
 def test_returning_user_with_seven_plus_venues_gets_capped_menus(
@@ -284,18 +335,20 @@ def test_returning_user_with_seven_plus_venues_gets_capped_menus(
     assert "Never Visited" not in json.dumps(venue_lists[-1])
 
     _post_button(client, CUSTOMER_PHONE, "MENU_PASSES")
+    # One bubble: passes plus the My Bookings row inside the same list.
+    assert state["payloads"][-1]["interactive"]["type"] == "list"
     pass_lists = _lists(state["payloads"])
     pass_rows = _rows(pass_lists[-1])
-    assert len(pass_rows) == 8
+    assert len(pass_rows) == 9
     assert len(pass_rows) <= 10
     assert all(len(row["title"]) <= 24 for row in pass_rows)
     assert "BK0001" in pass_rows[0]["title"]
+    assert pass_rows[-1]["id"] == "MY_BOOKINGS"
     assert len(pass_lists[-1]["action"]["sections"]) == 2
     assert "/my-bookings" not in pass_lists[-1]["body"]["text"]
-    history_cta = state["payloads"][-1]["interactive"]
-    assert history_cta["type"] == "cta_url"
-    history_url = history_cta["action"]["parameters"]["url"]
-    assert "/my-bookings?source=whatsapp&wa_token=" in history_url
+    assert "/my-bookings?source=whatsapp&wa_token=" in (
+        whatsapp_service.build_whatsapp_bookings_url(CUSTOMER_PHONE)
+    )
 
     _post_button(client, CUSTOMER_PHONE, "PASS:BK0001")
     cta = state["payloads"][-1]["interactive"]
@@ -428,7 +481,11 @@ def test_refund_keyword_opens_passes_and_invalid_code_offers_history(
     state["payloads"].clear()
     _post_text(client, phone, "Hi NOSUCHCODE")
 
-    assert state["texts"][-1][1] == whatsapp_service.INVALID_VENUE_REPLY
+    # One bubble: the exact error text plus the history shortcuts as buttons.
+    assert state["texts"] == []
+    assert len(state["payloads"]) == 1
+    interactive = state["payloads"][0]["interactive"]
+    assert interactive["body"]["text"] == whatsapp_service.INVALID_VENUE_REPLY
     assert "We couldn't find that Venue Code" in whatsapp_service.INVALID_VENUE_REPLY
     assert {button["id"] for button in _buttons(state["payloads"])} == {
         "MENU_PASSES", "BOOK_PAST_VENUES"

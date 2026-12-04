@@ -1017,8 +1017,11 @@ def _send_passes_menu(db: Session, phone: str) -> str:
         return text
     if len(bookings) == 1:
         return _send_ticket_cta(db, phone, bookings[0])
+    # One bubble only: passes plus a My Bookings row in the same list, no raw URL.
+    # Meta caps a list at ten rows, so show nine passes and reserve the last row.
+    visible = bookings[: _MAX_LIST_ROWS * 2 - 1]
     rows: list[tuple[str, str, str]] = []
-    for booking in bookings:
+    for booking in visible:
         venue = db.get(Venue, booking.venue_id)
         venue_name = venue.name if venue is not None else "Venue"
         rows.append(
@@ -1028,8 +1031,6 @@ def _send_passes_menu(db: Session, phone: str) -> str:
                 _pass_row_description(booking),
             )
         )
-    # The whole history stays behind one button: no raw URL in the body, and
-    # each user action produces exactly one bubble.
     rows.append(("MY_BOOKINGS", "My Bookings", "All upcoming & past passes"))
     # Meta allows five rows per section, ten rows in total: split into two.
     sections = [
@@ -1047,19 +1048,6 @@ def _send_passes_menu(db: Session, phone: str) -> str:
             button_title="View Passes",
             footer="Tap a pass for its ENTRY PASS",
         )
-    )
-    return body_text
-
-
-def _send_my_bookings_cta(phone: str) -> str:
-    """Send the phone-scoped full-history CTA as a single reply bubble."""
-    body_text = "See every pass in one place, including older bookings."
-    send_whatsapp_ticket_cta(
-        phone=phone,
-        body_text=body_text,
-        url=build_whatsapp_bookings_url(phone),
-        button_text="My Bookings",
-        footer_text="Upcoming & past ENTRY PASSES",
     )
     return body_text
 
@@ -1088,37 +1076,55 @@ def _send_past_venues_menu(db: Session, phone: str) -> str:
     return body_text
 
 
-def _send_venue_menu(phone: str, venue: Venue, categories: list[str]) -> None:
-    """Category buttons/list for one venue only, always with a passes escape hatch."""
+def _send_venue_menu(phone: str, venue: Venue, categories: list[str]) -> str:
+    """Send exactly ONE venue menu bubble, never a stacked burst.
+
+    Two categories fit as reply buttons; three or more become one native list.
+    The raw numbered ``SELECT_CATEGORY`` text is only a fallback for an offline
+    dev box or a rejected Cloud API interactive send.
+    """
     greeting = f"Welcome to {venue.name}!"
-    buttons: list[tuple[str, str]] = [
-        (f"CAT:{venue.id}:{category}", f"Book {category}")
-        for category in categories[:2]
-    ]
-    buttons.append(("MENU_PASSES", "My Passes & Refunds"))
-    _send_interactive_payload(
-        build_reply_buttons_payload(
-            phone,
-            f"{greeting} What would you like to do?",
-            buttons,
-            footer=f"Booking at {venue.name}",
+    if not categories:
+        return ""
+    if _offline_interactive():
+        return _send_category_prompt_fallback(
+            phone=phone, venue=venue, categories=categories, note=greeting
         )
-    )
-    if len(categories) > 2:
-        rows = [
-            (f"CAT:{venue.id}:{category}", f"Book {category}", venue.name)
-            for category in categories[:_MAX_LIST_ROWS]
+    if len(categories) <= 2:
+        body_text = f"{greeting} Tap a category to book 👇"
+        buttons: list[tuple[str, str]] = [
+            (f"CAT:{venue.id}:{category}", f"Book {category}")
+            for category in categories
         ]
-        _send_interactive_payload(
+        buttons.append(("MENU_PASSES", "My Passes & Refunds"))
+        result = _send_interactive_payload(
+            build_reply_buttons_payload(
+                phone,
+                body_text,
+                buttons,
+                footer=f"Booking at {venue.name}",
+            )
+        )
+    else:
+        body_text = f"{greeting} Tap below to choose a category 👇"
+        rows: list[tuple[str, str, str]] = [
+            (f"CAT:{venue.id}:{category}", f"Book {category}", venue.name)
+            for category in categories[: _MAX_LIST_ROWS * 2 - 1]
+        ]
+        rows.append(("MENU_PASSES", "My Passes & Refunds", "Your passes & refunds"))
+        result = _send_interactive_payload(
             build_list_payload(
                 phone,
-                f"{greeting} Choose a category:",
+                body_text,
                 rows,
                 section_title="Categories",
-                button_title="View Categories",
+                button_title="Choose Category",
                 footer=f"Only {venue.name} categories are shown",
             )
         )
+    if _interactive_failed(result):
+        return _send_category_prompt_fallback(phone=phone, venue=venue, categories=categories)
+    return body_text
 
 
 def _handle_venue_scope(
@@ -1128,14 +1134,14 @@ def _handle_venue_scope(
     _forget_selection(phone)
     _scope_venue(phone, venue)
     categories = active_categories(db=db, venue=venue)
-    _send_venue_menu(phone, venue, categories)
     if category and category in categories:
         return _send_booking_link(db=db, phone=phone, venue=venue, category=category)
     if len(categories) >= 2:
+        # Keep numbered replies working, but never send a second bubble after the menu.
         _SELECTION_SESSIONS[_selection_key(phone, venue.venue_code)] = _SelectionSession(
             venue_code=venue.venue_code, last_venue_id=venue.id
         )
-        return _send_category_prompt(phone=phone, venue=venue, categories=categories)
+        return _send_venue_menu(phone, venue, categories)
     # Zero or one category keeps the legacy one-step booking link flow intact.
     return _send_booking_link(db=db, phone=phone, venue=venue)
 
@@ -1260,12 +1266,9 @@ def _handle_selection_reply(db: Session, phone: str, message_text: str) -> str |
             return None
         facilities = active_facilities_for_category(db=db, venue=venue, category=chosen)
         if not facilities:
-            return _send_category_prompt(
-                phone=phone,
-                venue=venue,
-                categories=categories,
-                note=f"No active units are available in {chosen}.",
-            )
+            text = f"No active units are available in {chosen}."
+            send_whatsapp_text(phone=phone, text=text)
+            return text
         _forget_selection(phone)
         return _send_booking_link(db=db, phone=phone, venue=venue, category=chosen)
     category = session.category or ""
@@ -1318,18 +1321,19 @@ def handle_incoming_whatsapp_message(
             return _handle_venue_scope(db, sender_phone, venue)
 
     if _candidate_venue_codes(_first_line(text) or text):
-        # Invalid code: offer history shortcuts first, keep the error text last.
+        # Invalid code: one bubble carrying the exact error plus history shortcuts.
         if _has_history(db, sender_phone):
             _send_interactive_payload(
                 build_reply_buttons_payload(
                     sender_phone,
-                    "Let's get you back on track.",
+                    INVALID_VENUE_REPLY,
                     [
                         ("MENU_PASSES", "My Passes & Refunds"),
                         ("BOOK_PAST_VENUES", "Book Past Venue"),
                     ],
                 )
             )
+            return INVALID_VENUE_REPLY
         send_whatsapp_text(phone=sender_phone, text=INVALID_VENUE_REPLY)
         return INVALID_VENUE_REPLY
 

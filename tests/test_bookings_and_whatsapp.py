@@ -837,6 +837,8 @@ def test_whatsapp_passes_menu_and_my_bookings_zero_login(
     with TestingSessionLocal() as db:
         whatsapp_service._send_passes_menu(db, customer_phone)
 
+    # Exactly one bubble: passes plus a My Bookings row in the same list.
+    assert len(payloads) == 1
     list_interactive = payloads[0]["interactive"]
     assert list_interactive["type"] == "list"
     rows = [
@@ -844,14 +846,13 @@ def test_whatsapp_passes_menu_and_my_bookings_zero_login(
         for section in list_interactive["action"]["sections"]
         for row in section["rows"]
     ]
-    assert len(rows) == 2
+    assert len(rows) == 3
+    assert rows[-1]["id"] == "MY_BOOKINGS"
     assert all(len(row["title"]) <= 24 for row in rows)
     assert all(len(row["description"]) <= 72 for row in rows)
     assert "http" not in list_interactive["body"]["text"]
 
-    cta = _last_cta_payload(payloads)["interactive"]
-    assert cta["action"]["parameters"]["display_text"] == "My Bookings"
-    history_url = cta["action"]["parameters"]["url"]
+    history_url = whatsapp_service.build_whatsapp_bookings_url(customer_phone)
     expected_base = (settings.PUBLIC_BASE_URL or settings.FRONTEND_BASE_URL).rstrip("/")
     assert history_url.startswith(f"{expected_base}/my-bookings?source=whatsapp&wa_token=")
     token = _token_from_url(history_url)
