@@ -1,7 +1,9 @@
 from io import BytesIO
 from pathlib import Path
+from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qs, urlparse
+from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -62,6 +64,22 @@ def _bulk(
     return list(response.json())
 
 
+def _add_slot(client: TestClient, token: str, facility_id: int) -> int:
+    """Seed one upcoming open slot so the unit is visible to customers."""
+    slot_date = datetime.now(ZoneInfo("Asia/Kolkata")).date() + timedelta(days=1)
+    response = client.post(
+        f"/facilities/{facility_id}/slots",
+        json={
+            "slot_date": slot_date.isoformat(),
+            "start_time": "09:00",
+            "end_time": "10:00",
+        },
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert response.status_code == 201, response.text
+    return int(response.json()["id"])
+
+
 def _send_wa(client: TestClient, phone: str, message: str) -> None:
     response = client.post(
         "/webhooks/whatsapp",
@@ -119,6 +137,8 @@ def test_bulk_units_and_onboarding_fields_reach_public_venue(client: TestClient)
     assert all(item["category"] == "Badminton" for item in created)
     assert all(item["price_per_slot_paise"] == 50000 for item in created)
     assert all(item["slot_duration_minutes"] == 45 for item in created)
+    for unit in created:
+        _add_slot(client, token, int(unit["id"]))
 
     patch = client.patch(
         f"/venues/{venue['id']}",
@@ -208,8 +228,10 @@ def test_whatsapp_category_link_and_legacy_single_step(
 
     token = _register(client, "+919910000203")
     venue = _create_active_venue(client, token, "Multi Category Club")
-    _bulk(client, token, venue["id"], "Badminton", "Court")
-    _bulk(client, token, venue["id"], "Table Tennis", "Table")
+    for unit in _bulk(client, token, venue["id"], "Badminton", "Court"):
+        _add_slot(client, token, int(unit["id"]))
+    for unit in _bulk(client, token, venue["id"], "Table Tennis", "Table"):
+        _add_slot(client, token, int(unit["id"]))
 
     phone = "919810000301"
     _send_wa(client, phone, f"HI {venue['venue_code']}")
@@ -227,7 +249,8 @@ def test_whatsapp_category_link_and_legacy_single_step(
     assert "date" in cta_bodies[-1] and "cart" in cta_bodies[-1]
 
     legacy = _create_active_venue(client, token, "Single Category Club")
-    _bulk(client, token, legacy["id"], "Badminton", "Court")
+    for unit in _bulk(client, token, legacy["id"], "Badminton", "Court"):
+        _add_slot(client, token, int(unit["id"]))
     texts.clear()
     cta_urls.clear()
     cta_bodies.clear()
@@ -246,4 +269,4 @@ def test_public_terms_and_login_pages_are_served(client: TestClient) -> None:
     login = client.get("/login")
     assert login.status_code == 200, login.text
     assert "Login / Register" in login.text
-    assert "app.js?v=45" in login.text
+    assert "app.js?v=46" in login.text

@@ -8,7 +8,7 @@ from app.core.database import get_db
 from app.core.security import get_current_user
 from app.models.user import User
 from app.models.venue import Facility, Venue
-from app.schemas.cart import AvailabilityGridOut
+from app.schemas.cart import AvailabilityGridOut, NextAvailableDateOut
 from app.schemas.payment import OwnerPaymentVerifyIn, PaymentVerificationOut
 from app.schemas.pricing import OwnerPricingInfoOut, PublicPricingOut
 from app.schemas.venue import (
@@ -273,6 +273,22 @@ def availability_grid(
     """Time-first booking grid: every unit's slots and exact price for one date."""
     return venue_service.get_availability_grid(
         db=db, venue_slug=venue_slug, slot_date=date, category=category
+    )
+
+
+@api_v1_router.get(
+    "/public/venues/{venue_slug}/next-available",
+    response_model=NextAvailableDateOut,
+)
+def next_available_date(
+    venue_slug: str,
+    category: str | None = None,
+    facility_id: int | None = None,
+    db: Session = Depends(get_db),
+) -> NextAvailableDateOut:
+    """Earliest bookable date so the booking page never lands on a dead day."""
+    return venue_service.get_next_available_date(
+        db=db, venue_slug=venue_slug, category=category, facility_id=facility_id
     )
 
 

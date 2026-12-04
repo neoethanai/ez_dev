@@ -1,4 +1,6 @@
+from datetime import datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
 
@@ -68,6 +70,30 @@ def test_whatsapp_finds_venue_code_anywhere_in_message(
 ) -> None:
     token = _register(client, "+917000000063", "owner")
     venue = _create_active_venue(client, token, "Standee Venue", "Pune")
+    headers = {"Authorization": f"Bearer {token}"}
+    facility = client.post(
+        f"/venues/{venue['id']}/facilities",
+        json={
+            "name": "Standee Court",
+            "sport_or_category": "Badminton",
+            "is_paid_booking": True,
+            "price_per_slot_paise": 40000,
+            "slot_duration_minutes": 60,
+        },
+        headers=headers,
+    )
+    assert facility.status_code == 201, facility.text
+    slot_date = datetime.now(ZoneInfo("Asia/Kolkata")).date() + timedelta(days=1)
+    slot = client.post(
+        f"/facilities/{facility.json()['id']}/slots",
+        json={
+            "slot_date": slot_date.isoformat(),
+            "start_time": "09:00",
+            "end_time": "10:00",
+        },
+        headers=headers,
+    )
+    assert slot.status_code == 201, slot.text
     captured: dict[str, Any] = {}
 
     def fake_cta(

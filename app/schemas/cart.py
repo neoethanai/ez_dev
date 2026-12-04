@@ -1,4 +1,7 @@
+from __future__ import annotations
+
 from datetime import date, time
+from datetime import date as date_type
 
 from pydantic import BaseModel, Field
 
@@ -32,6 +35,12 @@ class AvailabilityGridOut(BaseModel):
     venue_name: str
     slot_date: date
     categories: list[AvailabilityCategoryOut]
+
+
+class NextAvailableDateOut(BaseModel):
+    venue_code: str
+    category: str | None = None
+    date: date_type | None = None
 
 
 class CartItemIn(BaseModel):

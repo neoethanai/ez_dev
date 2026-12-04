@@ -2,6 +2,7 @@ import json
 from datetime import date, datetime, time, timedelta
 from typing import Any
 from urllib.parse import parse_qs, urlparse
+from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
 
@@ -110,15 +111,26 @@ def _seed_venue(
     )
     db.add(venue)
     db.flush()
+    open_date = datetime.now(ZoneInfo("Asia/Kolkata")).date() + timedelta(days=1)
     for category in categories:
+        facility = Facility(
+            venue_id=venue.id,
+            name=f"{category} 1",
+            sport_or_category=category,
+            category=category,
+            is_paid_booking=True,
+            price_per_slot_paise=30000,
+        )
+        db.add(facility)
+        db.flush()
+        # Public menus only expose categories with a real upcoming open slot.
         db.add(
-            Facility(
-                venue_id=venue.id,
-                name=f"{category} 1",
-                sport_or_category=category,
-                category=category,
-                is_paid_booking=True,
-                price_per_slot_paise=30000,
+            Slot(
+                facility_id=facility.id,
+                slot_date=open_date,
+                start_time=time(10, 0),
+                end_time=time(11, 0),
+                status="available",
             )
         )
     db.flush()
@@ -289,6 +301,27 @@ def test_offline_mode_sends_one_numbered_category_text(
     text = state["texts"][0][1]
     assert "SELECT_CATEGORY" in text
     assert "1. Badminton" in text and "3. Turf" in text
+
+
+def test_venue_with_no_open_slots_sends_crisp_message(
+    client: TestClient, monkeypatch: Any
+) -> None:
+    """A fully booked venue never sends a dead Click Here booking link."""
+    state = _capture(monkeypatch)
+    with TestingSessionLocal() as db:
+        _seed_venue(db, "Full House", "FULL0001", 23, ("Pool", "Turf"))
+        db.query(Slot).delete()
+        db.commit()
+
+    _post_text(client, "+919000000023", "Hi FULL0001")
+
+    assert state["payloads"] == []
+    assert state["texts"] == [
+        (
+            "+919000000023",
+            "No slots are currently open at Full House. Reply Hi to check other venues.",
+        )
+    ]
 
 
 def test_returning_user_with_seven_plus_venues_gets_capped_menus(

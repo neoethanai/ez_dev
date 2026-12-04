@@ -285,6 +285,11 @@ def test_paid_whatsapp_booking_confirms_after_mock_payment(
 def test_meta_webhook_verification_and_hi_venue_code(client: TestClient, monkeypatch: Any) -> None:
     owner_token = _register(client, "+916666660005", "owner")
     venue = _create_active_venue(client, owner_token, "Webhook Venue")
+    # Public booking CTAs only appear while a unit still has an open slot.
+    webhook_facility = _create_facility(
+        client, owner_token, venue["id"], "Webhook Court", is_paid_booking=True, price_per_slot_paise=50000
+    )
+    _create_slot(client, owner_token, webhook_facility)
 
     verify = client.get(
         "/webhooks/whatsapp",
@@ -860,7 +865,7 @@ def test_whatsapp_passes_menu_and_my_bookings_zero_login(
     page = client.get("/my-bookings", params={"source": "whatsapp", "wa_token": token})
     assert page.status_code == 200, page.text
     assert "My Bookings" in page.text
-    assert "app.js?v=45" in page.text
+    assert "app.js?v=46" in page.text
 
     passes = client.get("/api/v1/public/whatsapp-passes", params={"wa_token": token})
     assert passes.status_code == 200, passes.text

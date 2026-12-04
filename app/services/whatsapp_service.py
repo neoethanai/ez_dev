@@ -23,6 +23,7 @@ from app.models.booking import Booking
 from app.models.user import User
 from app.models.venue import Facility, Venue
 from app.models.whatsapp_link import WhatsAppLinkUse
+from app.services import availability_service
 
 logger = logging.getLogger(__name__)
 
@@ -660,12 +661,18 @@ def _interactive_failed(result: dict[str, Any]) -> bool:
 
 
 def active_categories(db: Session, venue: Venue) -> list[str]:
-    """Distinct non-empty categories among this venue's active facilities."""
+    """Categories that still have at least one upcoming open slot."""
+    live_facility_ids = availability_service.facility_ids_with_upcoming_slots(
+        db=db, venue_ids=[venue.id]
+    )
+    if not live_facility_ids:
+        return []
     rows = db.execute(
         select(Facility.category)
         .where(
             Facility.venue_id == venue.id,
             Facility.is_active.is_(True),
+            Facility.id.in_(live_facility_ids),
             Facility.category.is_not(None),
             func.trim(Facility.category) != "",
         )
@@ -675,12 +682,18 @@ def active_categories(db: Session, venue: Venue) -> list[str]:
 
 
 def active_facilities_for_category(db: Session, venue: Venue, category: str) -> list[Facility]:
-    """Active units belonging to one category, ordered for numbered replies."""
+    """Bookable units in one category, ordered for numbered replies."""
+    live_facility_ids = availability_service.facility_ids_with_upcoming_slots(
+        db=db, venue_ids=[venue.id]
+    )
+    if not live_facility_ids:
+        return []
     rows = db.execute(
         select(Facility)
         .where(
             Facility.venue_id == venue.id,
             Facility.is_active.is_(True),
+            Facility.id.in_(live_facility_ids),
             func.lower(func.trim(Facility.category)) == category.strip().lower(),
         )
         .order_by(Facility.id)
@@ -772,9 +785,16 @@ def _format_rupees(paise: int) -> str:
 def _starting_price_label(
     db: Session, venue: Venue, category: str | None = None
 ) -> str:
-    """Lowest paid price (or a free note) among the active units in scope."""
+    """Lowest paid price (or a free note) among the bookable units in scope."""
+    live_facility_ids = availability_service.facility_ids_with_upcoming_slots(
+        db=db, venue_ids=[venue.id]
+    )
+    if not live_facility_ids:
+        return ""
     query = select(Facility).where(
-        Facility.venue_id == venue.id, Facility.is_active.is_(True)
+        Facility.venue_id == venue.id,
+        Facility.is_active.is_(True),
+        Facility.id.in_(live_facility_ids),
     )
     if category and category.strip():
         query = query.where(
@@ -1127,12 +1147,24 @@ def _send_venue_menu(phone: str, venue: Venue, categories: list[str]) -> str:
     return body_text
 
 
+def _send_no_open_slots(phone: str, venue: Venue) -> str:
+    """Crisp dead-end reply instead of a booking CTA when nothing is bookable."""
+    text = (
+        f"No slots are currently open at {venue.name}. "
+        "Reply Hi to check other venues."
+    )
+    send_whatsapp_text(phone=phone, text=text)
+    return text
+
+
 def _handle_venue_scope(
     db: Session, phone: str, venue: Venue, category: str | None = None
 ) -> str:
     """Scope all follow-up state to one venue and show only that venue's menu."""
     _forget_selection(phone)
     _scope_venue(phone, venue)
+    if not availability_service.venue_has_upcoming_slots(db=db, venue_id=venue.id):
+        return _send_no_open_slots(phone=phone, venue=venue)
     categories = active_categories(db=db, venue=venue)
     if category and category in categories:
         return _send_booking_link(db=db, phone=phone, venue=venue, category=category)
@@ -1154,6 +1186,8 @@ def _handle_category_selection(
     This path never re-emits the venue greeting buttons, the View Categories
     list or the numbered SELECT_CATEGORY fallback.
     """
+    if not availability_service.venue_has_upcoming_slots(db=db, venue_id=venue.id):
+        return _send_no_open_slots(phone=phone, venue=venue)
     categories = active_categories(db=db, venue=venue)
     chosen = _match_category(raw_category, categories)
     if chosen is None:

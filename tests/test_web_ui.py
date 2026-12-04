@@ -1,4 +1,6 @@
+from datetime import datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
 
@@ -111,6 +113,18 @@ def test_public_venue_code_returns_active_venue_and_active_facilities(client: Te
     )
     assert active_response.status_code == 201
     active_facility_id = active_response.json()["id"]
+    # Only units with an upcoming open slot are exposed publicly.
+    slot_date = datetime.now(ZoneInfo("Asia/Kolkata")).date() + timedelta(days=1)
+    slot_response = client.post(
+        f"/facilities/{active_facility_id}/slots",
+        json={
+            "slot_date": slot_date.isoformat(),
+            "start_time": "09:00",
+            "end_time": "10:00",
+        },
+        headers=headers,
+    )
+    assert slot_response.status_code == 201, slot_response.text
 
     inactive_response = client.post(
         f"/venues/{venue['id']}/facilities",

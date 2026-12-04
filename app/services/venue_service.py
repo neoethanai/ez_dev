@@ -41,6 +41,7 @@ from app.schemas.cart import (
     AvailabilityFacilityOut,
     AvailabilityGridOut,
     AvailabilitySlotOut,
+    NextAvailableDateOut,
 )
 from app.schemas.venue import (
     FOLLOWUP_TRIGGER_KEYS,
@@ -88,7 +89,13 @@ from app.services.pricing_service import (
     support_whatsapp_url,
     venue_fee_and_quota,
 )
-from app.services import auth_service, invoice_service, staff_service, subscription_service
+from app.services import (
+    auth_service,
+    availability_service,
+    invoice_service,
+    staff_service,
+    subscription_service,
+)
 
 
 OWNER_REGISTRATION_PURPOSE = "owner_venue_registration"
@@ -681,6 +688,10 @@ def get_availability_grid(
         .where(Facility.venue_id == venue.id, Facility.is_active.is_(True))
         .order_by(Facility.id)
     ).scalars().all()
+    live_facility_ids = availability_service.facility_ids_with_upcoming_slots(
+        db=db, venue_ids=[venue.id]
+    )
+    facilities = [facility for facility in facilities if facility.id in live_facility_ids]
     wanted = (category or "").strip().casefold()
     if wanted:
         facilities = [
@@ -734,6 +745,35 @@ def get_availability_grid(
             AvailabilityCategoryOut(name=name, facilities=items)
             for name, items in sorted(grouped.items(), key=lambda entry: entry[0].casefold())
         ],
+    )
+
+
+def get_next_available_date(
+    db: Session,
+    venue_slug: str,
+    category: str | None = None,
+    facility_id: int | None = None,
+) -> NextAvailableDateOut:
+    """Earliest bookable date (IST) for a venue, category or single unit."""
+    venue = db.execute(
+        select(Venue).where(
+            func.upper(Venue.venue_code) == venue_slug.strip().upper(),
+            Venue.is_paid_active.is_(True),
+        )
+    ).scalars().first()
+    if venue is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Venue not found")
+
+    earliest = availability_service.earliest_available_date(
+        db=db,
+        venue_id=venue.id,
+        category=category,
+        facility_id=facility_id,
+    )
+    return NextAvailableDateOut(
+        venue_code=venue.venue_code,
+        category=(category or "").strip() or None,
+        date=earliest,
     )
 
 
@@ -1851,6 +1891,7 @@ def list_public_venues(
     venue_ids = [venue.id for venue in candidates]
     rows = db.execute(
         select(
+            Facility.id,
             Facility.venue_id,
             Facility.category,
             Facility.sport_or_category,
@@ -1861,9 +1902,16 @@ def list_public_venues(
         .order_by(Facility.id)
     ).all()
 
+    live_facility_ids = availability_service.facility_ids_with_upcoming_slots(
+        db=db, venue_ids=venue_ids
+    )
     categories: dict[int, list[str]] = {}
     paid_prices: dict[int, list[int]] = {}
-    for venue_id, category, sport_or_category, price_paise, is_paid in rows:
+    venues_with_open_slots: set[int] = set()
+    for facility_id, venue_id, category, sport_or_category, price_paise, is_paid in rows:
+        if int(facility_id) not in live_facility_ids:
+            continue
+        venues_with_open_slots.add(int(venue_id))
         label = _category_key(category) or _category_key(sport_or_category)
         labels = categories.setdefault(int(venue_id), [])
         if label and label.casefold() not in {item.casefold() for item in labels}:
@@ -1871,15 +1919,15 @@ def list_public_venues(
         if is_paid:
             paid_prices.setdefault(int(venue_id), []).append(max(0, int(price_paise or 0)))
 
-    venues = (
-        [
+    venues = [
+        venue for venue in candidates if venue.id in venues_with_open_slots
+    ]
+    if term:
+        venues = [
             venue
-            for venue in candidates
-            if _venue_matches_search(term or "", venue, categories.get(venue.id, []))
+            for venue in venues
+            if _venue_matches_search(term, venue, categories.get(venue.id, []))
         ]
-        if term
-        else candidates
-    )
     capped = max(1, min(MAX_PUBLIC_DISCOVERY_VENUES, int(limit)))
     return [
         PublicVenueDiscoveryOut(
@@ -1918,7 +1966,11 @@ def get_public_venue_by_code(db: Session, venue_code: str) -> tuple[Venue, list[
         .where(Facility.venue_id == venue.id, Facility.is_active.is_(True))
         .order_by(Facility.id)
     ).scalars().all()
-    return venue, list(facilities)
+    # A unit with zero upcoming open slots is invisible to customers.
+    live_facility_ids = availability_service.facility_ids_with_upcoming_slots(
+        db=db, venue_ids=[venue.id]
+    )
+    return venue, [facility for facility in facilities if facility.id in live_facility_ids]
 
 
 def _whatsapp_digits(phone: str | None) -> str:

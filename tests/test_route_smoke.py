@@ -2,7 +2,9 @@
 
 import re
 from dataclasses import dataclass
+from datetime import datetime, time, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
 
@@ -549,6 +551,7 @@ def test_public_venue_discovery_route_is_registered() -> None:
 
 def test_public_venue_discovery_filters_and_payload(client: TestClient) -> None:
     """Only paid, unsuspended venues are returned with safe card fields."""
+    from app.models.slot import Slot
     from app.models.venue import Venue
     from tests.conftest import TestingSessionLocal
 
@@ -614,6 +617,17 @@ def test_public_venue_discovery_filters_and_payload(client: TestClient) -> None:
         paused = db.get(Venue, int(suspended["id"]))
         assert paused is not None
         paused.suspension_reason = "Safety inspection"
+        # Discovery only surfaces venues with a real upcoming open slot.
+        db.add(
+            Slot(
+                facility_id=int(facility.json()["id"]),
+                slot_date=datetime.now(ZoneInfo("Asia/Kolkata")).date()
+                + timedelta(days=1),
+                start_time=time(10, 0),
+                end_time=time(11, 0),
+                status="available",
+            )
+        )
         db.commit()
 
     response = client.get("/api/v1/public/venues", params={"limit": 24})
@@ -678,7 +692,7 @@ def test_landing_page_marketing_contract(client: TestClient) -> None:
     assert 'id="discovery-form"' in html
     assert "/static/css/tokens.css" in html
     assert "/static/css/components.css" in html
-    assert "app.js?v=45" in html
+    assert "app.js?v=46" in html
 
     for industry in ("sports", "clinic", "salon", "coworking"):
         assert f'data-industry="{industry}"' in html
@@ -697,5 +711,5 @@ def test_shared_cache_bust_matches_current_app_js() -> None:
     )
     for name in pages:
         html = (STATIC_DIR / name).read_text(encoding="utf-8")
-        assert "app.js?v=45" in html, f"{name} is not on the current app.js build"
+        assert "app.js?v=46" in html, f"{name} is not on the current app.js build"
         assert "app.js?v=39" not in html, f"{name} still references the old build"

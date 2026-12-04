@@ -110,7 +110,7 @@
           <p id="category-hint" class="mt-2 hidden text-xs font-semibold text-amber-700"></p>
         </div>
 
-        <div class="mt-4 flex flex-wrap items-center gap-2">
+        <div id="date-step" class="mt-4 flex flex-wrap items-center gap-2">
           <p class="text-[10px] font-black uppercase tracking-widest text-indigo-600">Step 2 · Date</p>
           <span id="selected-date-badge" class="rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-700">Selected: —</span>
         </div>
@@ -120,10 +120,10 @@
           <button id="quick-dates-next" type="button" aria-label="Scroll dates right" aria-controls="quick-dates" class="grid h-7 w-7 shrink-0 place-items-center rounded-full border border-slate-200 bg-white text-lg leading-none text-slate-600 hover:bg-indigo-50 sm:h-8 sm:w-8">›</button>
         </div>
 
-        <p class="mt-5 text-[10px] font-black uppercase tracking-widest text-indigo-600">Step 3 · Time &amp; units</p>
+        <p id="time-step-label" class="mt-5 text-[10px] font-black uppercase tracking-widest text-indigo-600">Step 3 · Time &amp; units</p>
         <input id="slot-date" type="date" aria-label="Pick date" class="sr-only">
 
-        <div class="mt-5 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-500">
+        <div id="slot-toolbar" class="mt-5 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-500">
           <span><span class="mr-1 inline-block h-2.5 w-2.5 rounded-full bg-emerald-500"></span>Available</span>
           <span><span class="mr-1 inline-block h-2.5 w-2.5 rounded-full bg-slate-400"></span>Blocked</span>
           <span><span class="mr-1 inline-block h-2.5 w-2.5 rounded-full bg-blue-500"></span>Booked</span>
@@ -270,7 +270,7 @@
     <img id="photo-lightbox-img" src="" alt="Venue photo preview" class="rounded-xl shadow-2xl">
   </div>
 
-  <script src="/static/app.js?v=45"></script>
+  <script src="/static/app.js?v=46"></script>
   <script>
     (function () {
       var segments = location.pathname.split('/').filter(Boolean);
@@ -421,15 +421,53 @@
         }).join('');
       }
 
-      function venueCategories() {
+      function venueFacilities() {
         if (!venue || !Array.isArray(venue.facilities)) return [];
+        // The venue payload already excludes units with zero upcoming slots.
+        return venue.facilities.filter(function (facility) { return facility.is_active !== false; });
+      }
+
+      function venueCategories() {
         var labels = [];
-        venue.facilities.forEach(function (facility) {
-          if (facility.is_active === false) return;
+        venueFacilities().forEach(function (facility) {
           var label = String(facility.category || 'Other').trim() || 'Other';
           if (labels.indexOf(label) < 0) labels.push(label);
         });
         return labels.sort(function (a, b) { return a.localeCompare(b); });
+      }
+
+      async function applyEarliestDate() {
+        // Never leave a valid category on a dead day: jump to its first open date.
+        if (!activeCategory) return;
+        try {
+          var response = await EZB.api('/api/v1/public/venues/' + encodeURIComponent(venueCode) + '/next-available?category=' + encodeURIComponent(activeCategory) + (facilityFilterId ? '&facility_id=' + encodeURIComponent(facilityFilterId) : ''));
+          if (response && response.date && response.date !== slotDate.value) {
+            slotDate.value = response.date;
+            quickDatesStart = response.date;
+            quickDates.scrollLeft = 0;
+          }
+        } catch (error) {
+          // Keep the current date when the lookup fails; the grid still renders.
+        }
+        renderQuickDates();
+      }
+
+      function renderVenueEmptyState() {
+        ['category-step', 'date-step', 'quick-dates-row', 'slot-toolbar', 'time-step-label', 'time-tabs'].forEach(function (id) {
+          var element = document.getElementById(id);
+          if (element) element.classList.add('hidden');
+        });
+        categoryTabs.innerHTML = '';
+        categoryHint.classList.add('hidden');
+        categoryLockBadge.classList.add('hidden');
+        timeTabs.innerHTML = '';
+        timeGroups = [];
+        mobileBar.classList.add('hidden');
+        slotGrid.innerHTML = '<div class="col-span-full rounded-2xl border border-dashed border-indigo-300 bg-indigo-50/60 p-8 text-center">' +
+          '<p class="text-lg font-bold text-slate-900">All slots are currently booked</p>' +
+          '<p class="mt-1 text-sm text-slate-500">Please check back soon or explore other venues.</p>' +
+          '<a href="/" class="mt-4 inline-block rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700">Browse other venues</a>' +
+          '</div>';
       }
 
       function renderCategoryTabs() {
@@ -957,9 +995,13 @@
 
       function buildTimeGroups() {
         var groupsByKey = Object.create(null);
+        var liveFacilityIds = Object.create(null);
+        venueFacilities().forEach(function (facility) { liveFacilityIds[String(facility.id)] = true; });
+        var hasLiveFacilities = Object.keys(liveFacilityIds).length > 0;
         (gridData ? gridData.categories : []).forEach(function (category) {
           if (activeCategory && category.name !== activeCategory) return;
           category.facilities.forEach(function (facility) {
+            if (hasLiveFacilities && !liveFacilityIds[String(facility.id)]) return;
             if (facilityFilterId && String(facility.id) !== facilityFilterId) return;
             facility.slots.forEach(function (slot) {
               if (timeFilter !== 'all' && slotPartOfDay(slot.start_time) !== timeFilter) return;
@@ -1152,12 +1194,19 @@
         try {
           venue = await EZB.api('/venues/code/' + encodeURIComponent(venueCode));
           renderVenueHeader();
-          renderCategoryTabs();
-          if (venue.facilities.length) {
-            await loadGrid();
-          } else {
-            slotGrid.innerHTML = '<div class="col-span-full rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">No facilities available yet.</div>';
+          var facilities = venueFacilities();
+          if (facilityFilterId && !facilities.some(function (facility) { return String(facility.id) === facilityFilterId; })) {
+            // A preselected unit with no upcoming slots must never stay scoped.
+            facilityFilterId = '';
           }
+          renderCategoryTabs();
+          if (!facilities.length) {
+            renderVenueEmptyState();
+            updateSelection();
+            return;
+          }
+          if (activeCategory) await applyEarliestDate();
+          await loadGrid();
         } catch (error) {
           venueHeader.innerHTML = '<h1 class="text-xl font-bold">Venue not found</h1><p class="mt-2 text-sm text-slate-500">' + EZB.esc(error.message) + '</p>';
         }
@@ -1629,7 +1678,7 @@
         activeCategory = nextCategory;
         facilityFilterId = '';
         renderCategoryTabs();
-        loadGrid();
+        applyEarliestDate().then(loadGrid);
       });
 
       slotDate.addEventListener('change', function () {
