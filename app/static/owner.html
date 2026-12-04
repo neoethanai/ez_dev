@@ -799,7 +799,7 @@
     </form>
   </aside>
 
-  <script src="/static/app.js?v=44"></script>
+  <script src="/static/app.js?v=45"></script>
 
   <script>
   (function () {
@@ -1450,12 +1450,22 @@
       var claimed = String(b.status || '').toUpperCase() === 'PAYMENT_CLAIMED';
       var statusColor = claimed ? 'text-emerald-700' : b.status === 'confirmed' ? 'text-emerald-600' : b.status === 'CANCELLED' ? 'text-rose-600' : b.status === 'NO_SHOW' ? 'text-amber-600' : 'text-slate-600';
       var payLabel = EZB.paymentLabel(b);
-      var canCheckIn = b.status === 'confirmed' && !b.checked_in_at;
-      var canMarkPaid = b.payment_method === 'PAY_AT_VENUE' && b.payment_status === 'PENDING' && b.status !== 'CANCELLED' && b.status !== 'NO_SHOW';
+      var paid = ps === 'PAID' || b.payment_method === 'FREE';
+      var pendingAtVenue = b.payment_method === 'PAY_AT_VENUE' && !paid;
+      var checkInNeeded = (b.status === 'confirmed' || (b.status === 'pending_payment' && b.payment_method === 'PAY_AT_VENUE')) && !b.checked_in_at && !claimed;
+      var canMarkPaid = pendingAtVenue && b.status !== 'CANCELLED' && b.status !== 'NO_SHOW';
       var canClose = !claimed && b.status !== 'CANCELLED' && b.status !== 'NO_SHOW';
       var canRefund = isRefundDue(b);
       var checkoutCode = b.cart_group_code || b.booking_code;
       var refundTo = b.customer_refund_upi || b.customer_phone || '';
+      var payBadge = paid
+        ? '<span class="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">PAID</span>'
+        : pendingAtVenue
+          ? '<span class="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">COLLECT ' + money(b.amount_paise || 0) + ' AT VENUE</span>'
+          : '<span class="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-700">' + esc(payLabel) + '</span>';
+      var primaryLabel = pendingAtVenue
+        ? 'Collect ' + money(b.amount_paise || 0) + ' &amp; Check In'
+        : 'Check In';
       var refundInfo = '';
       if (canRefund) {
         refundInfo = '<div class="w-full rounded-lg ' + (ps === 'REFUND_DISPUTED' ? 'bg-amber-50 text-amber-900' : 'bg-rose-50 text-rose-900') + ' px-3 py-2 text-xs">' +
@@ -1474,24 +1484,30 @@
             (b.upi_utr ? '<p class="mt-0.5 font-mono">UTR: ' + esc(b.upi_utr) + '</p>' : '<p class="mt-0.5">UTR not provided by customer</p>') +
           '</div>'
         : '';
-      return '<div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3 py-2.5 ' + (claimed ? 'border-emerald-300 bg-emerald-50/60 ring-2 ring-emerald-200' : 'border-slate-100 bg-white') + '">' +
-        '<div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">' +
-          '<span class="rounded-md bg-slate-900 px-2 py-1 font-mono text-xs font-black tracking-wider text-white">' + esc(b.booking_code) + '</span>' +
-          '<span class="text-sm font-semibold text-slate-900">' + esc(b.customer_name || '') + '</span>' +
-          '<span class="font-mono text-xs text-slate-600">' + esc(b.customer_phone || '') + '</span>' +
-          '<span class="rounded-full px-2 py-0.5 text-[10px] font-bold ' + (payLabel === 'PAID' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700') + '">' + esc(payLabel) + '</span>' +
-          '<span class="text-[11px] font-semibold ' + statusColor + '">' + esc(b.status) + '</span>' +
-          '<span class="text-xs font-semibold text-slate-700">' + (b.amount_paise === 0 ? 'Free' : money(b.amount_paise)) + '</span>' +
+      return '<div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-2.5 py-2 ' + (claimed ? 'border-emerald-300 bg-emerald-50/60 ring-2 ring-emerald-200' : 'border-slate-100 bg-white') + '">' +
+        '<div class="min-w-0 flex-1">' +
+          '<div class="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">' +
+            '<span class="min-w-0 truncate text-[16px] font-extrabold leading-tight text-slate-900">' + esc(b.customer_name || 'Guest') + '</span>' +
+            '<span class="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[12px] font-semibold text-slate-500">' + esc(b.booking_code) + '</span>' +
+          '</div>' +
+          '<p class="mt-0.5 truncate text-sm font-bold text-indigo-800">' + EZB.timeShort(b.start_time) + ' – ' + EZB.timeShort(b.end_time) + ' · ' + esc(b.facility_name || ('Facility #' + b.facility_id)) + '</p>' +
+          '<div class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">' +
+            '<span class="font-mono text-slate-600">' + esc(b.customer_phone || '') + '</span>' +
+            payBadge +
+            '<span class="text-[11px] font-semibold ' + statusColor + '">' + esc(b.status) + '</span>' +
+            '<span class="text-[11px] text-slate-400">' + esc(b.slot_date || '') + '</span>' +
+            (b.amount_paise === 0 ? '<span class="text-[11px] font-semibold text-slate-500">Free</span>' : '') +
+          '</div>' +
         '</div>' +
-        '<div class="flex flex-wrap gap-1.5">' +
-          (claimed ? '<button data-action="approve-payment" data-venue="'+b.venue_id+'" data-code="'+esc(checkoutCode)+'" class="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white">Approve &amp; Send Pass</button>' : '') +
-          (claimed ? '<button data-action="reject-payment" data-venue="'+b.venue_id+'" data-code="'+esc(checkoutCode)+'" class="rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white">Reject &amp; Release</button>' : '') +
-          (canCheckIn ? '<button data-action="checkin" data-id="'+b.id+'" class="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white">Check In</button>' : '') +
-          (canMarkPaid ? '<button data-action="markpaid" data-id="'+b.id+'" class="rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white">Mark Paid</button>' : '') +
-          (canRefund ? '<button data-action="markrefunded" data-id="'+b.id+'" class="rounded-lg bg-rose-700 px-2.5 py-1 text-[11px] font-semibold text-white">Mark Refunded</button>' : '') +
-          (canClose ? '<button data-action="noshow" data-id="'+b.id+'" class="rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-semibold text-white">No-Show</button>' : '') +
-          (canClose ? '<button data-action="cancel" data-id="'+b.id+'" class="rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white">Cancel</button>' : '') +
-          (b.checked_in_at ? '<span class="text-[11px] text-slate-500">Checked in</span>' : '') +
+        '<div class="flex flex-wrap items-center justify-end gap-1.5">' +
+          (claimed ? '<button data-action="approve-payment" data-venue="'+b.venue_id+'" data-code="'+esc(checkoutCode)+'" class="rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-semibold text-white">Approve &amp; Send Pass</button>' : '') +
+          (claimed ? '<button data-action="reject-payment" data-venue="'+b.venue_id+'" data-code="'+esc(checkoutCode)+'" class="rounded-lg bg-rose-600 px-2.5 py-1.5 text-[11px] font-semibold text-white">Reject &amp; Release</button>' : '') +
+          (checkInNeeded ? '<button data-action="checkin" data-id="'+b.id+'" class="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700">' + primaryLabel + '</button>' : '') +
+          (canMarkPaid && !checkInNeeded ? '<button data-action="markpaid" data-id="'+b.id+'" class="rounded-lg bg-indigo-600 px-2.5 py-1.5 text-[11px] font-semibold text-white">Mark Paid</button>' : '') +
+          (canRefund ? '<button data-action="markrefunded" data-id="'+b.id+'" class="rounded-lg bg-rose-700 px-2.5 py-1.5 text-[11px] font-semibold text-white">Mark Refunded</button>' : '') +
+          (canClose ? '<button data-action="noshow" data-id="'+b.id+'" class="rounded-lg border border-amber-300 px-2 py-1 text-[11px] font-semibold text-amber-700 hover:bg-amber-50">No-Show</button>' : '') +
+          (canClose ? '<button data-action="cancel" data-id="'+b.id+'" class="rounded-lg border border-rose-300 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-50">Cancel</button>' : '') +
+          (b.checked_in_at ? '<span class="text-[11px] font-semibold text-emerald-600">Checked in</span>' : '') +
         '</div>' +
         claimDetails +
         refundInfo +

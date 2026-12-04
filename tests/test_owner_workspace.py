@@ -461,6 +461,7 @@ def test_book_html_payload_booking_visible_in_owner_today_and_all(
         "                };\n"
         "              }),\n"
         "              booking_source: source,\n"
+        "              payment_method: selectedCartPaymentMethod(),\n"
         "              wa_token: waToken || undefined,\n"
         "            })" in book_html
     )

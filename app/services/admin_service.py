@@ -428,6 +428,7 @@ def get_moderation_overview(
                     id=venue.id,
                     name=venue.name,
                     venue_code=venue.venue_code,
+                    city=getattr(venue, "city", None),
                     owner_id=venue.owner_id,
                     owner_name=owner_names.get(venue.owner_id),
                     is_paid_active=venue.is_paid_active,

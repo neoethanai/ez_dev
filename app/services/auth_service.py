@@ -155,15 +155,14 @@ def create_session_from_whatsapp(
 
     The phone number was already verified by Meta when the customer messaged us,
     so no OTP is required. Privacy notice is passive: no blocking DPDP checkbox
-    stands between a WhatsApp arrival and their booking. Once a booking has been
-    completed with this link, the same link cannot open another session.
+    stands between a WhatsApp arrival and their booking.
+
+    Exchanging the link for a session never burns it: the signed token stays
+    usable for read-only pass views and for the booking attempt that follows.
+    ``booking_service`` records the single-use nonce only when a booking is
+    actually created (or the 15-minute TTL expires).
     """
     claims = whatsapp_service.decode_whatsapp_booking_token(wa_token)
-    if whatsapp_service.is_whatsapp_booking_token_used(db, wa_token, claims):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=whatsapp_service.WHATSAPP_LINK_USED_DETAIL,
-        )
     phone = normalize_phone(str(claims["sub"]))
     user = db.execute(select(User).where(User.phone == phone)).scalars().first()
     if user is None:

@@ -1148,6 +1148,7 @@ def test_book_checkout_claim_and_owner_approval_dom(
         expect(customer_page.locator("#cart-drawer")).to_be_visible(timeout=25_000)
         customer_page.locator("#cart-customer-name").fill("E2E Checkout Customer")
         customer_page.locator("#cart-customer-phone").fill("9999999999")
+        customer_page.locator('input[name="cart-payment-method"][value="ONLINE"]').check()
         customer_page.locator("#cart-checkout").click()
 
         checkout = customer_page.locator("#payment-checkout")

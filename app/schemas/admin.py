@@ -49,6 +49,7 @@ class AdminVenueOut(BaseModel):
     id: int
     name: str
     venue_code: str
+    city: str | None = None
     owner_id: int
     owner_name: str | None
     is_paid_active: bool

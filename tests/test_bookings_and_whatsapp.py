@@ -765,10 +765,10 @@ def test_whatsapp_link_is_single_use_after_first_booking(
     assert first.status_code == 201, first.text
     group_code = first.json()["cart_group_code"]
 
-    # The link can no longer mint a session for a forwarded recipient.
+    # Exchanging the link for a read-only session never burns it, so a genuine
+    # refresh on the customer's phone still works after booking.
     replay_session = client.post("/auth/whatsapp-session", json={"wa_token": wa_token})
-    assert replay_session.status_code == 401
-    assert "already been used" in replay_session.json()["detail"]
+    assert replay_session.status_code == 200, replay_session.text
 
     # The link can no longer create a second booking, even with a valid session.
     replay_booking = client.post(
@@ -860,7 +860,7 @@ def test_whatsapp_passes_menu_and_my_bookings_zero_login(
     page = client.get("/my-bookings", params={"source": "whatsapp", "wa_token": token})
     assert page.status_code == 200, page.text
     assert "My Bookings" in page.text
-    assert "app.js?v=44" in page.text
+    assert "app.js?v=45" in page.text
 
     passes = client.get("/api/v1/public/whatsapp-passes", params={"wa_token": token})
     assert passes.status_code == 200, passes.text

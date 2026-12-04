@@ -773,6 +773,7 @@ def create_cart_booking(
 
     modes = {_facility_payment_mode(facility) for _, _, facility, _ in locked}
     any_paid = any(price > 0 for _, _, _, price in locked)
+    requested_method = (payload.payment_method or "").strip().upper() or None
     if not any_paid:
         payment_method = "FREE"
     elif "ONLINE_ONLY" in modes and "PAY_AT_VENUE" in modes:
@@ -781,6 +782,22 @@ def create_cart_booking(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Cart mixes online-only and pay-at-venue units; book them separately",
         )
+    elif requested_method == "ONLINE":
+        if modes == {"PAY_AT_VENUE"}:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="This facility only accepts pay-at-venue bookings",
+            )
+        payment_method = "ONLINE"
+    elif requested_method == "PAY_AT_VENUE":
+        if "ONLINE_ONLY" in modes:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="This facility does not accept pay-at-venue bookings",
+            )
+        payment_method = "PAY_AT_VENUE"
     elif modes == {"PAY_AT_VENUE"}:
         payment_method = "PAY_AT_VENUE"
     else:
@@ -2232,7 +2249,11 @@ def check_in_booking(db: Session, owner: User, booking_code: str) -> CheckInResp
     ).scalars().first()
     if booking is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
-    if booking.status != "confirmed":
+    unpaid_at_venue = (
+        getattr(booking, "payment_method", None) == "PAY_AT_VENUE"
+        and getattr(booking, "payment_status", None) == "PENDING"
+    )
+    if booking.status != "confirmed" and not (unpaid_at_venue and booking.status == "pending_payment"):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Booking is not confirmed",
@@ -2243,8 +2264,10 @@ def check_in_booking(db: Session, owner: User, booking_code: str) -> CheckInResp
             detail="Already Checked In",
         )
 
+    if booking.status == "pending_payment":
+        booking.status = "confirmed"
     booking.checked_in_at = utc_now()
-    if getattr(booking, "payment_method", None) == "PAY_AT_VENUE" and getattr(booking, "payment_status", None) == "PENDING":
+    if unpaid_at_venue:
         booking.payment_status = "PAID"
     db.add(booking)
     db.commit()
@@ -2693,12 +2716,17 @@ def owner_mark_refunded(
 
 def owner_check_in_booking(db: Session, owner: User, booking_id: int) -> OwnerBookingOut:
     booking, slot, user, venue = _get_owner_booking(db, owner, booking_id)
-    if booking.status != "confirmed":
+    unpaid_at_venue = (
+        booking.payment_method == "PAY_AT_VENUE" and booking.payment_status == "PENDING"
+    )
+    if booking.status != "confirmed" and not (unpaid_at_venue and booking.status == "pending_payment"):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Booking is not confirmed")
     if booking.checked_in_at is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Already Checked In")
+    if booking.status == "pending_payment":
+        booking.status = "confirmed"
     booking.checked_in_at = utc_now()
-    if booking.payment_method == "PAY_AT_VENUE" and booking.payment_status == "PENDING":
+    if unpaid_at_venue:
         booking.payment_status = "PAID"
     db.add(booking)
     db.commit()
