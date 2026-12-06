@@ -670,32 +670,22 @@ def test_public_venue_discovery_filters_and_payload(client: TestClient) -> None:
 
 
 def test_landing_page_marketing_contract(client: TestClient) -> None:
-    """The front page ships the exact marketing copy and shared design assets."""
+    """The front page ships the exact industry-neutral marketing copy and shared design assets."""
     response = client.get("/")
     assert response.status_code == 200, response.text
     html = response.text
 
-    assert (
-        "<title>EzziBook — Instant Web &amp; WhatsApp Booking for Sports, "
-        "Clinics, Salons &amp; Studios</title>" in html
-    )
-    assert "Book turfs, clinics, salons &amp; studios in seconds." in html
-    assert "Check real-time slots, pay directly to the venue" in html
-    assert "✓ Live slot availability" in html
-    assert "✓ Direct venue payment" in html
-    assert "✓ Easy reschedule &amp; refund" in html
-    assert "Search venue, locality, or enter 6-char code like VN4821" in html
+    assert "<title>EzziBook — Book venues, courts &amp; appointments in seconds</title>" in html
+    assert "Book venues, courts &amp; appointments in seconds" in html
+    assert "Instant confirmation · Digital QR Entry Pass" in html
     assert 'id="live-venues"' in html
-    assert 'id="pricing-cards"' in html
-    assert 'id="header-my-bookings"' in html
     assert 'id="venue-search"' in html
     assert 'id="discovery-form"' in html
+    assert 'href="/login?mode=owner"' in html
+    assert 'href="/my-bookings"' in html
     assert "/static/css/tokens.css" in html
     assert "/static/css/components.css" in html
     assert "app.js?v=46" in html
-
-    for industry in ("sports", "clinic", "salon", "coworking"):
-        assert f'data-industry="{industry}"' in html
 
 
 def test_shared_cache_bust_matches_current_app_js() -> None:

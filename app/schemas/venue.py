@@ -347,6 +347,7 @@ class PaymentOrderOut(BaseModel):
 class VenueStaffCreate(BaseModel):
     staff_name: str = Field(min_length=1, max_length=100)
     staff_phone: str = Field(min_length=8, max_length=20)
+    staff_role: Literal["manager", "desk"] = "desk"
 
 
 class VenueStaffOut(BaseModel):
@@ -355,6 +356,7 @@ class VenueStaffOut(BaseModel):
     user_id: int
     staff_name: str
     staff_phone: str
+    staff_role: Literal["manager", "desk"] = "desk"
     is_active: bool
     created_at: datetime
 

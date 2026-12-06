@@ -146,6 +146,20 @@ def phone_status(db: Session, phone: str) -> dict[str, bool]:
     }
 
 
+def validate_whatsapp_booking_link(wa_token: str) -> dict[str, Any]:
+    """Check a WhatsApp booking link without minting a session.
+
+    Called by the book page before it renders the booking form, so an expired
+    or tampered link fails even when the browser still holds a cached session.
+    """
+    claims = whatsapp_service.decode_whatsapp_booking_token(wa_token)
+    return {
+        "valid": True,
+        "phone": normalize_phone(str(claims["sub"])),
+        "venue_code": str(claims.get("venue_code") or "").strip().upper(),
+    }
+
+
 def create_session_from_whatsapp(
     db: Session,
     wa_token: str,
@@ -160,7 +174,7 @@ def create_session_from_whatsapp(
     Exchanging the link for a session never burns it: the signed token stays
     usable for read-only pass views and for the booking attempt that follows.
     ``booking_service`` records the single-use nonce only when a booking is
-    actually created (or the 15-minute TTL expires).
+    actually created (or the 30-minute TTL expires).
     """
     claims = whatsapp_service.decode_whatsapp_booking_token(wa_token)
     phone = normalize_phone(str(claims["sub"]))

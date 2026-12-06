@@ -69,10 +69,15 @@ class AdminOwnerOut(BaseModel):
     full_name: str | None
     is_active: bool
     venue_count: int
+    max_venues: int = 3
     venues: list[AdminVenueOut] = Field(default_factory=list)
     plan_code: str = "STANDARD"
     trial_ends_at: datetime | None = None
     subscription: SubscriptionOut | None = None
+
+
+class OwnerMaxVenuesUpdate(BaseModel):
+    max_venues: int = Field(ge=1, le=100)
 
 
 class AdminKpisOut(BaseModel):

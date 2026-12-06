@@ -472,8 +472,18 @@ def backfill_booking_slot_fields(db: Session) -> int:
 
 def _send_entry_pass(db: Session, booking: Booking) -> None:
     """Send the digital ENTRY PASS with a reusable, zero-login pass link."""
-    if booking.booking_source != "whatsapp":
+    if getattr(booking, "wa_pass_sent_at", None) is not None:
         return
+    # A cart shares one combined pass code across every unit, so send it once.
+    if booking.cart_group_code:
+        already_sent = db.execute(
+            select(Booking.id).where(
+                Booking.cart_group_code == booking.cart_group_code,
+                Booking.wa_pass_sent_at.is_not(None),
+            )
+        ).first()
+        if already_sent is not None:
+            return
     user = db.get(User, booking.user_id)
     venue = db.get(Venue, booking.venue_id)
     facility = db.get(Facility, booking.facility_id)
@@ -498,6 +508,9 @@ def _send_entry_pass(db: Session, booking: Booking) -> None:
         url=whatsapp_service.build_whatsapp_pass_url(pass_code, user.phone),
         footer_text=f"{pass_code} · Show this at the counter",
     )
+    booking.wa_pass_sent_at = utc_now()
+    db.add(booking)
+    db.commit()
 
 
 def _notify_owner_manual_upi(db: Session, booking: Booking, venue: Venue, customer: User) -> None:
@@ -657,7 +670,7 @@ def create_booking(db: Session, user: User, payload: BookingCreateRequest) -> Bo
         ) from exc
     db.refresh(booking)
 
-    if payment_method == "FREE":
+    if payment_method in {"FREE", "PAY_AT_VENUE"}:
         _send_entry_pass(db, booking)
     elif payment_method == "ONLINE" and venue.payout_mode == PAYOUT_MODE_OWNER_UPI:
         _notify_owner_manual_upi(db, booking, venue, user)
@@ -874,7 +887,7 @@ def create_cart_booking(
 
     for booking in bookings:
         db.refresh(booking)
-        if payment_method == "FREE":
+        if payment_method in {"FREE", "PAY_AT_VENUE"}:
             _send_entry_pass(db, booking)
         elif payment_method == "ONLINE" and venue.payout_mode == PAYOUT_MODE_OWNER_UPI:
             _notify_owner_manual_upi(db, booking, venue, user)
@@ -1174,6 +1187,56 @@ def claim_upi_payment(
     )
 
 
+def switch_to_pay_at_venue(
+    db: Session, user: User, booking_or_cart_code: str
+) -> PaymentVerificationOut:
+    """Convert an unpaid ONLINE booking to a confirmed pay-at-venue booking."""
+    bookings = _checkout_bookings(db, booking_or_cart_code)
+    _require_checkout_access(db, bookings, user)
+    venue = _checkout_venue(db, bookings)
+    if not public_payment_options(venue)["allow_pay_at_venue"]:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This venue does not accept pay-at-venue bookings",
+        )
+    if {str(booking.status).upper() for booking in bookings} != {"PENDING_PAYMENT"}:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This booking is no longer awaiting payment",
+        )
+    payment = _checkout_payment(db, bookings)
+    if payment.status == "paid":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This booking has already been paid",
+        )
+    display_code = _checkout_display_code(bookings)
+    payment.status = "failed"
+    db.add(payment)
+    for booking in bookings:
+        booking.payment_method = "PAY_AT_VENUE"
+        booking.payment_status = "PENDING"
+        booking.status = "confirmed"
+        booking.confirmation_sent_via = booking.booking_source
+        slot = db.get(Slot, booking.slot_id)
+        if slot is not None:
+            slot.status = "booked"
+            slot.reserved_until = None
+            db.add(slot)
+        db.add(booking)
+    db.commit()
+    for booking in bookings:
+        db.refresh(booking)
+        _send_entry_pass(db, booking)
+    return PaymentVerificationOut(
+        booking_code=display_code,
+        status="CONFIRMED",
+        approved=True,
+        ticket_url=build_ticket_url(display_code),
+        message="Switched to Pay at Venue. Your ENTRY PASS is ready.",
+    )
+
+
 def owner_verify_payment(
     db: Session,
     owner: User,
@@ -1306,6 +1369,7 @@ def get_cart_ticket(db: Session, group_code: str) -> TicketOut:
         "booking_code": group_code.strip().upper(),
         "status": first.status,
         "venue_name": venue.name,
+        "venue_code": venue.venue_code,
         "venue_address": venue.address,
         "venue_city": venue.city,
         "is_verified": bool(getattr(venue, "is_verified", False)),
@@ -1507,6 +1571,7 @@ def get_booking_ticket(
     data: dict[str, Any] = {
         "status": booking.status,
         "venue_name": venue.name,
+        "venue_code": venue.venue_code,
         "venue_address": venue.address,
         "venue_city": venue.city,
         "is_verified": bool(getattr(venue, "is_verified", False)),
@@ -2593,6 +2658,57 @@ def _get_owner_booking(db: Session, owner: User, booking_id: int) -> tuple[Booki
     return row[0], row[1], row[2], row[3]
 
 
+def owner_adjust_booking_time(
+    db: Session, owner: User, booking_id: int, payload: RescheduleRequest
+) -> OwnerBookingOut:
+    """Counter-side slot shift for late arrivals: same venue, same day, same price."""
+    staff_service.require_counter_access(db, owner)
+    staff_service.require_manage_access(db, owner)
+    booking, old_slot, customer, venue = _get_owner_booking(db, owner, booking_id)
+    if booking.status != "confirmed":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Only confirmed bookings can be adjusted")
+    if booking.checked_in_at is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Booking is already checked in")
+
+    target_slot = db.query(Slot).filter(Slot.id == payload.slot_id).with_for_update().first()
+    if target_slot is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target slot not found")
+    if target_slot.id == old_slot.id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Choose a different slot")
+    if target_slot.status != "available":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Target slot is not available")
+
+    facility, target_venue, new_amount = _slot_amount(db, target_slot)
+    if target_venue.id != venue.id or target_slot.slot_date != booking.slot_date:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Adjust Time stays within the same venue and day",
+        )
+    if new_amount != int(booking.amount_paise or 0):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Adjust Time needs a slot at the same price; use Reschedule for price changes",
+        )
+
+    old_slot.status = "available"
+    old_slot.reserved_until = None
+    target_slot.status = "booked"
+    target_slot.reserved_until = None
+    booking.slot_id = target_slot.id
+    booking.facility_id = facility.id
+    booking.start_time = target_slot.start_time
+    db.add(old_slot)
+    db.add(target_slot)
+    db.add(booking)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Target slot is already booked") from exc
+    db.refresh(booking)
+    return _owner_booking_out((booking, target_slot, facility, venue, customer))
+
+
 def _validate_refund_reference(reference: str) -> str:
     cleaned = (reference or "").strip()
     if not cleaned:
@@ -2661,6 +2777,7 @@ def owner_mark_refunded(
     payload: MarkRefundedRequest | None = None,
 ) -> OwnerBookingOut:
     """Mark a refund as paid and close every open dispute on the booking."""
+    staff_service.require_manage_access(db, owner)
     booking, slot, user, venue = _get_owner_booking(db, owner, booking_id)
     current_status = _refund_status(booking)
     if payload is None:
@@ -2756,6 +2873,7 @@ def _slot_is_future(slot: Slot) -> bool:
 
 
 def owner_mark_no_show(db: Session, owner: User, booking_id: int) -> OwnerBookingOut:
+    staff_service.require_manage_access(db, owner)
     booking, slot, user, venue = _get_owner_booking(db, owner, booking_id)
     if booking.status in {"CANCELLED", "NO_SHOW"}:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Booking already closed")
@@ -2776,6 +2894,7 @@ def owner_mark_no_show(db: Session, owner: User, booking_id: int) -> OwnerBookin
 
 
 def owner_cancel_booking(db: Session, owner: User, booking_id: int, payload: OwnerBookingActionRequest) -> OwnerBookingOut:
+    staff_service.require_manage_access(db, owner)
     reason = (payload.reason or "").strip()
     if not reason:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cancellation reason is required")

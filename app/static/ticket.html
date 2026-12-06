@@ -59,6 +59,11 @@
         </div>
       </div>
 
+      <section id="ticket-cancelled" class="hidden border-b border-slate-800 px-5 py-5">
+        <div id="ticket-cancel-strip" class="rounded-xl border p-3 text-sm"></div>
+        <a id="ticket-book-again" href="/" class="mt-4 inline-block rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-500">Book Again</a>
+      </section>
+
       <div id="ticket-pass-details" class="px-5 py-5">
         <p class="text-[10px] font-bold uppercase tracking-widest text-indigo-300">Counter verification code</p>
         <p id="ticket-code" class="mt-1 break-all font-mono text-5xl font-black tracking-[0.2em] text-white sm:text-6xl">BK00000</p>
@@ -304,19 +309,45 @@
         }
       }
 
+      function renderCancelled(ticket) {
+        var rs = String(ticket.refund_status || ticket.payment_status || '').toUpperCase();
+        var strip = document.getElementById('ticket-cancel-strip');
+        var tone;
+        if (rs === 'REFUNDED') {
+          var amount = ticket.refund_amount_paise ? EZB.money(ticket.refund_amount_paise) : EZB.money(ticket.amount_paise);
+          var ref = ticket.refund_reference ? ' · Ref ' + ticket.refund_reference : '';
+          strip.textContent = '✓ Refunded ' + amount + ref;
+          tone = 'border-emerald-400/40 bg-emerald-500/10 text-emerald-100';
+        } else if (rs === 'CANCELLED' || Number(ticket.amount_paise || 0) === 0) {
+          strip.textContent = 'Cancelled · No payment collected';
+          tone = 'border-slate-500/40 bg-slate-500/10 text-slate-200';
+        } else {
+          strip.textContent = '⏳ Refund Initiated';
+          tone = 'border-amber-400/40 bg-amber-500/10 text-amber-100';
+        }
+        strip.className = 'rounded-xl border p-3 text-sm ' + tone;
+        var bookAgain = document.getElementById('ticket-book-again');
+        bookAgain.href = ticket.venue_code ? '/book/' + encodeURIComponent(ticket.venue_code) : '/';
+      }
+
       function renderTicket(ticket) {
         currentTicket = ticket;
         var authorized = !!ticket.can_view_entry_pass;
         var checkedIn = !!ticket.checked_in_at;
+        var isCancelled = String(ticket.status || '').toLowerCase() === 'cancelled';
         var statusLabel = checkedIn
           ? 'CHECKED IN'
-          : (String(ticket.status).toUpperCase() === 'CONFIRMED' ? 'CONFIRMED' : String(ticket.status).toUpperCase());
+          : isCancelled
+            ? 'Cancelled'
+            : (String(ticket.status).toUpperCase() === 'CONFIRMED' ? 'CONFIRMED' : String(ticket.status).toUpperCase());
         var isCombined = !!ticket.combined && Array.isArray(ticket.items) && ticket.items.length > 0;
         var joinsAllowed = ticket.allow_player_joins !== false;
         var combinedTotal = ticket.total_paise == null ? ticket.amount_paise : ticket.total_paise;
-        document.getElementById('ticket-pass-title').textContent = joinsAllowed
-          ? (isCombined ? 'COMBINED ENTRY PASS' : 'ENTRY PASS')
-          : 'APPOINTMENT ENTRY PASS';
+        document.getElementById('ticket-pass-title').textContent = isCancelled
+          ? 'CANCELLED'
+          : (joinsAllowed
+            ? (isCombined ? 'COMBINED ENTRY PASS' : 'ENTRY PASS')
+            : 'APPOINTMENT ENTRY PASS');
         document.getElementById('ticket-pass-kind').textContent = joinsAllowed ? 'Digital Entry Pass' : 'Appointment Pass';
         document.getElementById('ticket-share').textContent = joinsAllowed
           ? 'Share Entry Pass on WhatsApp'
@@ -324,16 +355,18 @@
         var status = document.getElementById('ticket-status');
         status.textContent = statusLabel;
         status.className = 'rounded-full px-3 py-1 text-[10px] font-black tracking-wider ' +
-          (checkedIn ? 'bg-amber-300 text-amber-950' : 'bg-emerald-400 text-emerald-950');
+          (checkedIn ? 'bg-amber-300 text-amber-950'
+            : isCancelled ? 'bg-rose-400 text-rose-950'
+            : 'bg-emerald-400 text-emerald-950');
 
-        var showPass = authorized;
-        document.getElementById('ticket-pass-header').classList.toggle('hidden', !showPass);
+        var showPass = authorized && !isCancelled;
+        document.getElementById('ticket-pass-header').classList.toggle('hidden', !authorized);
         document.getElementById('ticket-pass-details').classList.toggle('hidden', !showPass);
         document.getElementById('ticket-actions').classList.toggle('hidden', !showPass);
         document.getElementById('ticket-footer-note').classList.toggle('hidden', !showPass);
         /* A forwarded/mis-scoped pass link must never fall back to "Login to View
          * Pass"; explain the mismatch instead, since the token itself is valid. */
-        var needsLogin = !showPass && !!ticket.booking_id && !ticket.is_open_game;
+        var needsLogin = !authorized && !!ticket.booking_id && !ticket.is_open_game;
         if (needsLogin) {
           var tokenOnly = !!waToken && !EZB.session().token;
           document.getElementById('ticket-login-hint').textContent = tokenOnly
@@ -342,6 +375,14 @@
           document.getElementById('ticket-login').classList.toggle('hidden', tokenOnly);
         }
         document.getElementById('ticket-login-prompt').classList.toggle('hidden', !needsLogin);
+
+        var cancelledSection = document.getElementById('ticket-cancelled');
+        if (isCancelled && authorized) {
+          renderCancelled(ticket);
+          cancelledSection.classList.remove('hidden');
+        } else {
+          cancelledSection.classList.add('hidden');
+        }
 
         if (showPass) {
           document.getElementById('ticket-code').textContent = ticket.booking_code;

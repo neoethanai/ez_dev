@@ -9,61 +9,30 @@ from app.schemas.admin import (
     AdminOverviewStatus,
     FacilityStatusUpdate,
     ModerationOut,
+    OwnerMaxVenuesUpdate,
     OwnerStatusUpdate,
     VenueStatusUpdate,
 )
 from app.schemas.booking import AdminRefundDisputeOut, AdminRefundDisputeResolveRequest
 from app.schemas.pricing import PricingMutationOut, PricingOverviewOut, PricingPlanCreate
-from app.schemas.subscription import (
-    PlanAssignRequest,
-    SoloDowngradeOut,
-    SubscriptionOut,
-    TrialGrantRequest,
-)
+from app.schemas.subscription import SubscriptionOut
 from app.schemas.venue import SupportTicketOut, SupportTicketUpdate
 from app.services import admin_service, booking_service, subscription_service
 
 router = APIRouter(tags=["admin"])
 
 
-@router.post(
-    "/api/v1/admin/owners/{owner_id}/grant-trial", response_model=SubscriptionOut
+@router.patch(
+    "/api/v1/admin/owners/{owner_id}/max-venues", response_model=SubscriptionOut
 )
-def grant_owner_trial(
+def set_owner_max_venues(
     owner_id: int,
-    payload: TrialGrantRequest,
+    payload: OwnerMaxVenuesUpdate,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> SubscriptionOut:
-    return subscription_service.grant_trial(
-        db=db, admin=current_user, owner_id=owner_id, days=payload.days
-    )
-
-
-@router.post("/api/v1/admin/owners/{owner_id}/plan", response_model=SubscriptionOut)
-def assign_owner_plan(
-    owner_id: int,
-    payload: PlanAssignRequest,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-) -> SubscriptionOut:
-    return subscription_service.assign_plan(
-        db=db, admin=current_user, owner_id=owner_id, plan_code=payload.plan_code
-    )
-
-
-@router.get(
-    "/api/v1/admin/owners/{owner_id}/solo-eligibility",
-    response_model=SoloDowngradeOut,
-)
-def owner_solo_eligibility(
-    owner_id: int,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-) -> SoloDowngradeOut:
-    """Return the active venue/facility counts that gate a Solo Plan switch."""
-    return subscription_service.solo_downgrade_status(
-        db=db, admin=current_user, owner_id=owner_id
+    return subscription_service.set_owner_max_venues(
+        db=db, admin=current_user, owner_id=owner_id, max_venues=payload.max_venues
     )
 
 

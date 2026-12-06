@@ -47,6 +47,12 @@ class Booking(Base):
     upi_utr: Mapped[str | None] = mapped_column(String(12), nullable=True)
     payment_claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     confirmation_sent_via: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # Whether the WhatsApp ENTRY PASS has already been sent for this booking (or
+    # its shared cart group), so a confirmed booking never double-sends.
+    wa_pass_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Whether the owner confirmation WhatsApp alert has been sent for this
+    # booking (or its shared cart group), so a confirmed booking never double-sends.
+    owner_alert_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     is_open_game: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false", nullable=False, index=True
     )

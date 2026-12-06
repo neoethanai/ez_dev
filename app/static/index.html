@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="EzziBook — instant web and WhatsApp booking for sports turfs, clinics, salons and studios. Discover live venues and book in seconds.">
-  <title>EzziBook — Instant Web &amp; WhatsApp Booking for Sports, Clinics, Salons &amp; Studios</title>
+  <meta name="description" content="EzziBook — instant web and WhatsApp booking for sports turfs, clinics, salons, studios and local venues. Book in seconds with a digital QR Entry Pass.">
+  <title>EzziBook — Book venues, courts &amp; appointments in seconds</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="stylesheet" href="/static/css/tokens.css">
   <link rel="stylesheet" href="/static/css/components.css">
@@ -12,80 +12,59 @@
     html, body { max-width: 100vw; overflow-x: hidden; }
     body { -webkit-tap-highlight-color: transparent; }
     main, section, article, form, fieldset { min-width: 0; max-width: 100%; box-sizing: border-box; }
-    /* One calm, fixed-height row on every viewport — never wrap or truncate. */
-    .ezb-front-header, .ezb-front-header > div { height: 56px; flex-wrap: nowrap; }
-    .ezb-front-header .ezb-brand span:last-child { white-space: nowrap; }
-    .ezb-front-header #header-actions > * { white-space: nowrap; }
-    @media (max-width: 420px) {
-      .ezb-front-header .ezb-brand span:last-child { font-size: 15px; }
-      .ezb-front-header #header-actions > * { padding-left: .5rem; padding-right: .5rem; font-size: 12px; }
-    }
+    .venue-cover-track { display: flex; height: 100%; transition: transform 600ms ease; }
+    .venue-cover-slide { flex: 0 0 100%; width: 100%; height: 100%; object-fit: cover; }
+    .venue-cover-dot { height: 0.375rem; width: 0.375rem; border-radius: 9999px; background: rgba(255, 255, 255, 0.6); box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.25); transition: background-color 200ms ease, transform 200ms ease; }
+    .venue-cover-dot.active { background: #fff; transform: scale(1.3); }
   </style>
 </head>
 <body class="min-h-screen bg-slate-50 font-sans text-slate-900 antialiased">
 
-  <header class="ezb-topbar ezb-front-header sticky top-0 z-40 backdrop-blur">
-    <div class="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 sm:px-4">
-      <a href="/" class="ezb-brand flex shrink-0 items-center gap-2 font-bold tracking-tight">
-        <span class="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-indigo-600 text-sm font-black text-white">EB</span>
-        <span>EzziBook</span>
+  <div id="partner-bar" class="hidden bg-indigo-600 text-white">
+    <a id="partner-bar-link" href="/owner" class="mx-auto flex max-w-6xl items-center gap-2 px-4 py-2 text-sm font-semibold hover:underline">
+      Signed in as Venue Partner · Open Owner Cockpit →
+    </a>
+  </div>
+
+  <header class="sticky top-0 z-40 h-14 border-b border-slate-200 bg-white">
+    <div class="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2 px-4">
+      <a href="/" class="flex shrink-0 items-center gap-2">
+        <span class="grid h-8 w-8 place-items-center rounded-lg bg-indigo-600 text-xs font-black text-white">EB</span>
+        <span class="text-base font-bold tracking-tight">EzziBook</span>
       </a>
-      <nav class="hidden items-center gap-1 md:flex" aria-label="Main navigation">
-        <a href="#explore-venues">Explore Venues</a>
-        <a href="#for-venues">For Venues</a>
-        <a href="#pricing">Pricing</a>
-      </nav>
-      <div id="header-actions" class="flex min-w-0 shrink-0 items-center gap-1">
-        <a id="header-auth" href="/login" class="rounded-lg px-2 text-xs font-semibold text-indigo-700 sm:px-3 sm:text-sm">Sign In</a>
-        <a id="header-list-venue" href="/login?next=%2Fowner&amp;intent=partner" class="rounded-lg px-2 text-xs font-semibold text-indigo-700 sm:px-3 sm:text-sm">List Your Venue</a>
-        <a id="header-dashboard" href="/owner" class="hidden rounded-lg px-2 text-xs font-semibold text-indigo-700 sm:px-3 sm:text-sm">Dashboard →</a>
-        <button id="header-my-bookings" type="button" class="hidden rounded-lg px-2 text-xs font-semibold text-indigo-700 sm:px-3 sm:text-sm">My Bookings</button>
-        <button id="header-logout" type="button" class="hidden rounded-lg border border-slate-200 px-2 py-1 text-xs font-semibold sm:px-3">Logout</button>
+      <div class="flex items-center gap-1 sm:gap-2">
+        <a id="list-venue-link" href="/login?mode=owner" class="rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-900 sm:text-sm">List Your Venue</a>
+        <a href="/my-bookings" class="rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-900 sm:text-sm">My Passes</a>
+        <button id="login-btn" type="button" class="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 sm:text-sm">Login</button>
+        <span id="user-pill" data-ezb-identity class="hidden max-w-[8rem] truncate rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-800 sm:max-w-[12rem]"></span>
+        <button id="logout-btn" type="button" class="hidden rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 sm:text-sm">Logout</button>
       </div>
     </div>
   </header>
 
   <main class="mx-auto max-w-6xl px-4 pb-20">
-    <!-- Calm, grounded storefront: one search bar for name, locality or Venue Code. -->
+
     <section id="hero" class="relative mt-5 overflow-hidden rounded-3xl border border-slate-200 bg-white px-5 py-10 sm:px-10 sm:py-14">
-      <div class="relative mx-auto max-w-4xl">
-        <span class="inline-flex items-center gap-2 rounded-full bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-700">
-          <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span> Web + WhatsApp booking
-        </span>
-        <h1 class="mt-5 break-words text-[28px] font-black leading-tight tracking-tight text-slate-900 sm:text-4xl lg:text-[40px]">
-          Book turfs, clinics, salons &amp; studios in seconds.
+      <div class="relative mx-auto max-w-3xl text-center">
+        <h1 class="text-[28px] font-black leading-tight tracking-tight text-slate-900 sm:text-4xl lg:text-[40px]">
+          Book venues, courts &amp; appointments in seconds
         </h1>
-        <p class="ezb-text-secondary mt-4 max-w-2xl text-sm leading-relaxed sm:text-base">
-          Check real-time slots, pay directly to the venue, and reschedule or refund anytime on Web &amp; WhatsApp.
+        <p class="ezb-text-secondary mt-4 text-sm leading-relaxed sm:text-base">
+          Instant confirmation · Digital QR Entry Pass
         </p>
-        <div class="mt-5 flex flex-wrap gap-x-5 gap-y-2 text-xs font-semibold text-slate-600">
-          <span>✓ Live slot availability</span>
-          <span>✓ Direct venue payment</span>
-          <span>✓ Easy reschedule &amp; refund</span>
-        </div>
-        <form id="discovery-form" class="mt-7 grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
-          <label for="venue-search" class="sr-only">Search venue, locality, or enter 6-char code like VN4821</label>
-          <input id="venue-search" type="search" placeholder="Search venue, locality, or enter 6-char code like VN4821" autocomplete="off"
-            class="ezb-input min-w-0">
+        <form id="discovery-form" class="mx-auto mt-7 grid max-w-xl gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
+          <label for="venue-search" class="sr-only">Search venues, courts or enter a venue code</label>
+          <input id="venue-search" type="search" placeholder="Search venues, courts, salons… or enter a venue code" autocomplete="off" class="ezb-input min-w-0">
           <button type="submit" class="ezb-btn ezb-btn-primary shrink-0">Search →</button>
         </form>
-        <p class="ezb-text-secondary mt-3 text-xs">Search a name or locality, or paste the Venue Code from your WhatsApp standee to open booking directly.</p>
       </div>
     </section>
 
-    <!-- Live discovery: searchable name/locality plus cards from /api/v1/public/venues. -->
     <section id="explore-venues" class="mt-12 scroll-mt-32">
-      <div class="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <p class="ezb-eyebrow">Live venues</p>
-          <h2 class="mt-1 text-2xl font-bold tracking-tight">Explore venues near you</h2>
-          <p class="ezb-text-secondary mt-1 text-sm">Real venues, live categories and transparent starting prices.</p>
-        </div>
-      </div>
-
-      <div class="ezb-card mt-5 flex flex-wrap items-center gap-3 p-4">
-        <button id="geo-btn" type="button" class="ezb-btn ezb-btn-outline">◎ Use My Location</button>
-        <span id="search-status" class="ezb-text-secondary hidden text-sm"></span>
+      <div>
+        <p class="ezb-eyebrow">Live venues</p>
+        <h2 class="mt-1 text-2xl font-bold tracking-tight">Explore venues near you</h2>
+        <p class="ezb-text-secondary mt-1 text-sm">Clinics, salons, studios, turfs, courts and local venues — all with instant confirmation.</p>
       </div>
 
       <div id="live-venues" class="ezb-grid mt-6" aria-live="polite">
@@ -95,100 +74,6 @@
       </div>
     </section>
 
-    <section id="my-bookings" class="mt-12 hidden scroll-mt-32">
-      <div class="ezb-card p-4 sm:p-5">
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 class="text-2xl font-bold tracking-tight">My Bookings</h2>
-            <p class="ezb-text-secondary mt-1 text-sm">Manage your ENTRY PASSes and book again in a tap.</p>
-          </div>
-          <div class="flex flex-wrap items-center gap-2">
-            <div class="flex gap-1 rounded-xl bg-slate-100 p-1 text-xs font-semibold sm:text-sm" role="tablist">
-              <button type="button" data-booking-tab="upcoming" class="rounded-lg bg-white px-3 py-2 text-indigo-700 shadow-sm">Upcoming</button>
-              <button type="button" data-booking-tab="past" class="rounded-lg px-3 py-2 text-slate-500 hover:text-slate-700">Past / Cancelled</button>
-            </div>
-            <button id="my-bookings-edit-name" type="button" class="ezb-btn ezb-btn-outline !min-h-[40px] !py-1.5 text-xs">Edit Name</button>
-          </div>
-        </div>
-        <div id="my-bookings-list" class="mt-5 space-y-2">
-          <p class="ezb-text-secondary text-sm">Loading bookings…</p>
-        </div>
-      </div>
-    </section>
-
-    <section id="how-it-works" class="mt-14 scroll-mt-32">
-      <p class="ezb-eyebrow">How it works</p>
-      <h2 class="mt-1 text-2xl font-bold tracking-tight">Three calm steps, any industry</h2>
-      <div class="ezb-grid mt-5">
-        <article class="ezb-card p-5">
-          <div class="grid h-10 w-10 place-items-center rounded-xl bg-indigo-50 text-xl">📍</div>
-          <h3 class="ezb-card-title mt-3">Find your spot</h3>
-          <p class="ezb-text-secondary mt-1 text-sm">Browse live venues by name, locality, Venue Code or service category.</p>
-        </article>
-        <article class="ezb-card p-5">
-          <div class="grid h-10 w-10 place-items-center rounded-xl bg-teal-50 text-xl">⚡</div>
-          <h3 class="ezb-card-title mt-3">Pick a slot</h3>
-          <p class="ezb-text-secondary mt-1 text-sm">See real-time availability and exact pricing for every bookable unit.</p>
-        </article>
-        <article class="ezb-card p-5">
-          <div class="grid h-10 w-10 place-items-center rounded-xl bg-sky-50 text-xl">💬</div>
-          <h3 class="ezb-card-title mt-3">Book from anywhere</h3>
-          <p class="ezb-text-secondary mt-1 text-sm">Confirm on the web or from a WhatsApp venue link; get a QR pass instantly.</p>
-        </article>
-      </div>
-    </section>
-
-    <section id="industries" class="mt-14 scroll-mt-32">
-      <p class="ezb-eyebrow">Built for every booking business</p>
-      <h2 class="mt-1 text-2xl font-bold tracking-tight">One flow, four industries</h2>
-      <div class="ezb-tabs mt-5" role="tablist" aria-label="Industries">
-        <button type="button" role="tab" class="ezb-tab" data-industry="sports" aria-selected="true">Sports &amp; Turfs</button>
-        <button type="button" role="tab" class="ezb-tab" data-industry="clinic" aria-selected="false">Clinics &amp; Doctors</button>
-        <button type="button" role="tab" class="ezb-tab" data-industry="salon" aria-selected="false">Salons &amp; Wellness</button>
-        <button type="button" role="tab" class="ezb-tab" data-industry="coworking" aria-selected="false">Studios &amp; Co-Working</button>
-      </div>
-      <div id="industry-panel" class="ezb-card mt-3 p-5 sm:p-6" role="tabpanel">
-        <h3 id="industry-title" class="ezb-card-title">Sports &amp; Turfs</h3>
-        <p id="industry-copy" class="ezb-text-secondary mt-2 max-w-2xl text-sm leading-relaxed">Courts, turfs and tables sell slots by the hour. Share a WhatsApp QR standee, let players pick units from the live grid, and check them in with an ENTRY PASS.</p>
-        <ul id="industry-points" class="mt-4 grid gap-2 text-sm text-slate-700 sm:grid-cols-3"></ul>
-      </div>
-    </section>
-
-    <section id="trust" class="mt-14 scroll-mt-32">
-      <p class="ezb-eyebrow">Trust &amp; self-serve</p>
-      <h2 class="mt-1 text-2xl font-bold tracking-tight">Guaranteed for customers and partners</h2>
-      <div class="ezb-grid mt-5 sm:grid-cols-2 lg:grid-cols-4">
-        <article class="ezb-card p-4"><h3 class="font-bold text-indigo-700">Instant QR Entry Pass</h3><p class="ezb-text-secondary mt-1 text-sm">A scannable pass is ready the moment a booking is confirmed.</p></article>
-        <article class="ezb-card p-4"><h3 class="font-bold text-teal-700">Direct Self-Serve Reschedule &amp; Refunds</h3><p class="ezb-text-secondary mt-1 text-sm">Customers manage changes with the venue — no middleman calls.</p></article>
-        <article class="ezb-card p-4"><h3 class="font-bold text-teal-800">No Double Bookings</h3><p class="ezb-text-secondary mt-1 text-sm">Real-Time Slot Sync — Live calendars across Web &amp; WhatsApp prevent double bookings.</p></article>
-        <article class="ezb-card p-4"><h3 class="font-bold text-emerald-700">0% Booking Commission for Partners</h3><p class="ezb-text-secondary mt-1 text-sm">Venues keep their booking money; EzziBook only charges transparent plans.</p></article>
-      </div>
-    </section>
-
-    <section id="pricing" class="mt-14 scroll-mt-32">
-      <p class="ezb-eyebrow">Transparent pricing</p>
-      <h2 class="mt-1 text-2xl font-bold tracking-tight">Simple partner plans, loaded live</h2>
-      <div id="pricing-cards" class="ezb-grid mt-5" aria-live="polite">
-        <div class="ezb-skeleton-card"></div>
-        <div class="ezb-skeleton-card"></div>
-        <div class="ezb-skeleton-card"></div>
-      </div>
-      <p class="ezb-text-secondary mt-3 text-xs">GST and assisted-setup details are shown inside the owner portal before payment.</p>
-    </section>
-
-    <section id="for-venues" class="mt-14 scroll-mt-32">
-      <div class="ezb-card flex flex-col gap-4 p-6 sm:flex-row sm:items-center sm:justify-between">
-        <div class="min-w-0">
-          <p class="ezb-eyebrow">For venues</p>
-          <h2 class="mt-1 text-2xl font-bold tracking-tight">Put your venue on autopilot</h2>
-          <p class="ezb-text-secondary mt-1 text-sm">List once, generate 30 days of slots, and manage bookings, payments and staff from one dashboard.</p>
-        </div>
-        <div class="flex shrink-0 flex-wrap gap-2">
-          <a href="/login?next=%2Fowner&intent=partner" class="ezb-btn ezb-btn-outline">Partner Login</a>
-          <a href="/login?next=%2Fowner&intent=partner" class="ezb-btn ezb-btn-primary">List Your Venue Free</a>
-        </div>
-      </div>
-    </section>
   </main>
 
   <footer class="border-t border-slate-200 bg-white py-6 text-center text-xs text-slate-500">
@@ -201,58 +86,49 @@
       'use strict';
 
       var results = document.getElementById('live-venues');
-      var statusLine = document.getElementById('search-status');
       var searchInput = document.getElementById('venue-search');
-      var authButton = document.getElementById('header-auth');
-      var listVenueLink = document.getElementById('header-list-venue');
-      var dashboardLink = document.getElementById('header-dashboard');
-      var logoutButton = document.getElementById('header-logout');
-      var myBookingsLink = document.getElementById('header-my-bookings');
-      var myBookingsEdit = document.getElementById('my-bookings-edit-name');
-      var myBookingsSection = document.getElementById('my-bookings');
-      var myBookingsList = document.getElementById('my-bookings-list');
-      var bookingTabButtons = Array.prototype.slice.call(document.querySelectorAll('[data-booking-tab]'));
-      var myBookings = [];
-      var bookingTab = 'upcoming';
+      var loginBtn = document.getElementById('login-btn');
+      var logoutBtn = document.getElementById('logout-btn');
+      var listVenueLink = document.getElementById('list-venue-link');
+      var partnerBar = document.getElementById('partner-bar');
+      var partnerBarLink = document.getElementById('partner-bar-link');
       var allVenues = [];
       var searchTimer = null;
       var searchSeq = 0;
 
-      var industries = {
-        sports: {
-          title: 'Sports & Turfs',
-          copy: 'Courts, turfs and tables sell slots by the hour. Share a WhatsApp QR standee, let players pick units from the live grid, and check them in with an ENTRY PASS.',
-          points: ['Hourly slot grid', 'Open Games & player joins', 'QR check-in at the counter']
-        },
-        clinic: {
-          title: 'Clinics & Doctors',
-          copy: 'Consultation rooms and chairs become private appointment units. Patients see exact availability and receive an APPOINTMENT ENTRY PASS with no public join controls.',
-          points: ['Private appointment passes', 'Doctor & dental categories', 'Direct self-serve reschedule']
-        },
-        salon: {
-          title: 'Salons & Wellness',
-          copy: 'Chairs, suites and therapy rooms sell timed services. Staff manage walk-ins alongside online bookings while customers get a calm, branded pass.',
-          points: ['Chair & suite categories', 'Paid or free units', 'WhatsApp booking links']
-        },
-        coworking: {
-          title: 'Studios & Co-Working',
-          copy: 'Conference rooms, desks and podcast studios sell by the session or day. Bulk-create numbered units and apply one price across the whole category.',
-          points: ['Rooms, desks & studios', 'Category-wide pricing', '30-day schedule strip']
-        }
-      };
-
-      function showStatus(message, isError) {
-        statusLine.textContent = message;
-        statusLine.className = 'ezb-text-secondary mt-3 block text-sm ' + (isError ? 'text-rose-600' : '');
-      }
-
       function loadingVenues() {
+        stopCoverCycling();
         results.innerHTML = '<div class="ezb-skeleton-card"></div><div class="ezb-skeleton-card"></div><div class="ezb-skeleton-card"></div>';
       }
 
+      var coverCycleTimers = [];
+
+      function stopCoverCycling() {
+        coverCycleTimers.forEach(function (timer) { window.clearInterval(timer); });
+        coverCycleTimers = [];
+      }
+
+      function startCoverCycling() {
+        Array.prototype.forEach.call(results.querySelectorAll('.venue-cover-cycle'), function (card) {
+          var slides = card.querySelectorAll('.venue-cover-slide');
+          if (slides.length < 2) return;
+          var index = 0;
+          coverCycleTimers.push(window.setInterval(function () {
+            if (document.hidden) return;
+            index = (index + 1) % slides.length;
+            var track = card.querySelector('.venue-cover-track');
+            if (track) track.style.transform = 'translateX(-' + (index * 100) + '%)';
+            Array.prototype.forEach.call(card.querySelectorAll('.venue-cover-dot'), function (dot, dotIndex) {
+              dot.classList.toggle('active', dotIndex === index);
+            });
+          }, 4000));
+        });
+      }
+
       function renderVenueCards(venues) {
+        stopCoverCycling();
         if (!venues.length) {
-          results.innerHTML = '<div class="ezb-empty-state sm:col-span-2 lg:col-span-3"><p class="font-semibold">No venues match that search yet.</p><p class="mt-1 text-sm">Try a city, locality or category — or check back soon.</p><button type="button" id="clear-search" class="ezb-btn ezb-btn-outline mt-3">Clear search</button></div>';
+          results.innerHTML = '<div class="ezb-empty-state sm:col-span-2 lg:col-span-3"><p class="font-semibold">No venues match that search yet.</p><p class="mt-1 text-sm">Try a city, locality or category — or check back soon.</p></div>';
           return;
         }
         results.innerHTML = venues.map(function (venue) {
@@ -264,66 +140,40 @@
           if (codes.length > 3) {
             tags += '<span class="ezb-badge bg-slate-100 text-slate-600">+' + (codes.length - 3) + '</span>';
           }
-          var cover = venue.cover_photo_url
-            ? '<img src="' + EZB.esc(venue.cover_photo_url) + '" alt="" loading="lazy" class="h-full w-full object-cover">'
-            : '<span class="text-2xl font-black text-indigo-600">EB</span>';
-          var price = Number(venue.starting_price_paise || 0) > 0
-            ? 'From ' + EZB.wholeRupees(venue.starting_price_paise) + ' / slot'
-            : 'Free slots';
+          var photos = (Array.isArray(venue.photos_json) ? venue.photos_json : []).filter(function (url) { return !!url; });
+          if (!photos.length && venue.cover_photo_url) photos = [venue.cover_photo_url];
+          var cover;
+          if (photos.length) {
+            cover = '<div class="venue-cover-cycle relative h-full w-full overflow-hidden">' +
+              '<div class="venue-cover-track">' + photos.map(function (url) {
+                return '<img src="' + EZB.esc(url) + '" alt="" loading="lazy" class="venue-cover-slide">';
+              }).join('') + '</div>' +
+              (photos.length > 1
+                ? '<div class="absolute bottom-1.5 left-1/2 flex -translate-x-1/2 items-center gap-1">' + photos.map(function (url, index) {
+                    return '<span class="venue-cover-dot' + (index === 0 ? ' active' : '') + '"></span>';
+                  }).join('') + '</div>'
+                : '') +
+              '</div>';
+          } else {
+            cover = '<span class="text-2xl font-black text-indigo-600">EB</span>';
+          }
           return [
             '<article data-venue-card="' + EZB.esc(slug) + '" class="ezb-card ezb-card-interactive flex min-w-0 flex-col overflow-hidden">',
             '  <div class="flex h-32 w-full items-center justify-center overflow-hidden bg-gradient-to-br from-indigo-100 via-white to-teal-100">' + cover + '</div>',
             '  <div class="flex min-w-0 flex-1 flex-col p-4">',
-            '    <div class="flex flex-wrap items-start justify-between gap-2">',
-            '      <h3 class="ezb-card-title min-w-0 break-words">' + EZB.esc(venue.name) + '</h3>',
-            '<span class="ezb-badge ezb-badge-live shrink-0">• Live Slots</span>',
-            '    </div>',
-            '    <p class="ezb-text-secondary mt-1 break-words text-xs">' + EZB.esc(venue.address) + ', ' + EZB.esc(venue.city) + '</p>',
+            '    <h3 class="ezb-card-title min-w-0 break-words">' + EZB.esc(venue.name) + '</h3>',
+            '    <p class="ezb-text-secondary mt-1 break-words text-xs">' + EZB.esc(venue.city || '') + '</p>',
             '    <div class="mt-3 flex flex-wrap gap-1">' + tags + '</div>',
-            '    <div class="mt-3 flex items-center justify-between gap-2 border-t border-slate-100 pt-3">',
-            '      <span class="ezb-badge ezb-badge-live">● Live</span>',
-            '      <span class="text-xs font-semibold text-slate-700">' + price + '</span>',
-            '    </div>',
-            '    <a href="/book/' + encodeURIComponent(slug) + '" data-book-venue="' + EZB.esc(slug) + '" class="ezb-btn ezb-btn-primary mt-3 w-full">Book Now →</a>',
+            '    <a href="/book/' + encodeURIComponent(slug) + '" data-book-venue="' + EZB.esc(slug) + '" class="ezb-btn ezb-btn-primary mt-4 w-full">Book Now →</a>',
             '  </div>',
             '</article>'
           ].join('');
         }).join('');
+        startCoverCycling();
       }
 
-      /* Instant, typo-tolerant filtering over the already-loaded cards. The
-       * server remains authoritative; this only removes the typing lag. */
       function clientText(value) {
         return String(value || '').toLocaleLowerCase().trim();
-      }
-
-      function clientBigrams(value) {
-        var pairs = {};
-        for (var i = 0; i < value.length - 1; i++) {
-          pairs[value.slice(i, i + 2)] = true;
-        }
-        return pairs;
-      }
-
-      function clientSimilarity(left, right) {
-        if (left === right) return 1;
-        if (!left || !right) return 0;
-        var a = clientBigrams(left);
-        var b = clientBigrams(right);
-        var keys = Object.keys(a);
-        var shared = keys.filter(function (key) { return Boolean(b[key]); }).length;
-        var total = keys.length + Object.keys(b).length;
-        return total ? (2 * shared) / total : 0;
-      }
-
-      function clientTokenMatches(token, texts) {
-        if (texts.some(function (text) { return text.indexOf(token) !== -1; })) return true;
-        if (token.length < 3) return false;
-        return texts.some(function (text) {
-          return text.split(/\W+/).some(function (word) {
-            return word.length >= 3 && clientSimilarity(token, word) >= 0.72;
-          });
-        });
       }
 
       function filterVenuesClient(query) {
@@ -334,7 +184,9 @@
             clientText(venue.name), clientText(venue.city), clientText(venue.address),
             clientText(venue.venue_code)
           ].concat((venue.categories || []).map(clientText));
-          return tokens.every(function (token) { return clientTokenMatches(token, texts); });
+          return tokens.every(function (token) {
+            return texts.some(function (text) { return text.indexOf(token) !== -1; });
+          });
         });
       }
 
@@ -347,261 +199,28 @@
           var venues = await EZB.api(path);
           if (seq !== searchSeq) return;
           allVenues = venues || [];
-          var visible = filterVenuesClient(query);
-          renderVenueCards(visible);
-          showStatus(query
-            ? visible.length + ' venue(s) for “' + query + '”'
-            : visible.length + ' live venue(s)', false);
+          renderVenueCards(filterVenuesClient(query));
         } catch (error) {
           if (seq !== searchSeq) return;
+          stopCoverCycling();
           results.innerHTML = '<div class="ezb-empty-state sm:col-span-2 lg:col-span-3">Venues could not be loaded right now. Please try again.</div>';
-          showStatus(error.message, true);
         }
       }
 
-      async function loadPricing() {
-        var container = document.getElementById('pricing-cards');
-        try {
-          var plan = await EZB.api('/api/v1/public/pricing');
-          var cards = [
-            { label: 'First venue', price: plan.first_venue_paise, note: 'Includes 3 facility categories' },
-            { label: 'Each additional venue', price: plan.additional_venue_paise, note: 'Includes 2 facility categories' },
-            { label: 'Extra category unlock', price: plan.extra_facility_paise, note: 'Add one more active category' }
-          ];
-          container.innerHTML = cards.map(function (card) {
-            return '<article data-price-card="' + EZB.esc(card.label) + '" class="ezb-card p-5">' +
-              '<p class="ezb-eyebrow">' + EZB.esc(card.label) + '</p>' +
-              '<p class="mt-2 text-3xl font-black tracking-tight text-slate-900">' + EZB.wholeRupees(card.price) + '</p>' +
-              '<p class="ezb-text-secondary mt-1 text-sm">' + EZB.esc(card.note) + '</p></article>';
-          }).join('');
-        } catch (error) {
-          container.innerHTML = '<div class="ezb-empty-state sm:col-span-3">Live pricing is temporarily unavailable. Show your venue to continue.</div>';
-        }
-      }
-
-      function renderIndustry(key) {
-        var copy = industries[key] || industries.sports;
-        document.getElementById('industry-title').textContent = copy.title;
-        document.getElementById('industry-copy').textContent = copy.copy;
-        document.getElementById('industry-points').innerHTML = copy.points.map(function (point) {
-          return '<li class="flex items-start gap-2"><span class="text-emerald-600">✓</span><span>' + EZB.esc(point) + '</span></li>';
-        }).join('');
-        document.querySelectorAll('[data-industry]').forEach(function (tab) {
-          tab.setAttribute('aria-selected', String(tab.dataset.industry === key));
-        });
-      }
-
-      /* ---- My Bookings (unchanged self-serve flows) ---- */
-      function istNowTimestamp() {
-        var parts = new Intl.DateTimeFormat('en-CA', {
-          timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit',
-          hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
-        }).formatToParts(new Date());
-        var values = {};
-        parts.forEach(function (part) { values[part.type] = part.value; });
-        return Date.parse(
-          values.year + '-' + values.month + '-' + values.day + 'T' +
-          values.hour + ':' + values.minute + ':' + values.second + '+05:30'
-        );
-      }
-
-      function bookingStartTimestamp(booking) {
-        if (!booking || !booking.slot_date) return NaN;
-        var start = String(booking.start_time || '00:00:00').slice(0, 8);
-        if (start.length === 5) start += ':00';
-        return Date.parse(String(booking.slot_date) + 'T' + start + '+05:30');
-      }
-
-      function isUpcomingBooking(booking) {
-        var start = bookingStartTimestamp(booking);
-        var now = istNowTimestamp();
-        if (Number.isNaN(start) || Number.isNaN(now)) return booking.is_upcoming !== false;
-        return start >= now;
-      }
-
-      function isCancelledBooking(booking) {
-        return /cancel/i.test(String(booking.status || ''));
-      }
-
-      function canManageBooking(booking) {
-        var start = bookingStartTimestamp(booking);
-        return isUpcomingBooking(booking) && !isCancelledBooking(booking) &&
-          !Number.isNaN(start) && start - istNowTimestamp() > 2 * 60 * 60 * 1000 &&
-          Boolean(booking.can_cancel || booking.can_reschedule);
-      }
-
-      function statusClass(status) {
-        var value = String(status || '').toLowerCase();
-        if (value.indexOf('cancel') >= 0) return 'bg-rose-50 text-rose-700';
-        if (value === 'confirmed' || value === 'completed') return 'bg-emerald-50 text-emerald-700';
-        if (value.indexOf('pending') >= 0) return 'bg-amber-50 text-amber-700';
-        return 'bg-slate-100 text-slate-600';
-      }
-
-      function statusLabel(booking) {
-        var status = String(booking.status || '—');
-        if (status.toLowerCase() === 'confirmed' && !isUpcomingBooking(booking)) return 'COMPLETED';
-        return status.toUpperCase();
-      }
-
-      function bookingCard(booking) {
-        var code = String(booking.booking_code || '');
-        var venueCode = String(booking.venue_code || '');
-        var manage = canManageBooking(booking);
-        var compact = 'rounded-md border px-2.5 py-1 text-[11px] font-semibold';
-        var rs = String(booking.refund_status || booking.payment_status || '').toUpperCase();
-        var canDispute = ['REFUND_DUE','PARTIAL_REFUND_DUE','REFUNDED','REFUND_DISPUTED'].indexOf(rs) >= 0;
-        var rescheduleButton = manage && booking.can_reschedule
-          ? '<button type="button" data-reschedule-code="' + EZB.esc(code) + '" class="' + compact + ' border-indigo-300 text-indigo-700 hover:bg-indigo-50">Reschedule</button>'
-          : '';
-        var cancelButton = manage && booking.can_cancel
-          ? '<button type="button" data-cancel-code="' + EZB.esc(code) + '" class="' + compact + ' border-rose-300 text-rose-700 hover:bg-rose-50">Cancel</button>'
-          : '';
-        var disputeButton = canDispute
-          ? '<button type="button" data-dispute-code="' + EZB.esc(code) + '" class="' + compact + ' border-amber-300 text-amber-700 hover:bg-amber-50">' + (rs === 'REFUND_DISPUTED' ? 'Update Follow-up' : 'Report Refund Issue') + '</button>'
-          : '';
-        var summary = [
-          booking.facility_name || ('Facility #' + booking.facility_id),
-          booking.slot_date || '',
-          EZB.timeShort(booking.start_time) + '–' + EZB.timeShort(booking.end_time),
-          EZB.money(booking.amount_paise),
-          code,
-        ].map(function (part) { return EZB.esc(part); }).join(' · ');
-        return [
-          '<article class="rounded-xl border border-slate-200 px-[14px] py-3">',
-          '  <div class="flex items-center justify-between gap-2">',
-          '    <p class="truncate font-bold">' + EZB.esc(booking.venue_name || 'Venue') + '</p>',
-          '    <span class="shrink-0 rounded px-2 py-0.5 text-[10px] font-bold ' + statusClass(booking.status) + '">' + EZB.esc(statusLabel(booking)) + '</span>',
-          '  </div>',
-          '  <p class="mt-1 truncate text-[11px] text-slate-500">' + summary + '</p>',
-          '  <div class="mt-2 flex flex-wrap items-center gap-1.5">',
-          '    <a href="/ticket/' + encodeURIComponent(code) + '" class="rounded-md bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700">View Pass</a>',
-          '    <a href="' + (venueCode ? '/book/' + encodeURIComponent(venueCode) : '/') + '" class="' + compact + ' border-slate-300 text-slate-700 hover:bg-slate-50">Book Again</a>',
-          rescheduleButton, cancelButton, disputeButton,
-          '  </div>',
-          '</article>'
-        ].join('');
-      }
-
-      function renderBookings() {
-        var upcoming = myBookings.filter(function (booking) {
-          return isUpcomingBooking(booking) && !isCancelledBooking(booking);
-        });
-        var past = myBookings.filter(function (booking) {
-          return !isUpcomingBooking(booking) || isCancelledBooking(booking);
-        });
-        var visible = bookingTab === 'upcoming' ? upcoming : past;
-        if (!visible.length) {
-          var empty = bookingTab === 'upcoming' ? 'No upcoming bookings.' : 'No past or cancelled bookings.';
-          myBookingsList.innerHTML = '<p class="ezb-empty-state text-sm">' + empty + '</p>';
-          return;
-        }
-        myBookingsList.innerHTML = visible.map(bookingCard).join('');
-      }
-
-      function setBookingTab(tab) {
-        bookingTab = tab;
-        bookingTabButtons.forEach(function (button) {
-          var active = button.dataset.bookingTab === tab;
-          button.className = active
-            ? 'rounded-lg bg-white px-3 py-2 text-indigo-700 shadow-sm'
-            : 'rounded-lg px-3 py-2 text-slate-500 hover:text-slate-700';
-        });
-        renderBookings();
-      }
-
-      async function loadMyBookings() {
-        if (!EZB.session().token) return;
-        myBookingsList.innerHTML = '<p class="ezb-text-secondary text-sm">Loading bookings…</p>';
-        try {
-          myBookings = await EZB.api('/api/v1/bookings/me?limit=50');
-          renderBookings();
-        } catch (error) {
-          myBookingsList.innerHTML = '<p class="text-sm text-rose-600">' + EZB.esc(error.message) + '</p>';
-        }
-      }
-
-      bookingTabButtons.forEach(function (button) {
-        button.addEventListener('click', function () { setBookingTab(button.dataset.bookingTab); });
-      });
-
-      myBookingsList.addEventListener('click', async function (event) {
-        var rescheduleButton = event.target.closest('[data-reschedule-code]');
-        if (rescheduleButton) {
-          var booking = myBookings.find(function (item) {
-            return item.booking_code === rescheduleButton.dataset.rescheduleCode;
-          });
-          if (booking) EZB.openRescheduleModal(booking, { onSuccess: loadMyBookings });
-          return;
-        }
-        var cancelButton = event.target.closest('[data-cancel-code]');
-        if (cancelButton) {
-          var cBooking = myBookings.find(function (item) { return item.booking_code === cancelButton.dataset.cancelCode; });
-          if (cBooking) EZB.openCancelBookingModal(cBooking, { onSuccess: loadMyBookings });
-          return;
-        }
-        var disputeButton = event.target.closest('[data-dispute-code]');
-        if (disputeButton) {
-          var dBooking = myBookings.find(function (item) { return item.booking_code === disputeButton.dataset.disputeCode; });
-          if (dBooking) {
-            try { await EZB.raiseRefundDispute(dBooking, { onSuccess: loadMyBookings }); } catch (e) { EZB.toast(e.message); }
-          }
-          return;
-        }
-      });
-
-      function renderAuthNav(refreshBookings) {
-        var current = EZB.session();
-        var role = String(current.role || '').toLowerCase();
-        var hasSession = Boolean(current.token);
-        var isStaffPortal = hasSession && (role === 'owner' || role === 'staff');
-        var isAdmin = hasSession && role === 'admin';
-        var isCustomer = hasSession && !isStaffPortal && !isAdmin;
-
-        // Exactly one role-appropriate action pair: never a mixed header.
-        authButton.classList.toggle('hidden', hasSession);
-        listVenueLink.classList.toggle('hidden', hasSession);
-        dashboardLink.classList.toggle('hidden', !isStaffPortal && !isAdmin);
-        dashboardLink.textContent = isAdmin ? 'Admin →' : 'Dashboard →';
-        dashboardLink.setAttribute('href', isAdmin ? '/admin' : '/owner');
-        logoutButton.classList.toggle('hidden', !hasSession);
-        logoutButton.onclick = function () { EZB.logout(); };
-        myBookingsLink.classList.toggle('hidden', !isCustomer);
-        myBookingsSection.classList.toggle('hidden', !isCustomer);
-        myBookingsEdit.onclick = function () {
-          EZB.openEditNameModal({ onSuccess: function () { renderAuthNav(false); } });
-        };
-        if (isCustomer && refreshBookings !== false) loadMyBookings();
-      }
-
-      /* ---- Unified discovery: live filtering plus direct Venue Code jumps ---- */
       function looksLikeVenueCode(value) {
         return /^[A-Za-z]{2,8}-?\d{2,6}$/.test(value);
       }
 
-      document.getElementById('discovery-form').addEventListener('submit', async function (event) {
+      document.getElementById('discovery-form').addEventListener('submit', function (event) {
         event.preventDefault();
         if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
         var query = searchInput.value.trim();
         if (looksLikeVenueCode(query)) {
-          var code = query.replace(/-/g, '').toUpperCase();
-          try {
-            var response = await fetch('/venues/code/' + encodeURIComponent(code), {
-              headers: { Accept: 'application/json' },
-            });
-            if (response.ok) {
-              location.href = '/book/' + encodeURIComponent(code);
-              return;
-            }
-          } catch (error) {
-            // Fall through to name/locality filtering when code lookup is offline.
-          }
+          location.href = '/book/' + encodeURIComponent(query.replace(/-/g, '').toUpperCase());
+          return;
         }
-        // Name/locality search: bring the live venue grid into view smoothly.
-        var exploreSection = document.getElementById('explore-venues');
-        if (exploreSection) {
-          exploreSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }
+        var explore = document.getElementById('explore-venues');
+        if (explore) explore.scrollIntoView({ behavior: 'smooth', block: 'start' });
         loadDiscovery(query);
       });
 
@@ -609,62 +228,38 @@
         if (searchTimer) clearTimeout(searchTimer);
         var query = searchInput.value.trim();
         searchTimer = setTimeout(function () {
-          // Paint from the loaded set immediately, then confirm with the server.
-          var visible = filterVenuesClient(query);
-          renderVenueCards(visible);
-          showStatus(query
-            ? visible.length + ' match(es) for “' + query + '” · checking live venues…'
-            : visible.length + ' live venue(s)', false);
+          renderVenueCards(filterVenuesClient(query));
           loadDiscovery(query, true);
         }, 150);
       });
 
-      results.addEventListener('click', function (event) {
-        if (!event.target.closest('#clear-search')) return;
-        searchInput.value = '';
-        loadDiscovery('');
+      function renderAuthNav() {
+        var current = EZB.session();
+        var role = String(current.role || '').toLowerCase();
+        var hasSession = Boolean(current.token);
+        var isPartner = hasSession && (role === 'owner' || role === 'staff');
+        var isAdmin = hasSession && role === 'admin';
+
+        loginBtn.classList.toggle('hidden', hasSession);
+        logoutBtn.classList.toggle('hidden', !hasSession);
+        listVenueLink.classList.toggle('hidden', hasSession);
+        partnerBar.classList.toggle('hidden', !(isPartner || isAdmin));
+        partnerBarLink.textContent = isAdmin ? 'Signed in as Admin · Open Admin →' : 'Signed in as Venue Partner · Open Owner Cockpit →';
+        partnerBarLink.setAttribute('href', isAdmin ? '/admin' : '/owner');
+      }
+
+      loginBtn.addEventListener('click', function () {
+        EZB.openAuthModal({ roleLocked: null, onSuccess: renderAuthNav });
+      });
+      logoutBtn.addEventListener('click', function () {
+        EZB.logout();
       });
 
-      document.querySelectorAll('[data-industry]').forEach(function (tab) {
-        tab.addEventListener('click', function () { renderIndustry(tab.dataset.industry); });
-      });
-
-      document.getElementById('geo-btn').addEventListener('click', function () {
-        if (!navigator.geolocation) {
-          showStatus('Geolocation is not supported by this browser.', true);
-          return;
-        }
-        showStatus('Getting your location…', false);
-        navigator.geolocation.getCurrentPosition(async function (position) {
-          try {
-            var lat = position.coords.latitude;
-            var lng = position.coords.longitude;
-            var venues = await EZB.api('/venues/search?lat=' + lat + '&lng=' + lng + '&radius_km=10');
-            allVenues = (venues || []).map(function (venue) {
-              return {
-                slug: venue.venue_code, venue_code: venue.venue_code, name: venue.name,
-                address: venue.address, city: venue.city, categories: [],
-                starting_price_paise: 0, is_verified: false, cover_photo_url: null
-              };
-            });
-            renderVenueCards(filterVenuesClient(searchInput.value.trim()));
-            showStatus(allVenues.length ? allVenues.length + ' venue(s) within 10 km' : 'No venues within 10 km.', false);
-          } catch (error) {
-            showStatus(error.message, true);
-          }
-        }, function () {
-          showStatus('Location permission denied. Search by name or locality instead.', true);
-        }, { timeout: 10000 });
-      });
-
-      renderIndustry('sports');
-      setBookingTab('upcoming');
       renderAuthNav();
-      EZB.syncIdentity().then(function () { renderAuthNav(); });
+      EZB.syncIdentity().then(renderAuthNav);
       var initialQuery = new URLSearchParams(window.location.search).get('q') || '';
       searchInput.value = initialQuery;
       loadDiscovery(initialQuery);
-      loadPricing();
     })();
   </script>
 </body>

@@ -36,6 +36,11 @@ def whatsapp_session(
     )
 
 
+@router.post("/whatsapp-session/validate")
+def validate_whatsapp_session(payload: WhatsAppSessionRequest) -> dict[str, Any]:
+    return auth_service.validate_whatsapp_booking_link(payload.wa_token)
+
+
 @router.post("/phone-status", response_model=PhoneStatusResponse)
 def phone_status(payload: PhoneCheckRequest, db: Session = Depends(get_db)) -> dict[str, bool]:
     return auth_service.phone_status(db=db, phone=payload.phone)

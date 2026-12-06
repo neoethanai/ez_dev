@@ -34,13 +34,13 @@
   <link rel="stylesheet" href="/static/css/components.css">
 </head>
 <body class="min-h-screen bg-slate-50 font-sans text-slate-900 antialiased">
-  <header class="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur">
-    <div class="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:flex-nowrap">
+  <header class="sticky top-0 z-40 h-14 border-b border-slate-200 bg-white">
+    <div class="mx-auto flex h-full max-w-4xl items-center justify-between gap-3 px-4">
       <a href="/" class="flex items-center gap-2">
-        <span class="grid h-9 w-9 place-items-center rounded-xl bg-slate-900 text-sm font-black text-white">EB</span>
-        <span class="text-lg font-bold tracking-tight">EzziBook <span class="text-sm font-medium text-slate-400">/ Admin</span></span>
+        <span class="grid h-8 w-8 place-items-center rounded-lg bg-indigo-600 text-xs font-black text-white">EB</span>
+        <span class="text-base font-bold tracking-tight">EzziBook Admin</span>
       </a>
-      <div class="flex flex-wrap items-center justify-end gap-2 sm:flex-nowrap">
+      <div class="flex items-center justify-end gap-2">
         <span data-ezb-identity class="hidden max-w-[12rem] truncate rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-800"></span>
         <a href="/owner" class="rounded-lg px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100">Owner Dashboard</a>
         <button id="logout-btn" type="button" class="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">Logout</button>
@@ -56,14 +56,14 @@
     </div>
   </div>
 
-  <main id="admin-app" class="mx-auto max-w-4xl px-4 pb-20 pt-8">
+  <main id="admin-app" class="mx-auto flex max-w-4xl flex-col px-4 pb-20 pt-6">
     <h1 class="text-2xl font-bold tracking-tight">Admin Console</h1>
     <p class="mt-1 text-sm text-slate-500">Set venue and facility charges. All registered owners are notified on WhatsApp.</p>
 
     <div id="kpi-cards" class="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-4"></div>
 
-    <details id="pricing-section" class="mt-6 rounded-2xl border border-slate-200 bg-white shadow-sm">
-      <summary class="cursor-pointer px-5 py-4 text-sm font-bold text-slate-800">Platform Pricing &amp; EzziBook UPI QR <span id="pricing-section-count" class="ml-2 rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-semibold text-indigo-700">1 plan</span></summary>
+    <details id="pricing-section" class="order-2 mt-6 rounded-2xl border border-slate-200 bg-white shadow-sm">
+      <summary class="cursor-pointer px-5 py-4 text-sm font-bold text-slate-800">Platform Pricing &amp; UPI QR <span id="pricing-section-count" class="ml-2 rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-semibold text-indigo-700">1 plan</span></summary>
       <div class="border-t border-slate-100 p-5">
     <div id="plan-cards" class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3"></div>
 
@@ -71,20 +71,14 @@
       <h2 class="text-lg font-bold">Platform Pricing &amp; GST Configuration</h2>
       <p class="mt-1 text-xs text-slate-500">Every supplier and tax value used on invoices is controlled here. Nothing is hardcoded.</p>
       <div class="mt-4 grid gap-3 sm:grid-cols-2">
-        <label class="text-sm font-medium">First venue fee (₹)
-          <input name="first_venue_rupees" type="number" required min="1" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5">
+        <label class="text-sm font-medium">1st Venue + 1 Category (₹/mo)
+          <input name="first_venue_price_rupees" type="number" required min="0" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5">
         </label>
-        <label class="text-sm font-medium">Included facilities (first venue)
-          <input name="first_venue_included_facilities" type="number" required min="0" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5">
+        <label class="text-sm font-medium">Additional Venue + 1 Category (₹/mo)
+          <input name="additional_venue_price_rupees" type="number" required min="0" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5">
         </label>
-        <label class="text-sm font-medium">Additional venue fee (₹)
-          <input name="additional_venue_rupees" type="number" required min="1" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5">
-        </label>
-        <label class="text-sm font-medium">Included facilities (additional venue)
-          <input name="additional_venue_included_facilities" type="number" required min="0" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5">
-        </label>
-        <label class="text-sm font-medium">Extra facility slot (₹)
-          <input name="extra_facility_rupees" type="number" required min="1" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5">
+        <label class="text-sm font-medium">Each Additional Category (₹/mo)
+          <input name="additional_category_price_rupees" type="number" required min="0" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5">
         </label>
         <label class="text-sm font-medium">Effective mode
           <select name="effective_mode" class="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5">
@@ -158,8 +152,8 @@
       </div>
     </details>
 
-    <details id="invoices-section" class="mt-6 rounded-2xl border border-slate-200 bg-white shadow-sm">
-      <summary class="cursor-pointer px-5 py-4 text-sm font-bold text-slate-800">GST Invoices &amp; GSTR-1 Export <span id="invoices-section-count" class="ml-2 rounded-full bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-600">0 invoices</span></summary>
+    <details id="invoices-section" class="order-5 mt-6 rounded-2xl border border-slate-200 bg-white shadow-sm">
+      <summary class="cursor-pointer px-5 py-4 text-sm font-bold text-slate-800">GST Invoices &amp; GSTR-1 <span id="invoices-section-count" class="ml-2 rounded-full bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-600">0 invoices</span></summary>
       <div id="invoices-panel" class="border-t border-slate-100 p-5">
       <div class="flex flex-wrap items-end justify-between gap-3">
         <div>
@@ -211,7 +205,7 @@
       </div>
     </details>
 
-    <details id="owners-section" class="mt-6 rounded-2xl border border-slate-200 bg-white shadow-sm" open>
+    <details id="owners-section" class="order-1 mt-6 rounded-2xl border border-slate-200 bg-white shadow-sm" open>
       <summary class="cursor-pointer px-5 py-4 text-sm font-bold text-slate-800">Owners &amp; Venues <span id="owners-section-count" class="ml-2 rounded-full bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-600">0 owners</span></summary>
       <div class="border-t border-slate-100 p-5">
       <div class="flex flex-wrap items-end justify-between gap-3">
@@ -260,16 +254,16 @@
       </div>
     </details>
 
-    <details id="support-section" class="mt-6 rounded-2xl border border-slate-200 bg-white shadow-sm">
-      <summary class="cursor-pointer px-5 py-4 text-sm font-bold text-slate-800">Owner Support Issues <span id="support-badge" class="ml-2 rounded-full bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-700">0 open</span></summary>
+    <details id="support-section" class="order-4 mt-6 rounded-2xl border border-slate-200 bg-white shadow-sm">
+      <summary class="cursor-pointer px-5 py-4 text-sm font-bold text-slate-800">Support Tickets <span id="support-badge" class="ml-2 rounded-full bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-700">0 open</span></summary>
       <div class="border-t border-slate-100 p-5">
         <p id="support-summary" class="text-xs text-slate-500">Owner-raised billing and technical issues. Replies stay inside this portal.</p>
         <div id="support-rows" class="mt-3 space-y-3"></div>
       </div>
     </details>
 
-    <details id="refund-section" class="mt-6 rounded-2xl border border-slate-200 bg-white shadow-sm">
-      <summary class="cursor-pointer px-5 py-4 text-sm font-bold text-slate-800">Venue Refund Disputes (Oversight) <span id="refund-badge" class="ml-2 rounded-full bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-600">0 open</span></summary>
+    <details id="refund-section" class="order-3 mt-6 rounded-2xl border border-slate-200 bg-white shadow-sm">
+      <summary class="cursor-pointer px-5 py-4 text-sm font-bold text-slate-800">Dispute Oversight <span id="refund-badge" class="ml-2 rounded-full bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-600">0 open</span></summary>
       <div class="border-t border-slate-100 p-5">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -331,7 +325,6 @@
         ['31', 'Kerala'], ['32', 'Chhattisgarh'], ['33', 'Puducherry'], ['34', 'Andaman & Nicobar'],
         ['35', 'Andhra Pradesh'], ['36', 'Telangana'], ['37', 'Other UT']
       ];
-      var SOLO_SWITCH_BLOCKED_DETAIL = 'Cannot switch to Solo Plan while more than 1 active venue or facility exists. Disable extra facilities first.';
 
       function populateStateSelects() {
         var selects = [
@@ -357,28 +350,17 @@
         if (!plan) {
           return '';
         }
+        var first = Number(plan.first_venue_price == null ? plan.first_venue_paise : plan.first_venue_price);
+        var addVenue = Number(plan.additional_venue_price == null ? plan.additional_venue_paise : plan.additional_venue_price);
+        var addCat = Number(plan.additional_category_price == null ? plan.extra_facility_paise : plan.additional_category_price);
         return [
           '<div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">',
           '  <p class="text-xs font-bold uppercase tracking-widest text-indigo-600">' + EZB.esc(title) + '</p>',
-          '  <p class="mt-2 text-sm text-slate-600">First venue <strong>' + EZB.money(plan.first_venue_paise) + '</strong> (' + plan.first_venue_included_facilities + ' facilities)</p>',
-          '  <p class="mt-1 text-sm text-slate-600">Additional venue <strong>' + EZB.money(plan.additional_venue_paise) + '</strong> (' + plan.additional_venue_included_facilities + ' facilities)</p>',
-          '  <p class="mt-1 text-sm text-slate-600">Extra facility <strong>' + EZB.money(plan.extra_facility_paise) + '</strong></p>',
+          '  <p class="mt-2 text-sm text-slate-600">1st Venue + 1 Category <strong>' + EZB.money(first) + '/mo</strong></p>',
+          '  <p class="mt-1 text-sm text-slate-600">Additional Venue + 1 Category <strong>' + EZB.money(addVenue) + '/mo</strong></p>',
+          '  <p class="mt-1 text-sm text-slate-600">Each Additional Category <strong>' + EZB.money(addCat) + '/mo</strong></p>',
           '  <p class="mt-2 text-xs text-slate-400">Effective ' + EZB.esc(plan.effective_from) + '</p>',
           plan.notice_message ? '  <p class="mt-1 text-xs text-amber-700">' + EZB.esc(plan.notice_message) + '</p>' : '',
-          '</div>',
-        ].join('');
-      }
-
-      function soloPlanCard(solo) {
-        if (!solo) {
-          return '';
-        }
-        return [
-          '<div class="rounded-2xl border border-indigo-200 bg-indigo-50 p-5 shadow-sm">',
-          '  <p class="text-xs font-bold uppercase tracking-widest text-indigo-600">Solo Plan</p>',
-          '  <p class="mt-2 text-2xl font-black text-indigo-900">' + EZB.money(solo.price_paise) + '<span class="text-sm font-semibold">/mo</span></p>',
-          '  <p class="mt-1 text-sm text-indigo-800">' + solo.max_venues + ' venue · ' + solo.max_facilities_per_venue + ' facility</p>',
-          '  <p class="mt-1 text-xs text-indigo-600">' + solo.trial_days + '-day free trial available</p>',
           '</div>',
         ].join('');
       }
@@ -386,16 +368,16 @@
       function renderKpis(kpis) {
         var data = kpis || {};
         var items = [
-          ['Venues', String(data.venues || 0)],
-          ["Today's Bookings", String(data.today_bookings || 0)],
-          ['Open Refund Disputes', String(data.open_refund_disputes || 0)],
-          ['Monthly SaaS MRR in ₹', EZB.money(data.monthly_saas_mrr_paise || 0)],
+          ['Total Venues', String(data.venues || 0)],
+          ['Pending Verification', data.pending_verification == null ? '—' : String(data.pending_verification)],
+          ['Open Disputes', String(data.open_refund_disputes || 0)],
+          ['Platform Revenue', EZB.money(data.monthly_saas_mrr_paise || 0)],
         ];
         kpiCards.innerHTML = items.map(function (item) {
           return [
-            '<div class="rounded-xl border border-slate-200 bg-white px-3 py-2 shadow-sm">',
-            '  <p class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">' + EZB.esc(item[0]) + '</p>',
-            '  <p class="mt-0.5 text-xl font-black text-slate-900">' + EZB.esc(item[1]) + '</p>',
+            '<div class="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">',
+            '  <p class="text-[11px] font-semibold uppercase tracking-wide text-slate-500">' + EZB.esc(item[0]) + '</p>',
+            '  <p class="mt-1 text-2xl font-black text-slate-900">' + EZB.esc(item[1]) + '</p>',
             '</div>',
           ].join('');
         }).join('');
@@ -427,11 +409,9 @@
       function fillForm(plan) {
         form.elements['platform_upi_id'].value = String(plan.platform_upi_id || '');
         renderPlatformUpiQr(plan.platform_upi_id);
-        form.elements['first_venue_rupees'].value = String(plan.first_venue_paise / 100);
-        form.elements['first_venue_included_facilities'].value = String(plan.first_venue_included_facilities);
-        form.elements['additional_venue_rupees'].value = String(plan.additional_venue_paise / 100);
-        form.elements['additional_venue_included_facilities'].value = String(plan.additional_venue_included_facilities);
-        form.elements['extra_facility_rupees'].value = String(plan.extra_facility_paise / 100);
+        form.elements['first_venue_price_rupees'].value = String((plan.first_venue_price == null ? plan.first_venue_paise : plan.first_venue_price) / 100);
+        form.elements['additional_venue_price_rupees'].value = String((plan.additional_venue_price == null ? plan.additional_venue_paise : plan.additional_venue_price) / 100);
+        form.elements['additional_category_price_rupees'].value = String((plan.additional_category_price == null ? plan.extra_facility_paise : plan.additional_category_price) / 100);
         form.elements['gst_enabled'].checked = !!plan.gst_enabled;
         form.elements['supplier_legal_name'].value = String(plan.supplier_legal_name || '');
         form.elements['supplier_trade_name'].value = String(plan.supplier_trade_name || '');
@@ -510,9 +490,11 @@
                '</p>',
           (venue.about_text ? '<p class="truncate text-[11px] text-slate-500">' + EZB.esc(venue.about_text) + '</p>' : ''),
           (isSuspended ? '<p class="truncate text-[11px] text-rose-600">' + EZB.esc(venue.suspension_reason) + '</p>' : ''),
-          (venue.gstin ? '<span class="mt-0.5 inline-block rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">GSTIN ' + EZB.esc(venue.gstin) + '</span>' : ''),
-          (venue.google_maps_url ? ' <a href="' + EZB.esc(venue.google_maps_url) + '" target="_blank" rel="noopener noreferrer" class="ml-1 text-[11px] font-medium text-sky-600 hover:underline">Maps ↗</a>' : ''),
-          '    <span class="ml-1 inline-block text-[10px] font-medium ' + (venue.payout_ready ? 'text-emerald-600' : 'text-amber-600') + '">Payout: ' + (venue.payout_ready ? 'Ready' : 'Not Ready') + '</span>',
+          '    <div class="mt-1 flex flex-wrap items-center gap-1.5">',
+          (venue.gstin ? '<span class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">GSTIN ' + EZB.esc(venue.gstin) + '</span>' : ''),
+          (venue.google_maps_url ? '<a href="' + EZB.esc(venue.google_maps_url) + '" target="_blank" rel="noopener noreferrer" class="text-[11px] font-medium text-sky-600 hover:underline">Maps ↗</a>' : ''),
+          '    <span class="rounded-full px-2 py-0.5 text-[10px] font-semibold ' + (venue.payout_ready ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700') + '">Payout: ' + (venue.payout_ready ? 'Ready' : 'Not Ready') + '</span>',
+          '    </div>',
           '  </div>',
           '  <div class="flex flex-wrap items-center justify-end gap-1.5">',
           '    <span class="rounded-full px-1.5 py-0.5 text-[10px] font-medium ' + (venue.is_verified ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600') + '">' + (venue.is_verified ? 'Verified' : 'Unverified') + '</span>',
@@ -535,15 +517,13 @@
           '  <td class="py-2 pr-3 text-xs text-slate-500">' + EZB.esc(owner.phone) + '</td>',
           '  <td class="py-2 pr-3">' + owner.venue_count + '</td>',
           '  <td class="py-2 pr-3">' + statusBadge(owner.is_active) +
-             '<br><span class="mt-1 inline-block text-xs font-semibold text-indigo-600">' + EZB.esc(owner.plan_code || 'STANDARD') + '</span>' +
-             (owner.trial_ends_at ? '<br><span class="text-[11px] text-slate-400">Trial ends ' + EZB.esc(String(owner.trial_ends_at).slice(0, 10)) + '</span>' : '') +
+             '<br><span class="mt-1 inline-block text-xs font-semibold text-slate-600">Venue limit: ' + Number(owner.max_venues || 3) + '</span>' +
              '</td>',
           '  <td class="py-2 text-right">',
           '    <div class="flex flex-wrap items-center justify-end gap-2">',
           '      <button type="button" data-expand="' + owner.id + '" class="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-indigo-600 hover:bg-indigo-50">' +
             (expanded ? 'Collapse' : 'Expand') + ' Venues (' + owner.venue_count + ')</button>',
-          '      <button type="button" data-trial="' + owner.id + '" class="rounded-lg border border-emerald-200 px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-50">Grant 30-Day Trial</button>',
-           '      <button type="button" data-plan="' + owner.id + '" data-next="' + (owner.plan_code === 'SOLO' ? 'STANDARD' : 'SOLO') + '" title="' + (owner.plan_code === 'SOLO' ? 'Switch back to the Standard Plan' : EZB.esc(SOLO_SWITCH_BLOCKED_DETAIL)) + '" class="rounded-lg border border-indigo-200 px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-50">' + (owner.plan_code === 'SOLO' ? 'Standard Plan' : 'Solo ₹699') + '</button>',
+          '      <button type="button" data-max-venues="' + owner.id + '" data-current="' + Number(owner.max_venues || 3) + '" class="rounded-lg border border-indigo-200 px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-50">Edit Venue Limit</button>',
            '      ' + toggleButton('owner', owner.id, owner.is_active, 'owner ' + (owner.full_name || owner.phone)),
           '    </div>',
           '  </td>',
@@ -775,8 +755,7 @@
         try {
           var pricing = await EZB.api('/admin/pricing');
           cards.innerHTML = planCard('Current plan', pricing.current_plan) +
-            planCard('Upcoming plan', pricing.upcoming_plan) +
-            soloPlanCard(pricing.solo_plan);
+            planCard('Upcoming plan', pricing.upcoming_plan);
           fillForm(pricing.current_plan);
           if (pricingSectionCount) {
             pricingSectionCount.textContent = String((pricing.current_plan ? 1 : 0) + (pricing.upcoming_plan ? 1 : 0)) + ' plans';
@@ -904,50 +883,26 @@
           }
           return;
         }
-        var trialButton = event.target.closest('[data-trial]');
-        if (trialButton) {
-          var trialOwnerId = trialButton.getAttribute('data-trial');
-          var daysText = window.prompt('Trial length in days:', '30');
-          if (daysText === null) return;
-          var days = Number(daysText);
-          if (!Number.isInteger(days) || days < 1) {
-            EZB.toast('Enter a positive number of days.');
+        var maxVenuesButton = event.target.closest('[data-max-venues]');
+        if (maxVenuesButton) {
+          var maxVenuesOwnerId = maxVenuesButton.getAttribute('data-max-venues');
+          var current = Number(maxVenuesButton.getAttribute('data-current') || 3);
+          var nextText = window.prompt('Venue limit for this owner (cannot be below their current venue count):', String(current));
+          if (nextText === null) return;
+          var next = Number(nextText);
+          if (!Number.isInteger(next) || next < 1) {
+            EZB.toast('Enter a positive whole number.');
             return;
           }
           try {
-            var trial = await EZB.api(`/api/v1/admin/owners/${trialOwnerId}/grant-trial`, {
-              method: 'POST',
-              body: JSON.stringify({ days: days }),
+            var updated = await EZB.api(`/api/v1/admin/owners/${maxVenuesOwnerId}/max-venues`, {
+              method: 'PATCH',
+              body: JSON.stringify({ max_venues: next }),
             });
-            EZB.toast(trial.message, 'success');
+            EZB.toast(updated.message, 'success');
             await loadOverview();
           } catch (error) {
             EZB.toast(error.message);
-          }
-          return;
-        }
-        var planButton = event.target.closest('[data-plan]');
-        if (planButton) {
-          var planOwnerId = planButton.getAttribute('data-plan');
-          var nextPlan = planButton.getAttribute('data-next');
-          try {
-            if (nextPlan === 'SOLO') {
-              var eligibility = await EZB.api(`/api/v1/admin/owners/${planOwnerId}/solo-eligibility`);
-              if (!eligibility.can_switch) {
-                EZB.toast(eligibility.message || SOLO_SWITCH_BLOCKED_DETAIL);
-                await loadOverview();
-                return;
-              }
-            }
-            var assigned = await EZB.api(`/api/v1/admin/owners/${planOwnerId}/plan`, {
-              method: 'POST',
-              body: JSON.stringify({ plan_code: nextPlan }),
-            });
-            EZB.toast(assigned.message, 'success');
-            await loadOverview();
-          } catch (error) {
-            EZB.toast(error.message || SOLO_SWITCH_BLOCKED_DETAIL);
-            await loadOverview();
           }
           return;
         }
@@ -993,11 +948,9 @@
           effective_mode: mode,
           platform_upi_id: form.elements['platform_upi_id'].value.trim() || null,
           notice_message: form.elements['notice_message'].value.trim() || null,
-          first_venue_paise: Math.round(Number(form.elements['first_venue_rupees'].value) * 100),
-          first_venue_included_facilities: Number(form.elements['first_venue_included_facilities'].value),
-          additional_venue_paise: Math.round(Number(form.elements['additional_venue_rupees'].value) * 100),
-          additional_venue_included_facilities: Number(form.elements['additional_venue_included_facilities'].value),
-          extra_facility_paise: Math.round(Number(form.elements['extra_facility_rupees'].value) * 100),
+          first_venue_price: Math.round(Number(form.elements['first_venue_price_rupees'].value) * 100),
+          additional_venue_price: Math.round(Number(form.elements['additional_venue_price_rupees'].value) * 100),
+          additional_category_price: Math.round(Number(form.elements['additional_category_price_rupees'].value) * 100),
           gst_enabled: form.elements['gst_enabled'].checked,
           supplier_legal_name: form.elements['supplier_legal_name'].value.trim() || null,
           supplier_trade_name: form.elements['supplier_trade_name'].value.trim() || null,

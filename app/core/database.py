@@ -48,6 +48,7 @@ def ensure_schema(bind: Engine) -> None:
                     text(f"ALTER TABLE {table.name} ADD COLUMN IF NOT EXISTS {definition}")
                 )
     _ensure_onboarding_columns(bind)
+    _ensure_modular_billing_columns(bind)
     _ensure_quota_unlock_columns(bind)
     _ensure_direct_payment_columns(bind)
     _ensure_checkout_payment_columns(bind)
@@ -127,6 +128,29 @@ def _ensure_onboarding_columns(bind: Engine) -> None:
         "ALTER TABLE venues ADD COLUMN IF NOT EXISTS max_facilities INTEGER DEFAULT 3",
         "ALTER TABLE facilities ADD COLUMN IF NOT EXISTS category VARCHAR(80)",
         "ALTER TABLE bookings ADD COLUMN IF NOT EXISTS cart_group_code VARCHAR(24)",
+    )
+    with bind.begin() as connection:
+        for statement in statements:
+            connection.execute(text(statement))
+
+
+def _ensure_modular_billing_columns(bind: Engine) -> None:
+    """Add pay-per-venue / pay-per-category columns and the per-owner venue cap.
+
+    Non-destructive: every statement is idempotent and no column is ever
+    dropped, so existing owners keep their venues and staff assignments.
+    """
+    statements: tuple[str, ...] = (
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS max_venues INTEGER DEFAULT 3",
+        "ALTER TABLE venue_staff ADD COLUMN IF NOT EXISTS staff_role VARCHAR(10) DEFAULT 'desk'",
+        "ALTER TABLE platform_pricing_plans ADD COLUMN IF NOT EXISTS first_venue_price INTEGER DEFAULT 129900",
+        "ALTER TABLE platform_pricing_plans ADD COLUMN IF NOT EXISTS additional_venue_price INTEGER DEFAULT 109900",
+        "ALTER TABLE platform_pricing_plans ADD COLUMN IF NOT EXISTS additional_category_price INTEGER DEFAULT 69900",
+        "UPDATE users SET max_venues = 3 WHERE max_venues IS NULL",
+        "UPDATE venue_staff SET staff_role = 'desk' WHERE staff_role IS NULL",
+        "UPDATE platform_pricing_plans SET first_venue_price = 129900 WHERE first_venue_price IS NULL",
+        "UPDATE platform_pricing_plans SET additional_venue_price = 109900 WHERE additional_venue_price IS NULL",
+        "UPDATE platform_pricing_plans SET additional_category_price = 69900 WHERE additional_category_price IS NULL",
     )
     with bind.begin() as connection:
         for statement in statements:

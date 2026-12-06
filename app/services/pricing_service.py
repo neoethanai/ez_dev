@@ -16,7 +16,6 @@ from app.schemas.pricing import (
     PublicPricingOut,
     VenueQuotaOut,
 )
-from app.services.subscription_service import solo_plan
 
 
 @dataclass(frozen=True)
@@ -152,10 +151,10 @@ def get_public_pricing(db: Session) -> PublicPricingOut:
         max(candidates, key=lambda plan: (plan.created_at, plan.id)) if candidates else None
     )
     return PublicPricingOut(
-        extra_facility_paise=current.extra_facility_paise,
-        extra_facility_fee_paise=current.extra_facility_paise,
-        first_venue_paise=current.first_venue_paise,
-        additional_venue_paise=current.additional_venue_paise,
+        extra_facility_paise=current.additional_category_price,
+        extra_facility_fee_paise=current.additional_category_price,
+        first_venue_paise=current.first_venue_price,
+        additional_venue_paise=current.additional_venue_price,
         effective_from=current.effective_from,
         notice_message=latest_notice.notice_message if latest_notice is not None else None,
         whatsapp_support_number=support_whatsapp_number(),
@@ -198,9 +197,10 @@ def _require_owner(owner: User) -> None:
 
 
 def get_owner_pricing_info(db: Session, owner: User) -> OwnerPricingInfoOut:
-    """Current rates, the owner's quota usage, and any upcoming price change."""
+    """Current rates, the owner's quota usage, and the live modular billing total."""
     _require_owner(owner)
     snapshot = get_pricing_snapshot(db)
+    current = snapshot.current
 
     rows = db.execute(
         select(Venue, func.count(Facility.id))
@@ -230,12 +230,53 @@ def get_owner_pricing_info(db: Session, owner: User) -> OwnerPricingInfoOut:
         )
 
     paid_venue_count = sum(1 for venue in venues if venue.is_paid_active)
+    active_venue_count = paid_venue_count
+    extra_category_count = _owner_extra_categories(db, owner.id)
+
+    monthly_total_paise = 0
+    if active_venue_count:
+        monthly_total_paise = (
+            int(current.first_venue_price)
+            + (active_venue_count - 1) * int(current.additional_venue_price)
+            + extra_category_count * int(current.additional_category_price)
+        )
+
     return OwnerPricingInfoOut(
         current_plan=to_plan_out(snapshot.current),
         upcoming_plan=to_plan_out(snapshot.upcoming) if snapshot.upcoming is not None else None,
-        solo_plan=solo_plan(),
         notice_banner=build_pricing_notice(snapshot.upcoming) if snapshot.upcoming is not None else None,
         paid_venue_count=paid_venue_count,
         pending_venue_count=len(venues) - paid_venue_count,
         venues=venues,
+        max_venues=max(1, int(getattr(owner, "max_venues", 3) or 3)),
+        active_venue_count=active_venue_count,
+        extra_category_count=extra_category_count,
+        monthly_total_paise=monthly_total_paise,
     )
+
+
+def _owner_extra_categories(db: Session, owner_id: int) -> int:
+    """Categories beyond the one included with each active venue (blank = 1 unit)."""
+    rows = db.execute(
+        select(Venue.id, Facility.category, func.count(Facility.id))
+        .join(Facility, Facility.venue_id == Venue.id)
+        .where(
+            Venue.owner_id == owner_id,
+            Venue.is_paid_active.is_(True),
+            Facility.is_active.is_(True),
+        )
+        .group_by(Venue.id, Facility.category)
+    ).all()
+
+    per_venue: dict[int, int] = {}
+    for venue_id, category, quantity in rows:
+        key = (category or "").strip()
+        count = per_venue.get(venue_id, 0)
+        if key:
+            # Named categories count once per venue regardless of unit count.
+            per_venue[venue_id] = count + 1
+        else:
+            # Blank categories count each active unit as its own category.
+            per_venue[venue_id] = count + int(quantity or 0)
+
+    return sum(max(count - 1, 0) for count in per_venue.values())

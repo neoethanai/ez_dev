@@ -128,6 +128,10 @@ class VenueStaff(Base):
     user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), index=True, nullable=False)
     staff_name: Mapped[str] = mapped_column(String(100), nullable=False)
     staff_phone: Mapped[str] = mapped_column(String(20), nullable=False)
+    # RBAC sub-role: "manager" (edit pricing/cancel) or "desk" (reception-only).
+    staff_role: Mapped[str] = mapped_column(
+        String(10), default="desk", server_default="desk", nullable=False
+    )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
@@ -162,6 +166,16 @@ class PlatformPricingPlan(Base):
     additional_venue_paise: Mapped[int] = mapped_column(Integer, default=100000, nullable=False)
     additional_venue_included_facilities: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
     extra_facility_paise: Mapped[int] = mapped_column(Integer, default=50000, nullable=False)
+    # Transparent pay-per-venue / pay-per-category monthly rates (integer paise).
+    first_venue_price: Mapped[int] = mapped_column(
+        Integer, default=129_900, server_default="129900", nullable=False
+    )
+    additional_venue_price: Mapped[int] = mapped_column(
+        Integer, default=109_900, server_default="109900", nullable=False
+    )
+    additional_category_price: Mapped[int] = mapped_column(
+        Integer, default=69_900, server_default="69900", nullable=False
+    )
     effective_from: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, index=True, nullable=False
     )

@@ -40,7 +40,7 @@ UNSUPPORTED_MESSAGE_REPLY = (
 )
 SELECT_CATEGORY_MARKER = "SELECT_CATEGORY"
 SELECT_FACILITY_MARKER = "SELECT_FACILITY"
-WHATSAPP_SESSION_MINUTES = 15
+WHATSAPP_SESSION_MINUTES = 30
 WHATSAPP_SESSION_PURPOSE = "wa_booking_session"
 # Read-only pass tokens stay reusable until they expire so a customer can open
 # their ENTRY PASS at the venue gate without another OTP round-trip.
@@ -51,6 +51,7 @@ WHATSAPP_LINK_USED_DETAIL = (
     "This WhatsApp booking link has already been used. "
     "Please ask for a fresh link on WhatsApp or sign in with OTP."
 )
+WHATSAPP_LINK_EXPIRED_DETAIL = "Link expired"
 _VENUE_CODE_PATTERN = re.compile(r"\b[A-Za-z][A-Za-z0-9]{2,19}\b")
 _MENU_STOPWORDS = {
     "HI", "HIGH", "HELLO", "HEY", "HELP", "NEED", "MENU", "BOOK", "BOOKING",
@@ -242,13 +243,23 @@ def create_whatsapp_booking_token(phone: str, venue_code: str) -> str:
 
 
 def decode_whatsapp_booking_token(wa_token: str) -> dict[str, Any]:
-    """Validate a WhatsApp booking token and return its claims."""
-    payload = decode_access_token(wa_token)
+    """Validate a WhatsApp booking token and return its claims.
+
+    Expired, tampered and wrong-purpose links all fail closed with a single
+    customer-facing message so the UI can hide the booking form.
+    """
+    try:
+        payload = decode_access_token(wa_token)
+    except HTTPException as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=WHATSAPP_LINK_EXPIRED_DETAIL,
+        ) from exc
     subject = payload.get("sub")
     if payload.get("purpose") != WHATSAPP_SESSION_PURPOSE or not isinstance(subject, str) or not subject:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid WhatsApp booking session token",
+            detail=WHATSAPP_LINK_EXPIRED_DETAIL,
         )
     return payload
 

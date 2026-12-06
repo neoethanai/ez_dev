@@ -5,8 +5,6 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from app.schemas.subscription import SoloPlanOut
-
 _GSTIN_FORMAT = re.compile(r"^[0-9]{2}[0-9A-Z]{13}$")
 _STATE_CODE_FORMAT = re.compile(r"^[0-9]{2}$")
 _INVOICE_PREFIX_FORMAT = re.compile(r"^[A-Z0-9]{1,5}$")
@@ -96,6 +94,10 @@ class PricingPlanOut(PricingGstFieldsMixin):
     additional_venue_paise: int
     additional_venue_included_facilities: int
     extra_facility_paise: int
+    # Transparent modular monthly rates (integer paise).
+    first_venue_price: int = 129_900
+    additional_venue_price: int = 109_900
+    additional_category_price: int = 69_900
     effective_from: datetime
     notice_message: str | None = None
     platform_upi_id: str | None = None
@@ -116,6 +118,10 @@ class PricingPlanCreate(PricingGstFieldsMixin):
     additional_venue_paise: int = Field(default=100000, gt=0)
     additional_venue_included_facilities: int = Field(default=2, ge=0)
     extra_facility_paise: int = Field(default=50000, gt=0)
+    # Modular pay-per-venue / pay-per-category monthly rates (integer paise).
+    first_venue_price: int = Field(default=129_900, ge=0)
+    additional_venue_price: int = Field(default=109_900, ge=0)
+    additional_category_price: int = Field(default=69_900, ge=0)
 
 
 class PublicPricingOut(BaseModel):
@@ -144,7 +150,6 @@ class PublicPricingOut(BaseModel):
 class PricingOverviewOut(BaseModel):
     current_plan: PricingPlanOut
     upcoming_plan: PricingPlanOut | None = None
-    solo_plan: SoloPlanOut | None = None
 
 
 class PricingMutationOut(PricingOverviewOut):
@@ -170,3 +175,8 @@ class OwnerPricingInfoOut(PricingOverviewOut):
     paid_venue_count: int
     pending_venue_count: int
     venues: list[VenueQuotaOut]
+    # Live modular billing breakdown shown in the owner Billing & GST card.
+    max_venues: int = 3
+    active_venue_count: int = 0
+    extra_category_count: int = 0
+    monthly_total_paise: int = 0

@@ -116,6 +116,7 @@ class TicketOut(BaseModel):
     """Mobile pass data; secret pass fields are omitted for unauthorized viewers."""
 
     booking_code: str | None = None
+    venue_code: str | None = None
     status: str
     venue_name: str
     venue_address: str

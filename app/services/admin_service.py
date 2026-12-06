@@ -69,7 +69,6 @@ def get_pricing_overview(db: Session, admin: User) -> PricingOverviewOut:
     return PricingOverviewOut(
         current_plan=to_plan_out(snapshot.current),
         upcoming_plan=to_plan_out(snapshot.upcoming) if snapshot.upcoming is not None else None,
-        solo_plan=subscription_service.solo_plan(),
     )
 
 
@@ -129,7 +128,6 @@ def create_pricing_plan(
     return PricingMutationOut(
         current_plan=to_plan_out(snapshot.current),
         upcoming_plan=to_plan_out(snapshot.upcoming) if snapshot.upcoming is not None else None,
-        solo_plan=subscription_service.solo_plan(),
         plan=to_plan_out(plan),
         notified_owners=len(owners),
         message="Pricing plan published and owners notified",
@@ -452,6 +450,7 @@ def get_moderation_overview(
             full_name=owner.full_name,
             is_active=owner.is_active,
             venue_count=len(venues_by_owner[owner.id]),
+            max_venues=subscription_service.owner_max_venues(owner),
             venues=venues_by_owner[owner.id],
             plan_code=subscription_service.effective_plan_code(db, owner),
             trial_ends_at=getattr(owner, "trial_ends_at", None),

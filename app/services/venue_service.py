@@ -596,7 +596,7 @@ def _quota_limit(venue: Venue) -> int:
 
 def _quota_unlock_price_paise(db: Session) -> int:
     """Read the category unlock fee from the plan that is active right now."""
-    return int(get_current_pricing(db).extra_facility_paise)
+    return int(get_current_pricing(db).additional_category_price)
 
 
 def _category_quota_error(
@@ -1072,7 +1072,6 @@ def initiate_extra_facility_payment(
     """Charge the current per-slot fee to unlock one more facility for a venue."""
     venue = _get_owned_venue(db=db, owner=owner, venue_id=venue_id)
     _require_paid_venue(venue)
-    subscription_service.assert_can_add_facility(db, owner, venue.id)
     plan: PlatformPricingPlan = get_current_pricing(db)
 
     payment = PaymentTransaction(
@@ -1143,9 +1142,8 @@ def confirm_mock_payment(db: Session, gateway_order_id: str) -> dict[str, Any]:
 
 
 def add_facility(db: Session, owner: User, venue_id: int, payload: FacilityCreate) -> Facility:
-    venue = _get_owned_venue(db=db, owner=owner, venue_id=venue_id)
+    venue = staff_service.require_managed_venue(db=db, user=owner, venue_id=venue_id)
     _require_paid_venue(venue)
-    subscription_service.assert_can_add_facility(db, owner, venue.id)
 
     category = _clean_optional(getattr(payload, "category", None)) or ""
     _assert_category_quota(db, venue, category)
@@ -1188,9 +1186,8 @@ def bulk_create_facilities(
     if not is_paid:
         price_per_slot = 0
 
-    venue = _get_owned_venue(db=db, owner=owner, venue_id=venue_id)
+    venue = staff_service.require_managed_venue(db=db, user=owner, venue_id=venue_id)
     _require_paid_venue(venue)
-    subscription_service.assert_can_add_facility(db, owner, venue.id)
 
     category = _category_key(payload.category)
     count = max(1, min(MAX_UNITS_PER_CATEGORY, int(payload.count)))
@@ -1232,7 +1229,7 @@ def bulk_update_category(
     A price change can also pin the effective price onto future AVAILABLE slots
     so units that were generated as Free immediately sell at the new price.
     """
-    venue = _get_owned_venue(db=db, owner=owner, venue_id=venue_id)
+    venue = staff_service.require_managed_venue(db=db, user=owner, venue_id=venue_id)
     _require_paid_venue(venue)
 
     category_key = _category_key(payload.category)
@@ -1707,7 +1704,7 @@ def update_facility(
     facility_id: int,
     payload: FacilityUpdate,
 ) -> Facility:
-    venue = _get_owned_venue(db=db, owner=owner, venue_id=venue_id)
+    venue = staff_service.require_managed_venue(db=db, user=owner, venue_id=venue_id)
     _require_paid_venue(venue)
 
     facility = db.execute(
@@ -1751,7 +1748,7 @@ def update_facility(
 
 
 def list_facilities(db: Session, owner: User, venue_id: int) -> list[Facility]:
-    venue = _get_owned_venue(db=db, owner=owner, venue_id=venue_id)
+    venue = staff_service.require_managed_venue(db=db, user=owner, venue_id=venue_id)
     facilities = db.execute(
         select(Facility).where(Facility.venue_id == venue.id).order_by(Facility.id)
     ).scalars().all()
@@ -1759,7 +1756,15 @@ def list_facilities(db: Session, owner: User, venue_id: int) -> list[Facility]:
 
 
 def list_my_venues(db: Session, owner: User) -> list[Venue]:
-    """Return only venues owned by this user (never staff-assigned venues)."""
+    """Return venues this user may manage: owned venues, or an assigned manager's set."""
+    if owner.role == "staff":
+        venue_ids = staff_service.managed_venue_ids(db, owner)
+        if not venue_ids:
+            return []
+        venues = db.execute(
+            select(Venue).where(Venue.id.in_(venue_ids)).order_by(Venue.id)
+        ).scalars().all()
+        return list(venues)
     _require_owner(owner)
     venues = db.execute(
         select(Venue).where(Venue.owner_id == owner.id).order_by(Venue.id)
@@ -2048,6 +2053,7 @@ def list_venue_staff(db: Session, owner: User, venue_id: int) -> list[VenueStaff
             user_id=row.user_id,
             staff_name=row.staff_name,
             staff_phone=row.staff_phone,
+            staff_role=getattr(row, "staff_role", "desk") or "desk",
             is_active=row.is_active,
             created_at=row.created_at,
         )
@@ -2061,6 +2067,12 @@ def add_venue_staff(
     """Assign a named phone number as counter staff for one owned venue."""
     venue = _get_owned_venue(db=db, owner=owner, venue_id=venue_id)
     phone = normalize_phone(payload.staff_phone)
+    staff_role = (getattr(payload, "staff_role", None) or "desk").strip().lower()
+    if staff_role not in {"manager", "desk"}:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="staff_role must be 'manager' or 'desk'",
+        )
     if phone == normalize_phone(owner.phone):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -2101,6 +2113,7 @@ def add_venue_staff(
             user_id=user.id,
             staff_name=payload.staff_name.strip(),
             staff_phone=phone,
+            staff_role=staff_role,
             is_active=True,
         )
         db.add(existing)
@@ -2108,6 +2121,7 @@ def add_venue_staff(
         existing.is_active = True
         existing.staff_name = payload.staff_name.strip()
         existing.staff_phone = phone
+        existing.staff_role = staff_role
         db.add(existing)
     db.commit()
     db.refresh(existing)
@@ -2117,6 +2131,7 @@ def add_venue_staff(
         user_id=existing.user_id,
         staff_name=existing.staff_name,
         staff_phone=existing.staff_phone,
+        staff_role=getattr(existing, "staff_role", "desk") or "desk",
         is_active=existing.is_active,
         created_at=existing.created_at,
     )
@@ -2142,6 +2157,7 @@ def remove_venue_staff(db: Session, owner: User, venue_id: int, staff_id: int) -
         user_id=staff.user_id,
         staff_name=staff.staff_name,
         staff_phone=staff.staff_phone,
+        staff_role=getattr(staff, "staff_role", "desk") or "desk",
         is_active=staff.is_active,
         created_at=staff.created_at,
     )

@@ -13,6 +13,7 @@ from app.schemas.booking import (
     OwnerBookingsResponse,
     RefundDisputeOut,
     RefundDisputeResolveRequest,
+    RescheduleRequest,
     WalkInBookingRequest,
 )
 from app.schemas.slot import BlockRangeRequest, BulkActionOut, BulkPriceUpdateRequest
@@ -24,7 +25,7 @@ from app.schemas.venue import (
     VenueStaffOut,
     WhatsAppLinkOut,
 )
-from app.services import booking_service, slot_service, venue_service
+from app.services import booking_service, slot_service, staff_service, venue_service
 
 router = APIRouter(prefix="/api/v1/owner", tags=["owner"])
 
@@ -32,6 +33,19 @@ router = APIRouter(prefix="/api/v1/owner", tags=["owner"])
 STAFF_COLLECTION_ROUTE = "/venues/{venue_id}/staff"
 STAFF_MEMBER_ROUTE = "/venues/{venue_id}/staff/{staff_id}"
 WALK_IN_ROUTE = "/facilities/{facility_id}/slots/{slot_id}/walk-in"
+
+
+@router.get("/me")
+def owner_me(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, str | None]:
+    """Portal identity: role plus the staff sub-role (manager/desk) if applicable."""
+    staff_role = staff_service.staff_subrole(db, current_user)
+    return {
+        "role": current_user.role,
+        "staff_role": staff_role,
+    }
 
 
 @router.get("/support-tickets", response_model=list[SupportTicketOut])
@@ -245,6 +259,18 @@ def block_slots_range(
         facility_id=facility_id,
         payload=payload,
         apply_to_category=apply_to_category or payload.apply_to_category,
+    )
+
+
+@router.post("/bookings/{booking_id}/adjust-time", response_model=OwnerBookingOut)
+def adjust_booking_time(
+    booking_id: int,
+    payload: RescheduleRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> OwnerBookingOut:
+    return booking_service.owner_adjust_booking_time(
+        db=db, owner=current_user, booking_id=booking_id, payload=payload
     )
 
 

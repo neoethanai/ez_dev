@@ -23,6 +23,10 @@ class User(Base):
     privacy_policy_version: Mapped[str] = mapped_column(String(20), default="v1.0", nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     no_show_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    # Venue cap: how many venues this owner may run under the pay-per-venue plan.
+    max_venues: Mapped[int] = mapped_column(
+        Integer, default=3, server_default="3", nullable=False
+    )
     plan_code: Mapped[str] = mapped_column(
         String(20), default="STANDARD", server_default="STANDARD", nullable=False, index=True
     )

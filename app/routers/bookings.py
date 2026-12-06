@@ -102,6 +102,21 @@ def claim_upi_payment(
     )
 
 
+@router.post(
+    "/api/v1/public/bookings/{booking_or_cart_code}/switch-to-venue",
+    response_model=PaymentVerificationOut,
+)
+def switch_to_pay_at_venue(
+    booking_or_cart_code: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> PaymentVerificationOut:
+    """Convert an unpaid online booking to a confirmed pay-at-venue booking."""
+    return booking_service.switch_to_pay_at_venue(
+        db=db, user=current_user, booking_or_cart_code=booking_or_cart_code
+    )
+
+
 @router.get("/api/v1/public/tickets/{code}", response_model=TicketOut)
 def get_public_ticket(
     code: str,

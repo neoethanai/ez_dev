@@ -5,6 +5,79 @@ from sqlalchemy.orm import Session
 from app.models.user import User
 from app.models.venue import Facility, Venue, VenueStaff
 
+STAFF_ROLE_MANAGER = "manager"
+STAFF_ROLE_DESK = "desk"
+
+
+def staff_subrole(db: Session, user: User) -> str | None:
+    """Resolve a staff user's sub-role across active assignments (manager wins).
+
+    Owners and admins have no staff sub-role; their account role already grants
+    full access. A staff account may hold multiple VenueStaff rows; ``manager``
+    takes precedence over ``desk`` so a promotion is honoured everywhere.
+    """
+    if user.role != "staff":
+        return None
+    rows = db.execute(
+        select(VenueStaff.staff_role).where(
+            VenueStaff.user_id == user.id,
+            VenueStaff.is_active.is_(True),
+        )
+    ).scalars().all()
+    roles = {str(role).lower() for role in rows if role}
+    if STAFF_ROLE_MANAGER in roles:
+        return STAFF_ROLE_MANAGER
+    if STAFF_ROLE_DESK in roles:
+        return STAFF_ROLE_DESK
+    return None
+
+
+def require_manage_access(db: Session, user: User) -> None:
+    """Owners, admins and managers may manage pricing/slots and cancel/refund.
+
+    Desk staff (reception-only) are blocked from these actions but may still
+    check guests in, record walk-ins and block slots.
+    """
+    if user.role in {"owner", "admin"}:
+        return
+    if user.role == "staff" and staff_subrole(db, user) == STAFF_ROLE_MANAGER:
+        return
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Only the venue owner or a facility manager can perform this action",
+    )
+
+
+def managed_venue_ids(db: Session, user: User) -> list[int]:
+    """Venue ids the caller may manage: owned venues, or an assigned manager's set."""
+    if user.role in {"owner", "admin"}:
+        return sorted(
+            {int(venue_id) for venue_id in db.execute(select(Venue.id).where(Venue.owner_id == user.id)).scalars().all()}
+        )
+    if user.role == "staff" and staff_subrole(db, user) == STAFF_ROLE_MANAGER:
+        return active_staff_venue_ids(db, user)
+    return []
+
+
+def require_managed_venue(db: Session, user: User, venue_id: int) -> Venue:
+    """Resolve a venue the caller may manage (owner/admin, or an assigned manager)."""
+    venue = db.get(Venue, venue_id)
+    if venue is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Venue not found")
+    if user.role == "admin":
+        return venue
+    if user.role == "owner":
+        if venue.owner_id == user.id:
+            return venue
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Venue not found")
+    if user.role == "staff" and staff_subrole(db, user) == STAFF_ROLE_MANAGER:
+        if venue_id in active_staff_venue_ids(db, user):
+            return venue
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Only the venue owner or a facility manager can manage this venue",
+    )
+
 
 def require_owner(user: User) -> None:
     """Restrict owner-only settings (venue edits, billing, staff management)."""

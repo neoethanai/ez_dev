@@ -41,7 +41,7 @@
     }
     document.getElementById('login-open-btn').addEventListener('click', function () {
       var params = new URLSearchParams(window.location.search);
-      var partnerIntent = params.get('intent') === 'partner' || params.get('next') === '/owner';
+      var partnerIntent = params.get('mode') === 'owner' || params.get('intent') === 'partner' || params.get('next') === '/owner';
       EZB.openAuthModal({
         roleLocked: partnerIntent ? 'owner' : null,
         onSuccess: routeAfterLogin,

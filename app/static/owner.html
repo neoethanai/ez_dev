@@ -35,7 +35,10 @@
   <link rel="stylesheet" href="/static/css/tokens.css">
   <link rel="stylesheet" href="/static/css/components.css">
   <style>
-    html, body { max-width: 100%; overflow-x: hidden; }
+    html, body { max-width: 100%; }
+    html { overflow-x: hidden; }
+    /* clip (not hidden) keeps the desktop sticky sidebar pinned while the page scrolls. */
+    body { overflow-x: clip; }
     img, input, select, textarea, button { max-width: 100%; }
     .tab-active { background:#4f46e5; color:#fff; }
     .tab-inactive { background:#fff; color:#334155; }
@@ -158,19 +161,74 @@
       }
       .ezb-quick-panel.is-open { transform: translateY(0); }
     }
+    /* Left sidebar navigation + mobile slide-over drawer (collapses below lg/1024px). */
+    .ezb-sidebar {
+      position: fixed; inset: 0 auto 0 0; z-index: 50; width: 16rem;
+      display: flex; flex-direction: column; background: #fff;
+      border-right: 1px solid #e2e8f0; transform: translateX(-102%);
+      transition: transform .18s ease;
+    }
+    .ezb-sidebar.is-open { transform: translateX(0); }
+    .ezb-sidebar-overlay {
+      position: fixed; inset: 0; z-index: 40; background: rgba(15,23,42,.45);
+      opacity: 0; pointer-events: none; transition: opacity .18s ease;
+    }
+    .ezb-sidebar-overlay.is-open { opacity: 1; pointer-events: auto; }
+    .ezb-nav-item {
+      display: flex; align-items: center; gap: .6rem; width: 100%;
+      border-radius: .6rem; padding: .6rem .75rem; font-size: .8125rem;
+      font-weight: 600; color: #334155; text-align: left; white-space: nowrap;
+    }
+    .ezb-nav-item:hover { background: #f1f5f9; }
+    .ezb-nav-item.is-active { background: #4f46e5; color: #fff; }
+    .ezb-nav-item.hidden, .ezb-nav-item[hidden] { display: none !important; }
+    @media (min-width: 1024px) {
+      .ezb-sidebar { position: sticky; top: 0; height: 100vh; transform: none; flex: 0 0 16rem; width: 16rem; }
+      .ezb-sidebar-overlay { display: none; }
+    }
   </style>
 </head>
 <body class="min-h-screen bg-slate-50 font-sans text-slate-900 antialiased">
+  <div class="lg:flex lg:min-h-screen">
+    <div id="ezb-sidebar-overlay" class="ezb-sidebar-overlay"></div>
+    <aside id="ezb-sidebar" class="ezb-sidebar" aria-label="Owner navigation">
+      <div class="flex items-center gap-2 border-b border-slate-200 px-4 py-4">
+        <a href="/" class="flex shrink-0 items-center gap-2">
+          <span class="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-indigo-600 text-sm font-black text-white">EB</span>
+          <span class="text-base font-bold tracking-tight">EzziBook</span>
+        </a>
+      </div>
+      <nav class="flex-1 space-y-1 overflow-y-auto p-3" aria-label="Owner sections">
+        <button data-tab="bookings" class="ezb-nav-item tab-btn is-active">Dashboard</button>
+        <button data-tab="venues" class="ezb-nav-item tab-btn">Venues &amp; Pricing</button>
+        <button data-tab="slots" class="ezb-nav-item tab-btn">Schedule &amp; Slots</button>
+        <button data-tab="followups" class="ezb-nav-item tab-btn">Customers <span id="followup-count" class="ml-auto hidden rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-black text-white">0</span></button>
+        <button data-tab="billing" class="ezb-nav-item tab-btn">Billing &amp; GST</button>
+        <button data-tab="settings" class="ezb-nav-item tab-btn">Settings</button>
+      </nav>
+      <div class="border-t border-slate-200 p-3">
+        <span id="owner-identity-pill" class="hidden items-center gap-2 rounded-lg bg-slate-100 px-3 py-2 text-xs font-semibold text-slate-600">
+          <span id="owner-name" class="truncate"></span>
+        </span>
+      </div>
+    </aside>
+    <div class="flex min-w-0 flex-1 flex-col">
   <header class="ezb-owner-header sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur">
     <div class="mx-auto flex max-w-7xl items-center justify-between gap-2 px-3 sm:px-4">
       <div class="flex min-w-0 items-center gap-2">
-        <a href="/" class="flex shrink-0 items-center gap-2">
+        <button id="sidebar-toggle" type="button" aria-label="Open navigation" aria-expanded="false"
+          class="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-slate-200 text-lg font-black text-slate-600 hover:bg-slate-50 lg:hidden">☰</button>
+        <a href="/" class="flex shrink-0 items-center gap-2 lg:hidden">
           <span class="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-indigo-600 text-sm font-black text-white">EB</span>
           <span class="ezb-owner-brand-text text-base font-bold tracking-tight">EzziBook</span>
         </a>
-        <span id="owner-identity-pill" class="hidden whitespace-nowrap rounded-full bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-600">
-          <span id="owner-name"></span>
-        </span>
+        <div class="hidden min-w-0 items-center gap-2 sm:flex">
+          <select id="global-venue-select" aria-label="Venue selector"
+            class="max-w-[11rem] rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-semibold text-slate-700">
+            <option value="">Loading venues…</option>
+          </select>
+          <span id="global-venue-badge" class="whitespace-nowrap rounded-full bg-slate-100 px-2 py-1 text-[11px] font-bold text-slate-600">—</span>
+        </div>
       </div>
       <div class="relative flex shrink-0 items-center gap-1">
         <button id="sound-toggle-btn" type="button" aria-label="Toggle new-booking sound" title="New-booking sound"
@@ -187,7 +245,7 @@
     </div>
   </header>
 
-  <main class="mx-auto max-w-7xl px-4 py-6">
+  <main class="mx-auto max-w-6xl px-4 py-5 sm:px-6">
     <div id="platform-notice" role="status" class="mb-4 hidden rounded-2xl border border-amber-200 bg-amber-50 p-4 shadow-sm">
       <div class="flex flex-wrap items-start justify-between gap-3">
         <div class="min-w-0">
@@ -198,6 +256,14 @@
       </div>
     </div>
     <div id="schedule-alerts-banner" class="mb-4 hidden rounded-2xl border p-4 shadow-sm"></div>
+    <div id="live-booking-banner" role="status" aria-live="polite" class="mb-4 hidden items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-semibold text-emerald-900 shadow-sm">
+      <span id="live-booking-text" class="min-w-0 break-words"></span>
+      <button id="live-booking-dismiss" type="button" aria-label="Dismiss new booking alert" class="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-emerald-100 text-lg font-black leading-none text-emerald-800 hover:bg-emerald-200">×</button>
+    </div>
+    <button id="dispute-banner" type="button" class="mb-4 hidden w-full items-center justify-between gap-3 rounded-2xl border border-rose-700 bg-rose-600 px-4 py-3 text-left text-sm font-bold text-white shadow-sm hover:bg-rose-700">
+      <span>⚠️ Refund dispute needs action — Resolve Now</span>
+      <span aria-hidden="true">→</span>
+    </button>
     <div class="ezb-owner-hero mb-3">
       <p class="text-xs font-bold uppercase tracking-widest text-indigo-600">Owner / Staff Workspace</p>
       <h1 class="text-2xl font-bold tracking-tight">Owner / Staff Portal</h1>
@@ -217,24 +283,15 @@
       </div>
       <div id="owner-onboarding-steps" class="mt-2 grid gap-1.5 sm:grid-cols-3"></div>
     </section>
-    <nav class="ezb-owner-tabs mb-3" aria-label="Owner sections">
-      <button data-tab="bookings" class="tab-btn tab-active rounded-xl px-4 py-2 text-sm font-semibold border border-indigo-600"><span class="ezb-tab-long">Bookings & Payments</span><span class="ezb-tab-short">Bookings</span></button>
-      <button data-tab="slots" class="tab-btn tab-inactive rounded-xl px-4 py-2 text-sm font-semibold border border-slate-300"><span class="ezb-tab-long">Slot Calendar & Walk-ins</span><span class="ezb-tab-short">Calendar</span></button>
-      <button data-tab="venues" class="tab-btn tab-inactive rounded-xl px-4 py-2 text-sm font-semibold border border-slate-300"><span class="ezb-tab-long">Venues & Facilities</span><span class="ezb-tab-short">Venues</span></button>
-      <button data-tab="followups" class="tab-btn tab-inactive rounded-xl px-4 py-2 text-sm font-semibold border border-slate-300"><span class="ezb-tab-long">Follow-Ups</span><span class="ezb-tab-short">Follow-Ups</span> <span id="followup-count" class="ml-1 hidden rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-black text-white">0</span></button>
-    </nav>
 
     <!-- TAB 1: BOOKINGS & PAYMENTS -->
     <section id="tab-bookings" class="tab-panel mt-6 space-y-4">
       <!-- Compact totals strip: glanceable, never pushes Today's list below the fold. -->
-      <div class="ezb-kpi-strip flex gap-2 overflow-x-auto pb-1">
-        <div class="min-w-[108px] shrink-0 rounded-xl border border-slate-200 bg-white px-3 py-2"><p class="text-[10px] font-semibold uppercase text-slate-500">Online Paid</p><p id="sum-online" class="mt-0.5 text-base font-bold text-emerald-600">₹0</p></div>
-        <div class="min-w-[108px] shrink-0 rounded-xl border border-slate-200 bg-white px-3 py-2"><p class="text-[10px] font-semibold uppercase text-slate-500">Venue Paid</p><p id="sum-venue-paid" class="mt-0.5 text-base font-bold text-indigo-600">₹0</p></div>
-        <div class="min-w-[108px] shrink-0 rounded-xl border border-slate-200 bg-white px-3 py-2"><p class="text-[10px] font-semibold uppercase text-slate-500">Venue Pending</p><p id="sum-venue-pending" class="mt-0.5 text-base font-bold text-amber-600">₹0</p></div>
-        <div class="min-w-[108px] shrink-0 rounded-xl border border-slate-200 bg-white px-3 py-2"><p class="text-[10px] font-semibold uppercase text-slate-500">Refunds Due</p><p id="sum-refunds-due" class="mt-0.5 text-base font-bold text-rose-600">₹0</p></div>
-        <div class="min-w-[100px] shrink-0 rounded-xl border border-slate-200 bg-white px-3 py-2"><p class="text-[10px] font-semibold uppercase text-slate-500">Disputes</p><p id="sum-open-disputes" class="mt-0.5 text-base font-bold text-rose-600">0</p></div>
-        <div class="min-w-[100px] shrink-0 rounded-xl border border-slate-200 bg-white px-3 py-2"><p class="text-[10px] font-semibold uppercase text-slate-500">No-Shows</p><p id="sum-no-shows" class="mt-0.5 text-base font-bold text-amber-600">0</p></div>
-        <div class="min-w-[100px] shrink-0 rounded-xl border border-slate-200 bg-white px-3 py-2"><p class="text-[10px] font-semibold uppercase text-slate-500">Cancelled</p><p id="sum-cancelled" class="mt-0.5 text-base font-bold text-slate-600">0</p></div>
+      <div class="ezb-kpi-strip grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <div class="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3"><p class="text-[11px] font-bold uppercase tracking-wide text-emerald-700">Online Paid</p><p id="sum-online" class="mt-1 text-xl font-bold text-emerald-600">₹0</p></div>
+        <div class="rounded-2xl border border-indigo-200 bg-indigo-50 px-4 py-3"><p class="text-[11px] font-bold uppercase tracking-wide text-indigo-700">Pay at Venue</p><p id="sum-venue-paid" class="mt-1 text-xl font-bold text-indigo-600">₹0</p></div>
+        <div class="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3"><p class="text-[11px] font-bold uppercase tracking-wide text-rose-700">Refunds Due</p><p id="sum-refunds-due" class="mt-1 text-xl font-bold text-rose-600">₹0</p></div>
+        <div class="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3"><p class="text-[11px] font-bold uppercase tracking-wide text-amber-700">Open Disputes</p><p id="sum-open-disputes" class="mt-1 text-xl font-bold text-amber-600">0</p></div>
       </div>
 
       <!-- 2-second reception bar: QR/code check-in plus one-step walk-in or block. -->
@@ -296,6 +353,129 @@
           <p class="text-xs text-indigo-700">Applies to all panels below: <span data-facility-label class="font-semibold">—</span></p>
         </div>
       </div>
+      <!-- Matrix/List toggle + fresh-reload sync (releases stale checkout holds server-side). -->
+      <div class="rounded-2xl border border-slate-200/90 bg-white shadow-sm">
+        <div class="flex flex-wrap items-center gap-2 p-2.5">
+          <span class="text-[11px] font-bold uppercase tracking-widest text-slate-500">View</span>
+          <div id="schedule-view-toggle" class="flex overflow-hidden rounded-lg border border-slate-300" role="group" aria-label="Schedule view">
+            <button id="schedule-view-matrix" type="button" data-schedule-view="matrix" class="schedule-view-btn bg-white px-3 py-1.5 text-xs font-bold text-slate-600">Unit Matrix</button>
+            <button id="schedule-view-list" type="button" data-schedule-view="list" class="schedule-view-btn bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white">Daily Summary</button>
+          </div>
+          <button id="sync-availability-btn" type="button" class="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-700 hover:bg-emerald-100">⟳ Sync Availability</button>
+          <button id="bulk-tools-toggle" type="button" class="ml-auto rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-50" aria-expanded="false" aria-controls="bulk-tools-panel">⚙ Generate &amp; Bulk Tools</button>
+        </div>
+        <div id="bulk-tools-panel" class="hidden border-t border-slate-100 p-3">
+          <div class="grid gap-4 lg:grid-cols-3">
+            <form id="bulk-gen-form" class="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
+              <h3 class="font-bold">Bulk Slot Generator</h3>
+              <p class="text-xs text-slate-500">Facility: <span data-facility-label class="font-semibold text-slate-700">—</span></p>
+              <div class="grid grid-cols-2 gap-2">
+                <div><label class="text-xs text-slate-500">Start date</label><input name="start_date" type="date" required class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm"></div>
+                <div><label class="text-xs text-slate-500">End date</label><input name="end_date" type="date" required class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm"></div>
+                <div><label class="text-xs text-slate-500">Open</label><input name="open_time" type="time" value="06:00" required class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm"></div>
+                <div><label class="text-xs text-slate-500">Close</label><input name="close_time" type="time" value="22:00" required class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm"></div>
+              </div>
+              <div><p class="text-xs font-semibold text-slate-500 mb-1">Weekly Off</p><div class="flex flex-wrap gap-2 text-xs">
+                <label><input type="checkbox" class="skip-day" value="0"> Mon</label>
+                <label><input type="checkbox" class="skip-day" value="1"> Tue</label>
+                <label><input type="checkbox" class="skip-day" value="2"> Wed</label>
+                <label><input type="checkbox" class="skip-day" value="3"> Thu</label>
+                <label><input type="checkbox" class="skip-day" value="4"> Fri</label>
+                <label><input type="checkbox" class="skip-day" value="5"> Sat</label>
+                <label><input type="checkbox" class="skip-day" value="6"> Sun</label>
+              </div></div>
+              <div class="grid grid-cols-2 gap-2">
+                <div><label class="text-xs text-slate-500">Break start</label><input name="break_start" type="time" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm"></div>
+                <div><label class="text-xs text-slate-500">Break end</label><input name="break_end" type="time" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm"></div>
+              </div>
+              <div><label class="text-xs text-slate-500">Weekend Sat—Sun Price (₹, e.g. 600)</label><input name="weekend_price" type="number" min="0" step="0.01" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm"></div>
+              <input type="hidden" name="apply_to_category" value="0">
+              <button type="submit" class="w-full rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700">Generate Slots</button>
+            </form>
+
+            <form id="bulk-price-form" class="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
+              <h3 class="font-bold">Bulk Vacation/Peak Price</h3>
+              <p class="text-xs text-slate-500">Facility: <span data-facility-label class="font-semibold text-slate-700">—</span></p>
+              <p class="text-xs text-slate-500">Updates AVAILABLE slots only; booked slots untouched.</p>
+              <div class="grid grid-cols-2 gap-2">
+                <div><label class="text-xs text-slate-500">Start date</label><input name="start_date" type="date" required class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm"></div>
+                <div><label class="text-xs text-slate-500">End date</label><input name="end_date" type="date" required class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm"></div>
+                <div><label class="text-xs text-slate-500">Start time (opt)</label><input name="start_time" type="time" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm"></div>
+                <div><label class="text-xs text-slate-500">End time (opt)</label><input name="end_time" type="time" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm"></div>
+              </div>
+              <div><label class="text-xs text-slate-500">New price (₹, e.g. 500)</label><input name="price" type="number" min="0" step="0.01" required class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm"></div>
+              <input type="hidden" name="apply_to_category" value="0">
+              <button type="submit" class="w-full rounded-xl bg-amber-500 px-4 py-2.5 text-sm font-semibold text-white hover:bg-amber-600">Update Prices</button>
+            </form>
+
+            <form id="block-range-form" class="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
+              <h3 class="font-bold">Holiday / Closure Blocker</h3>
+              <p class="text-xs text-slate-500">Facility: <span data-facility-label class="font-semibold text-slate-700">—</span></p>
+              <p class="text-xs text-slate-500">Blocks AVAILABLE slots only; booked slots untouched.</p>
+              <div class="grid grid-cols-2 gap-2">
+                <div><label class="text-xs text-slate-500">Start date</label><input name="start_date" type="date" required class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm"></div>
+                <div><label class="text-xs text-slate-500">End date</label><input name="end_date" type="date" required class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm"></div>
+              </div>
+              <div><label class="text-xs text-slate-500">Reason</label><input name="reason" type="text" required maxlength="200" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm" placeholder="Holiday / Maintenance"></div>
+              <input type="hidden" name="apply_to_category" value="0">
+              <button type="submit" class="w-full rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-rose-700">Block Slots</button>
+            </form>
+          </div>
+        </div>
+      </div>
+      <!-- Flat category/service tab bar for the click-based daily schedule. -->
+      <div id="schedule-category-bar" class="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1" role="tablist" aria-label="Category / Service">
+        <p class="text-xs text-slate-500">Loading categories…</p>
+      </div>
+      <div id="slot-list-panel" class="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm">
+        <!-- 3-column daily schedule: category tabs + ‹/› day strip live at the top. -->
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="min-w-0">
+            <h3 class="font-bold">Daily Schedule <span id="slot-date-label" class="text-sm font-normal text-slate-400"></span></h3>
+            <p class="mt-0.5 text-xs text-slate-500">Tap a rose pill for booked/blocked units, the time pill for the unit breakdown, an emerald pill for Walk-In / Block on that hour.</p>
+          </div>
+          <div class="flex items-center gap-2">
+            <button id="schedule-prev-day" type="button" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50">‹ Previous Day</button>
+            <label for="slot-view-date" class="sr-only">Date</label>
+            <input id="slot-view-date" type="date" class="rounded-lg border border-slate-300 px-2 py-2 text-sm">
+            <button id="schedule-next-day" type="button" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50">Next Day ›</button>
+          </div>
+        </div>
+        <p class="mt-1 text-xs text-slate-500">Venue scope: <span data-facility-label class="font-semibold text-slate-700">—</span>. Tap the rose pill for booked &amp; blocked units, the time pill for the Court 1 / Court 2 unit breakdown, or the emerald pill for a Walk-in / Block on that hour.</p>
+        <p id="slot-schedule-context" class="mt-1 hidden text-xs font-semibold text-indigo-700"></p>
+        <div class="mt-3">
+          <div class="flex items-center justify-between gap-2">
+            <button id="load-slots" type="button" class="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-semibold hover:bg-slate-50">Load</button>
+            <p class="min-w-0 truncate text-center text-[11px] font-bold uppercase tracking-widest text-slate-500">30-Day Schedule Strip</p>
+          </div>
+          <div class="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-slate-500">
+            <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-full bg-emerald-500"></span>Open</span>
+            <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-full bg-amber-400"></span>Peak/Custom</span>
+            <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-full bg-rose-500"></span>Holiday</span>
+            <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-full bg-slate-300"></span>No slots</span>
+          </div>
+          <div id="schedule-date-strip" class="mt-2 flex gap-2 overflow-x-auto pb-2"></div>
+        </div>
+        <div id="slot-grid" class="mt-4 grid max-w-xl grid-cols-[3.25rem_1fr_3.25rem] gap-2.5 items-center justify-items-stretch"></div>
+      </div>
+      <div id="master-matrix-panel" class="hidden rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h3 class="font-bold">Master Slot Matrix <span id="matrix-date-label" class="text-sm font-normal text-slate-400"></span></h3>
+          <div class="flex items-center gap-2">
+            <label for="matrix-date" class="text-[11px] font-bold uppercase tracking-wide text-slate-500">Date</label>
+            <input id="matrix-date" type="date" class="rounded-lg border border-slate-300 px-2 py-1.5 text-sm">
+          </div>
+        </div>
+        <div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] font-semibold text-slate-500">
+          <span class="inline-flex items-center gap-1"><span class="h-2.5 w-2.5 rounded border border-emerald-200 bg-emerald-50"></span>Available</span>
+          <span class="inline-flex items-center gap-1"><span class="h-2.5 w-2.5 rounded border border-sky-200 bg-sky-50"></span>Online Booked</span>
+          <span class="inline-flex items-center gap-1"><span class="h-2.5 w-2.5 rounded border border-amber-200 bg-amber-50"></span>Walk-In</span>
+          <span class="inline-flex items-center gap-1"><span class="h-2.5 w-2.5 rounded border border-yellow-300 bg-yellow-50"></span>Checkout Hold</span>
+          <span class="inline-flex items-center gap-1"><span class="h-2.5 w-2.5 rounded border border-slate-200 bg-slate-100"></span>Blocked</span>
+          <span class="text-slate-400">Tap any cell for walk-in, check-in, payment or block actions.</span>
+        </div>
+        <div id="matrix-wrap" class="mt-3 overflow-x-auto"></div>
+      </div>
       <div id="schedule-coverage-bar" class="hidden rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
         <div class="flex flex-wrap items-center gap-3 text-sm">
           <div class="min-w-0">
@@ -314,87 +494,6 @@
             <span id="schedule-coverage-facility" class="font-semibold text-slate-700"></span>
           </div>
         </div>
-      </div>
-      <div class="grid gap-4 lg:grid-cols-3">
-        <form id="bulk-gen-form" class="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
-          <h3 class="font-bold">Bulk Slot Generator</h3>
-          <p class="text-xs text-slate-500">Facility: <span data-facility-label class="font-semibold text-slate-700">—</span></p>
-          <div class="grid grid-cols-2 gap-2">
-            <div><label class="text-xs text-slate-500">Start date</label><input name="start_date" type="date" required class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm"></div>
-            <div><label class="text-xs text-slate-500">End date</label><input name="end_date" type="date" required class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm"></div>
-            <div><label class="text-xs text-slate-500">Open</label><input name="open_time" type="time" value="06:00" required class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm"></div>
-            <div><label class="text-xs text-slate-500">Close</label><input name="close_time" type="time" value="22:00" required class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm"></div>
-          </div>
-          <div><p class="text-xs font-semibold text-slate-500 mb-1">Weekly Off</p><div class="flex flex-wrap gap-2 text-xs">
-            <label><input type="checkbox" class="skip-day" value="0"> Mon</label>
-            <label><input type="checkbox" class="skip-day" value="1"> Tue</label>
-            <label><input type="checkbox" class="skip-day" value="2"> Wed</label>
-            <label><input type="checkbox" class="skip-day" value="3"> Thu</label>
-            <label><input type="checkbox" class="skip-day" value="4"> Fri</label>
-            <label><input type="checkbox" class="skip-day" value="5"> Sat</label>
-            <label><input type="checkbox" class="skip-day" value="6"> Sun</label>
-          </div></div>
-          <div class="grid grid-cols-2 gap-2">
-            <div><label class="text-xs text-slate-500">Break start</label><input name="break_start" type="time" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm"></div>
-            <div><label class="text-xs text-slate-500">Break end</label><input name="break_end" type="time" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm"></div>
-          </div>
-          <div><label class="text-xs text-slate-500">Weekend Sat—Sun Price (₹, e.g. 600)</label><input name="weekend_price" type="number" min="0" step="0.01" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm"></div>
-          <input type="hidden" name="apply_to_category" value="0">
-          <button type="submit" class="w-full rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700">Generate Slots</button>
-        </form>
-
-        <form id="bulk-price-form" class="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
-          <h3 class="font-bold">Bulk Vacation/Peak Price</h3>
-          <p class="text-xs text-slate-500">Facility: <span data-facility-label class="font-semibold text-slate-700">—</span></p>
-          <p class="text-xs text-slate-500">Updates AVAILABLE slots only; booked slots untouched.</p>
-          <div class="grid grid-cols-2 gap-2">
-            <div><label class="text-xs text-slate-500">Start date</label><input name="start_date" type="date" required class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm"></div>
-            <div><label class="text-xs text-slate-500">End date</label><input name="end_date" type="date" required class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm"></div>
-            <div><label class="text-xs text-slate-500">Start time (opt)</label><input name="start_time" type="time" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm"></div>
-            <div><label class="text-xs text-slate-500">End time (opt)</label><input name="end_time" type="time" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm"></div>
-          </div>
-          <div><label class="text-xs text-slate-500">New price (₹, e.g. 500)</label><input name="price" type="number" min="0" step="0.01" required class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm"></div>
-          <input type="hidden" name="apply_to_category" value="0">
-          <button type="submit" class="w-full rounded-xl bg-amber-500 px-4 py-2.5 text-sm font-semibold text-white hover:bg-amber-600">Update Prices</button>
-        </form>
-
-        <form id="block-range-form" class="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
-          <h3 class="font-bold">Holiday / Closure Blocker</h3>
-          <p class="text-xs text-slate-500">Facility: <span data-facility-label class="font-semibold text-slate-700">—</span></p>
-          <p class="text-xs text-slate-500">Blocks AVAILABLE slots only; booked slots untouched.</p>
-          <div class="grid grid-cols-2 gap-2">
-            <div><label class="text-xs text-slate-500">Start date</label><input name="start_date" type="date" required class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm"></div>
-            <div><label class="text-xs text-slate-500">End date</label><input name="end_date" type="date" required class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm"></div>
-          </div>
-          <div><label class="text-xs text-slate-500">Reason</label><input name="reason" type="text" required maxlength="200" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-sm" placeholder="Holiday / Maintenance"></div>
-          <input type="hidden" name="apply_to_category" value="0">
-          <button type="submit" class="w-full rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-rose-700">Block Slots</button>
-        </form>
-      </div>
-
-      <div class="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-        <div class="flex flex-wrap items-center gap-2 justify-between">
-          <h3 class="font-bold">Slot Grid <span id="slot-date-label" class="text-sm font-normal text-slate-400"></span></h3>
-          <div class="flex gap-2 items-center">
-            <input id="slot-view-date" type="date" class="rounded-lg border border-slate-300 px-2 py-2 text-sm">
-            <button id="load-slots" type="button" class="rounded-xl border border-slate-300 px-3 py-2 text-sm font-semibold hover:bg-slate-50">Load</button>
-          </div>
-        </div>
-        <p class="mt-1 text-xs text-slate-500">Facility: <span data-facility-label class="font-semibold text-slate-700">—</span>. Click an AVAILABLE slot to record Walk-in/Phone booking or block it.</p>
-        <p id="slot-schedule-context" class="mt-1 hidden text-xs font-semibold text-indigo-700"></p>
-        <div class="mt-3">
-          <div class="flex items-center justify-between gap-2">
-            <p class="text-[11px] font-bold uppercase tracking-widest text-slate-500">30-Day Schedule Strip</p>
-            <div class="flex flex-wrap gap-2 text-[10px] text-slate-500">
-              <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-full bg-emerald-500"></span>Open</span>
-              <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-full bg-amber-400"></span>Peak/Custom</span>
-              <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-full bg-rose-500"></span>Holiday</span>
-              <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-full bg-slate-300"></span>No slots</span>
-            </div>
-          </div>
-          <div id="schedule-date-strip" class="mt-2 flex gap-2 overflow-x-auto pb-2"></div>
-        </div>
-        <div id="slot-grid" class="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4"></div>
       </div>
 
       <details id="active-holidays-panel" class="ezb-accordion rounded-2xl border border-slate-200 bg-white shadow-sm">
@@ -439,6 +538,7 @@
         <div class="ezb-accordion-body">
         <form id="venue-form" class="space-y-3">
           <h3 class="font-bold">Create Venue</h3>
+          <p id="venue-add-note" class="hidden rounded-lg bg-indigo-50 px-3 py-2 text-xs text-indigo-800"></p>
           <input name="name" required placeholder="Venue name" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
           <input name="address" required placeholder="Address" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
           <div class="grid grid-cols-2 gap-2">
@@ -458,6 +558,19 @@
           <label class="block text-xs font-semibold uppercase tracking-wide text-slate-500">GSTIN (optional)
             <input id="venue-form-gstin" name="gstin" maxlength="20" placeholder="GSTIN (optional)" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal normal-case tracking-normal text-slate-900">
           </label>
+          <label class="block text-xs font-semibold uppercase tracking-wide text-slate-500">Legal Name (for GST)
+            <input id="venue-form-legal-name" name="legal_name" maxlength="150" placeholder="Registered legal name" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal normal-case tracking-normal text-slate-900">
+          </label>
+          <label class="block text-xs font-semibold uppercase tracking-wide text-slate-500">GST Rate
+            <select id="venue-form-gst-rate" name="gst_rate_bps" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal normal-case tracking-normal text-slate-900">
+              <option value="0">0%</option>
+              <option value="500">5%</option>
+              <option value="1200">12%</option>
+              <option value="1800">18%</option>
+            </select>
+          </label>
+          <label class="flex items-center gap-2 text-sm text-slate-700"><input id="venue-form-allow-pay-at-venue" name="allow_pay_at_venue" type="checkbox" class="rounded border-slate-300"> Allow Pay at Venue</label>
+          <label class="flex items-center gap-2 text-sm text-slate-700"><input id="venue-form-allow-online" name="allow_online_payment" type="checkbox" checked class="rounded border-slate-300"> Allow Online Payment / Cashfree</label>
           <select id="venue-form-category" name="business_category" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
             <option value="">Business Category (optional)</option>
             <option value="Clinic">Clinic</option>
@@ -592,7 +705,38 @@
         <div id="followup-history" class="mt-3 space-y-2"></div>
       </div>
     </section>
+
+    <!-- TAB 5: BILLING & GST -->
+    <section id="tab-billing" class="tab-panel mt-6 hidden space-y-4">
+      <div id="billing-breakdown"></div>
+      <div class="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+        <h3 class="font-bold">Billing &amp; GST</h3>
+        <p class="mt-1 text-xs text-slate-500">GST details and online payment configuration per venue. Edit a venue under Venues &amp; Pricing.</p>
+        <div id="billing-gst-list" class="mt-3 space-y-3"></div>
+      </div>
+    </section>
+
+    <!-- TAB 6: SETTINGS -->
+    <section id="tab-settings" class="tab-panel mt-6 hidden space-y-4">
+      <div class="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+        <h3 class="font-bold">Settings</h3>
+        <p class="mt-1 text-xs text-slate-500">Account preferences for your EzziBook portal.</p>
+        <div class="mt-4 grid gap-3 sm:grid-cols-2">
+          <div class="rounded-xl border border-slate-200 p-3">
+            <p class="text-xs font-bold uppercase tracking-wide text-slate-500">Display name</p>
+            <p id="settings-name" class="mt-1 text-sm font-semibold text-slate-800">—</p>
+            <button id="settings-edit-name" type="button" class="mt-2 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white">Edit Name</button>
+          </div>
+          <div class="rounded-xl border border-slate-200 p-3">
+            <p class="text-xs font-bold uppercase tracking-wide text-slate-500">New-booking sound</p>
+            <button id="settings-sound-btn" type="button" class="mt-2 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700">Sound</button>
+          </div>
+        </div>
+      </div>
+    </section>
   </main>
+    </div>
+  </div>
 
   <!-- Slot action modal -->
   <div id="slot-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/40 p-4">
@@ -630,6 +774,19 @@
       <label class="block text-xs font-semibold uppercase tracking-wide text-slate-500">GSTIN (optional)
         <input id="venue-edit-gstin" maxlength="20" placeholder="GSTIN (optional)" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal normal-case tracking-normal text-slate-900">
       </label>
+      <label class="block text-xs font-semibold uppercase tracking-wide text-slate-500">Legal Name (for GST)
+        <input id="venue-edit-legal-name" maxlength="150" placeholder="Registered legal name" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal normal-case tracking-normal text-slate-900">
+      </label>
+      <label class="block text-xs font-semibold uppercase tracking-wide text-slate-500">GST Rate
+        <select id="venue-edit-gst-rate" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal normal-case tracking-normal text-slate-900">
+          <option value="0">0%</option>
+          <option value="500">5%</option>
+          <option value="1200">12%</option>
+          <option value="1800">18%</option>
+        </select>
+      </label>
+      <label class="flex items-center gap-2 text-sm text-slate-700"><input id="venue-edit-allow-pay-at-venue" type="checkbox" class="rounded border-slate-300"> Allow Pay at Venue</label>
+      <label class="flex items-center gap-2 text-sm text-slate-700"><input id="venue-edit-allow-online" type="checkbox" class="rounded border-slate-300"> Allow Online Payment / Cashfree</label>
       <select id="venue-edit-category" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
         <option value="">Business Category (optional)</option>
         <option value="Clinic">Clinic</option>
@@ -770,7 +927,10 @@
             <p class="text-xs text-slate-500">Choose a unit and date.</p>
           </div>
         </div>
-        <button id="quick-next" type="button" class="w-full rounded-lg bg-indigo-600 px-4 py-3 text-sm font-bold text-white hover:bg-indigo-700">Next · Choose Action →</button>
+        <div class="grid grid-cols-2 gap-2">
+          <button id="quick-block-now" type="button" class="rounded-lg border border-rose-300 bg-rose-50 px-3 py-3 text-sm font-bold text-rose-700 hover:bg-rose-100">Block Slot</button>
+          <button id="quick-next" type="button" class="rounded-lg bg-indigo-600 px-3 py-3 text-sm font-bold text-white hover:bg-indigo-700">Next · Choose Action →</button>
+        </div>
       </div>
       <div id="quick-step-2" class="hidden space-y-3">
         <p id="quick-step-summary" class="rounded-lg bg-slate-100 px-3 py-2 text-xs font-semibold text-slate-700">—</p>
@@ -784,8 +944,10 @@
         <div id="quick-guest-fields" class="space-y-2 border-t border-slate-200 pt-3">
           <p class="text-xs font-bold uppercase tracking-wide text-slate-500">Walk-In Guest</p>
           <div>
-            <label for="quick-name" class="block text-xs font-bold uppercase tracking-wide text-slate-500">Customer name</label>
-            <input id="quick-name" type="text" placeholder="Guest name" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
+            <label for="quick-name" class="block text-xs font-bold uppercase tracking-wide text-slate-500">Customer name
+              <span id="quick-repeat-badge" class="ml-1 hidden rounded-full bg-violet-100 px-2 py-0.5 align-middle text-[9px] font-bold uppercase tracking-wide text-violet-700">Repeat Guest</span>
+            </label>
+            <input id="quick-name" type="text" placeholder="Walk-In Guest" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
           </div>
           <div>
             <label for="quick-phone" class="block text-xs font-bold uppercase tracking-wide text-slate-500">Phone (optional)</label>
@@ -803,7 +965,7 @@
 
   <script>
   (function () {
-    var state = { venues: [], facilities: [], presets: [], selectedFacilityId: null, slotCategoryKey: '', slotAllCategory: false, bookings: [], bookingOffset: 0, bookingFilter: 'today', needsActionOnly: false, bookingSearch: '', bookingFacilityId: '', bookingStatusFilter: 'all', bookingTotal: 0, bookingsRequestSeq: 0, ledgerStartDate: '', ledgerEndDate: '', slotModal: null, isStaff: false, staffByVenue: {}, extraFacilityFeePaise: null, gstEnabled: false, gstRatePercent: 0, gstInclusive: false, assistedSetupFeePaise: null, assistedSetupFeeInr: null, supportWhatsappNumber: '', platformNotice: '', followupVenueId: null, followups: null, seenBookingIds: Object.create(null), syncInFlight: false, quotaError: null, scheduleAlerts: [], scheduleAlertsHidden: false, scheduleAlertsShowAll: false, scheduleOverview: null, scheduleHistoryLogs: [], scheduleHistoryShowAll: false, scheduleHistoryFilter: 'all', quotaUnlockOrder: null, supportTickets: [], quickSlotIds: [] };
+    var state = { venues: [], facilities: [], presets: [], selectedFacilityId: null, slotCategoryKey: '', slotAllCategory: false, bookings: [], bookingOffset: 0, bookingFilter: 'today', needsActionOnly: false, bookingSearch: '', bookingFacilityId: '', bookingStatusFilter: 'all', bookingTotal: 0, bookingsRequestSeq: 0, ledgerStartDate: '', ledgerEndDate: '', slotModal: null, isStaff: false, staffRole: null, pricingInfo: null, staffByVenue: {}, extraFacilityFeePaise: null, gstEnabled: false, gstRatePercent: 0, gstInclusive: false, assistedSetupFeePaise: null, assistedSetupFeeInr: null, supportWhatsappNumber: '', platformNotice: '', followupVenueId: null, followups: null, seenBookingIds: Object.create(null), syncInFlight: false, quotaError: null, scheduleAlerts: [], scheduleAlertsHidden: false, scheduleAlertsShowAll: false, scheduleOverview: null, scheduleHistoryLogs: [], scheduleHistoryShowAll: false, scheduleHistoryFilter: 'all', quotaUnlockOrder: null, supportTickets: [], selectedVenueId: null, activeVenueCategory: '', quickSlotIds: [], scheduleView: 'list', matrixSlots: [], matrixBookings: [], dailyRows: [] };
     var NOTICE_DISMISS_KEY = 'ezzibook_platform_notice_dismissed';
     var QUOTA_UTR_PATTERN = /^[A-Za-z0-9]{12,35}$/;
     // Keep this identical to WALK_IN_ROUTE in app/routers/owner.py (plus the router prefix).
@@ -812,6 +974,19 @@
 
     function money(paise){ return EZB.money(paise); }
     function esc(s){ return EZB.esc(s == null ? '' : String(s)); }
+
+    // Whole rupees with Indian digit grouping: 129900 -> ₹1,299.
+    function inrWhole(paise) {
+      var n = Math.floor(Number(paise || 0) / 100);
+      var s = String(Math.abs(n));
+      var last3 = s.slice(-3);
+      var rest = s.slice(0, -3).replace(/\B(?=(\d{2})+(?!\d))/g, ',');
+      return (n < 0 ? '-₹' : '₹') + (rest ? rest + ',' + last3 : last3);
+    }
+
+    function isDeskStaff(){ return state.isStaff && state.staffRole === 'desk'; }
+    function isManagerStaff(){ return state.isStaff && state.staffRole === 'manager'; }
+    function isOwnerUser(){ return !state.isStaff; }
 
     // All quota prices come from the active plan; no hardcoded fares in the UI.
     function unlockPriceLabel() {
@@ -899,6 +1074,26 @@
         // Pricing is optional decoration; never break the workspace if it is unavailable.
         renderPlatformNotice('');
       }
+      if (!state.isStaff) {
+        try { state.pricingInfo = await EZB.api('/venues/pricing-info'); }
+        catch (err) { state.pricingInfo = null; }
+        renderVenueAddNote();
+      }
+    }
+
+    function renderVenueAddNote() {
+      var el = $('venue-add-note');
+      if (!el) return;
+      var info = state.pricingInfo;
+      var first = info && info.current_plan ? Number(info.current_plan.first_venue_price || 0) : 0;
+      var addVenue = info && info.current_plan ? Number(info.current_plan.additional_venue_price || 0) : 0;
+      var venues = info ? Number(info.active_venue_count || 0) : 0;
+      if (!venues) {
+        el.textContent = 'Your first venue starts at ' + (first ? inrWhole(first) + '/mo incl. 1 category' : 'the live platform rate') + '.';
+      } else {
+        el.textContent = 'Adding this venue costs ' + (addVenue ? inrWhole(addVenue) + '/mo incl. 1 category' : 'the live platform rate') + '.';
+      }
+      el.classList.remove('hidden');
     }
 
     function istToday() {
@@ -958,6 +1153,39 @@
     function scheduleVenueId() {
       var f = scheduleFacility();
       return f ? (f.venue_id || (f._venue && f._venue.id)) : null;
+    }
+
+    // Click-based single-venue workspace: the top Venue Switcher is the only venue
+    // scope; it seeds to the first venue so every tab renders exactly one venue.
+    function activeVenueId() {
+      if (state.selectedVenueId) return state.selectedVenueId;
+      var first = state.venues[0];
+      return first ? first.id : null;
+    }
+
+    function seedActiveVenue() {
+      if (!state.selectedVenueId && state.venues.length) {
+        state.selectedVenueId = state.venues[0].id;
+      }
+    }
+
+    function venueScopedFacilities() {
+      var vid = activeVenueId();
+      if (!vid) return state.facilities.slice();
+      var scoped = state.facilities.filter(function(f){
+        return String(f.venue_id || (f._venue && f._venue.id) || '') === String(vid);
+      });
+      return scoped.length ? scoped : state.facilities.slice();
+    }
+
+    // 24h "HH:MM" -> "07:00 am" for the image_Zwx3Zq.png style day rows.
+    function amPmClock(value) {
+      var parts = String(value || '').slice(0, 5).split(':');
+      var hour = Number(parts[0] || 0);
+      var minute = parts[1] || '00';
+      var suffix = hour >= 12 ? 'pm' : 'am';
+      var h12 = hour % 12 || 12;
+      return (h12 < 10 ? '0' : '') + h12 + ':' + minute + ' ' + suffix;
     }
 
     var ALERT_RANK = { expired: 0, urgent: 1, warning: 2, ok: 3 };
@@ -1078,6 +1306,11 @@
       state.selectedFacilityId = fid;
       // Alert jumps target a concrete unit; a previously selected "All <Category>" mode must not leak.
       state.slotAllCategory = false;
+      // The workspace is single-venue: follow the alert's venue so the unit stays in scope.
+      var jumpFacility = state.facilities.find(function(f){ return f.id === fid; });
+      var jumpVenueId = jumpFacility ? Number(jumpFacility.venue_id || (jumpFacility._venue && jumpFacility._venue.id)) : 0;
+      if (jumpVenueId) state.selectedVenueId = jumpVenueId;
+      renderGlobalVenueSelector();
       showTab('slots');
       ensureFacilitySelect();
       var sel = $('slot-facility');
@@ -1292,6 +1525,32 @@
         EZB.bookingAlert('New Booking: ' + customer + ' (' + code + ') — ' + facility + ' at ' + time);
       });
       if (EZB.soundEnabled()) EZB.playNewBookingChime();
+      showLiveBookingBanner(items);
+    }
+
+    function showLiveBookingBanner(items) {
+      var codes = items.map(function(b){ return b.booking_code || ('#' + b.id); });
+      var extra = codes.length > 1 ? ' +' + (codes.length - 1) + ' more' : '';
+      $('live-booking-text').textContent = '🔔 New booking received (' + codes[0] + ')' + extra;
+      $('live-booking-banner').classList.remove('hidden');
+      $('live-booking-banner').classList.add('flex');
+    }
+
+    function renderDisputeBanner(count) {
+      $('dispute-banner').classList.toggle('hidden', !(count > 0));
+      $('dispute-banner').classList.toggle('flex', count > 0);
+    }
+
+    /* Today's feed is checked on every poll so new arrivals surface even on other filters. */
+    async function checkTodayFeed(alertOnNew) {
+      var qs = new URLSearchParams({ date_filter: 'today', status_filter: 'all', limit: '100', offset: '0' });
+      try {
+        var res = await EZB.api('/api/v1/owner/bookings?' + qs.toString());
+        var fresh = observeBookings(res.items || [], alertOnNew);
+        if (fresh.length) announceNewBookings(fresh);
+      } catch (err) {
+        // Best-effort feed: the bookings list refresh reports any error.
+      }
     }
 
     /* One refresh path for the manual button and the 15-second auto-poller. */
@@ -1300,6 +1559,7 @@
       if (state.syncInFlight) return;
       state.syncInFlight = true;
       try {
+        await checkTodayFeed(opts.checkNew !== false);
         await loadBookings(true, { checkNew: opts.checkNew !== false });
         await refreshFollowupBadge();
         var followupsPanel = $('tab-followups');
@@ -1348,27 +1608,178 @@
       state.isStaff = s.role === 'staff';
       $('owner-name').textContent = EZB.maskPhone(s.phone || '');
       $('owner-identity-pill').classList.remove('hidden');
-      if (state.isStaff) {
-        var venuesTab = document.querySelector('[data-tab="venues"]');
-        if (venuesTab) venuesTab.classList.add('hidden');
-        document.querySelector('h1').textContent = 'Staff Counter · Owner / Staff Portal';
-      }
       return true;
     }
 
+    async function loadStaffRole() {
+      if (!state.isStaff) { state.staffRole = null; applyRoleChrome(); return; }
+      try {
+        var me = await EZB.api('/api/v1/owner/me');
+        state.staffRole = (me && (me.staff_role === 'manager' || me.staff_role === 'desk')) ? me.staff_role : 'desk';
+      } catch (err) {
+        state.staffRole = 'desk';
+      }
+      applyRoleChrome();
+    }
+
+    function applyRoleChrome() {
+      var venuesTab = document.querySelector('[data-tab="venues"]');
+      var billingTab = document.querySelector('[data-tab="billing"]');
+      var settingsTab = document.querySelector('[data-tab="settings"]');
+      if (venuesTab) venuesTab.classList.toggle('hidden', isDeskStaff());
+      if (billingTab) billingTab.classList.toggle('hidden', state.isStaff);
+      if (settingsTab) settingsTab.classList.toggle('hidden', isDeskStaff());
+      var h1 = document.querySelector('h1');
+      if (h1) {
+        if (isDeskStaff()) h1.textContent = 'Staff Counter · Owner / Staff Portal';
+        else if (isManagerStaff()) h1.textContent = 'Facility Manager · Owner / Staff Portal';
+        else h1.textContent = 'Owner / Staff Portal';
+      }
+      // Desk staff land directly on Schedule & Slots (the live counter).
+      if (isDeskStaff()) showTab('slots');
+    }
+
+    function renderGlobalVenueSelector() {
+      var sel = $('global-venue-select');
+      if (!sel) return;
+      seedActiveVenue();
+      var current = state.selectedVenueId;
+      // True single-venue workspace: one tappable venue, no "All venues" stack.
+      sel.innerHTML = state.venues.map(function(v){
+        return '<option value="' + v.id + '">' + esc(v.name) + '</option>';
+      }).join('');
+      if (current && state.venues.some(function(v){ return String(v.id) === String(current); })) {
+        sel.value = String(current);
+      } else if (state.venues.length) {
+        sel.value = String(state.venues[0].id);
+        state.selectedVenueId = state.venues[0].id;
+      } else {
+        sel.value = '';
+        state.selectedVenueId = null;
+      }
+      renderGlobalVenueBadge();
+    }
+
+    function renderGlobalVenueBadge() {
+      var badge = $('global-venue-badge');
+      if (!badge) return;
+      if (!state.selectedVenueId) {
+        badge.textContent = state.venues.length ? state.venues.length + ' venue' + (state.venues.length === 1 ? '' : 's') : 'No venues';
+        badge.className = 'whitespace-nowrap rounded-full bg-slate-100 px-2 py-1 text-[11px] font-bold text-slate-600';
+        return;
+      }
+      var v = state.venues.find(function(x){ return String(x.id) === String(state.selectedVenueId); });
+      if (!v) { badge.textContent = '—'; return; }
+      if (!v.is_paid_active) {
+        badge.textContent = 'Inactive';
+        badge.className = 'whitespace-nowrap rounded-full bg-amber-100 px-2 py-1 text-[11px] font-bold text-amber-700';
+      } else {
+        badge.textContent = v.is_verified ? 'Verified' : 'Active';
+        badge.className = 'whitespace-nowrap rounded-full bg-emerald-100 px-2 py-1 text-[11px] font-bold text-emerald-700';
+      }
+    }
+
+    function visibleBookings() {
+      var venueId = activeVenueId();
+      if (!venueId) return state.bookings;
+      return state.bookings.filter(function(b){ return String(b.venue_id) === String(venueId); });
+    }
+
+    function renderBillingGst() {
+      var box = $('billing-gst-list');
+      var breakdown = $('billing-breakdown');
+      if (breakdown) breakdown.innerHTML = renderBillingBreakdown(state.pricingInfo);
+      if (!box) return;
+      if (!state.venues.length) {
+        box.innerHTML = '<p class="text-xs text-slate-400">No venues yet. Create one under Venues &amp; Pricing.</p>';
+        return;
+      }
+      var billingVenues = state.venues.filter(function(v){ return String(v.id) === String(activeVenueId()); });
+      box.innerHTML = billingVenues.map(function(v){
+        var rateBps = Number(v.gst_rate_bps || 0);
+        var rateLabel = rateBps ? (rateBps / 100) + '%' : '0%';
+        return '<div class="rounded-xl border border-slate-200 p-3">' +
+          '<div class="flex flex-wrap items-center justify-between gap-2">' +
+            '<p class="text-sm font-bold">' + esc(v.name) + ' <span class="font-mono text-xs text-indigo-600">' + esc(v.venue_code) + '</span></p>' +
+            '<button type="button" data-edit-venue="' + v.id + '" class="rounded-lg border border-slate-300 px-2 py-1 text-xs font-semibold">Edit</button>' +
+          '</div>' +
+          '<div class="mt-2 grid gap-1 text-xs text-slate-600 sm:grid-cols-2">' +
+            '<p>GSTIN: <span class="font-mono">' + esc(v.gstin || '—') + '</span></p>' +
+            '<p>Legal name: ' + esc(v.legal_name || '—') + '</p>' +
+            '<p>GST rate: ' + esc(rateLabel) + '</p>' +
+            '<p>' + (v.allow_pay_at_venue ? 'Pay at Venue: On' : 'Pay at Venue: Off') + ' · ' + (v.allow_online_payment !== false ? 'Online / Cashfree: On' : 'Online / Cashfree: Off') + '</p>' +
+          '</div>' +
+        '</div>';
+      }).join('');
+    }
+
+    function renderBillingBreakdown(info) {
+      if (!info || !info.current_plan) return '';
+      var first = Number(info.current_plan.first_venue_price || 0);
+      var addVenue = Number(info.current_plan.additional_venue_price || 0);
+      var addCat = Number(info.current_plan.additional_category_price || 0);
+      var venues = Number(info.active_venue_count || 0);
+      var extra = Number(info.extra_category_count || 0);
+      var total = Number(info.monthly_total_paise || 0);
+      var maxVenues = Number(info.max_venues || 3);
+      var lines = [];
+      if (venues) {
+        lines.push('<p class="flex items-baseline justify-between gap-2"><span>' + venues + ' Venue' + (venues === 1 ? '' : 's') + ' (' + inrWhole(first) + ')</span><span class="text-right">' + inrWhole(first) + '</span></p>');
+        if (venues > 1) lines.push('<p class="flex items-baseline justify-between gap-2"><span>' + (venues - 1) + ' Additional Venue' + (venues === 2 ? '' : 's') + ' (' + inrWhole(addVenue) + ' each)</span><span class="text-right">' + inrWhole((venues - 1) * addVenue) + '</span></p>');
+      }
+      if (extra) lines.push('<p class="flex items-baseline justify-between gap-2"><span>' + extra + ' Extra Categor' + (extra === 1 ? 'y' : 'ies') + ' (' + inrWhole(addCat) + ' each)</span><span class="text-right">' + inrWhole(extra * addCat) + '</span></p>');
+      var summary = (venues ? venues + ' Venue' + (venues === 1 ? '' : 's') + ' (' + inrWhole(first) + ')' : '') +
+        (extra ? ' + ' + extra + ' Extra Categor' + (extra === 1 ? 'y' : 'ies') + ' (' + inrWhole(addCat) + ')' : '');
+      var note = '';
+      if (venues > 0) {
+        note = 'Adding a venue: <strong>' + inrWhole(addVenue) + '/mo incl. 1 category</strong> · Adding a category: <strong>+' + inrWhole(addCat) + '/mo</strong>';
+      } else {
+        note = 'Your first venue starts at <strong>' + inrWhole(first) + '/mo incl. 1 category</strong>.';
+      }
+      return '<div class="rounded-2xl border border-indigo-200 bg-indigo-50/70 p-4 shadow-sm">' +
+        '<div class="flex flex-wrap items-center justify-between gap-2">' +
+          '<div><p class="text-xs font-bold uppercase tracking-widest text-indigo-700">Live Billing Breakdown</p>' +
+          '<p class="mt-0.5 text-xs text-indigo-900">' + (summary || 'No active venues yet') + ' = <strong>' + inrWhole(total) + '/mo</strong></p></div>' +
+          '<span class="rounded-full bg-indigo-600 px-2.5 py-1 text-xs font-black text-white">' + inrWhole(total) + '/mo</span>' +
+        '</div>' +
+        '<div class="mt-3 space-y-1 border-t border-indigo-100 pt-2 text-xs text-indigo-900">' + (lines.join('') || '<p>No active venues yet.</p>') + '</div>' +
+        '<p class="mt-2 text-[11px] text-indigo-800">' + note + ' · Venue cap: ' + maxVenues + '.</p>' +
+      '</div>';
+    }
+
+    function renderSettings() {
+      var s = EZB.session();
+      var nameEl = $('settings-name');
+      if (nameEl) nameEl.textContent = s.full_name || EZB.maskPhone(s.phone || '') || '—';
+      var soundBtn = $('settings-sound-btn');
+      if (soundBtn) soundBtn.textContent = EZB.soundEnabled() ? 'Sound On' : 'Muted';
+    }
+
+    function openSidebar() {
+      $('ezb-sidebar').classList.add('is-open');
+      $('ezb-sidebar-overlay').classList.add('is-open');
+      $('sidebar-toggle').setAttribute('aria-expanded', 'true');
+    }
+    function closeSidebar() {
+      $('ezb-sidebar').classList.remove('is-open');
+      $('ezb-sidebar-overlay').classList.remove('is-open');
+      $('sidebar-toggle').setAttribute('aria-expanded', 'false');
+    }
+
     function showTab(name) {
-      if (state.isStaff && name === 'venues') { return; }
+      if (isDeskStaff() && name === 'venues') { return; }
+      if (state.isStaff && name === 'billing') { return; }
       document.querySelectorAll('.tab-panel').forEach(function(p){ p.classList.add('hidden'); });
       $('tab-' + name).classList.remove('hidden');
       document.querySelectorAll('.tab-btn').forEach(function(b){
-        var active = b.dataset.tab === name;
-        b.classList.toggle('tab-active', active);
-        b.classList.toggle('tab-inactive', !active);
+        b.classList.toggle('is-active', b.dataset.tab === name);
       });
       if (name === 'bookings') loadBookings(true);
       if (name === 'slots') { ensureFacilitySelect(); loadSlots(); loadScheduleOverview(); }
       if (name === 'venues') { loadVenues(); }
       if (name === 'followups') { loadFollowups(); refreshFollowupBadge(); }
+      if (name === 'billing') renderBillingGst();
+      if (name === 'settings') renderSettings();
     }
 
     document.querySelectorAll('.tab-btn').forEach(function(b){ b.addEventListener('click', function(){ showTab(b.dataset.tab); }); });
@@ -1456,6 +1867,8 @@
       var canMarkPaid = pendingAtVenue && b.status !== 'CANCELLED' && b.status !== 'NO_SHOW';
       var canClose = !claimed && b.status !== 'CANCELLED' && b.status !== 'NO_SHOW';
       var canRefund = isRefundDue(b);
+      var canAdjust = b.status === 'confirmed' && !b.checked_in_at && b.slot_date === istToday();
+      var canManage = !isDeskStaff();
       var checkoutCode = b.cart_group_code || b.booking_code;
       var refundTo = b.customer_refund_upi || b.customer_phone || '';
       var payBadge = paid
@@ -1467,7 +1880,7 @@
         ? 'Collect ' + money(b.amount_paise || 0) + ' &amp; Check In'
         : 'Check In';
       var refundInfo = '';
-      if (canRefund) {
+      if (canManage && canRefund) {
         refundInfo = '<div class="w-full rounded-lg ' + (ps === 'REFUND_DISPUTED' ? 'bg-amber-50 text-amber-900' : 'bg-rose-50 text-rose-900') + ' px-3 py-2 text-xs">' +
           '<p class="font-bold">' + (ps === 'REFUND_DISPUTED' ? 'Refund dispute / follow-up' : 'Refund due') + ' · ' + money(b.amount_paise || 0) + '</p>' +
           '<p class="mt-0.5">Paid via ' + esc(b.payment_method || 'ONLINE') + ' • Ref: EZB-' + esc(checkoutCode) + (b.upi_utr ? ' • UTR: ' + esc(b.upi_utr) : '') + '</p>' +
@@ -1504,9 +1917,10 @@
           (claimed ? '<button data-action="reject-payment" data-venue="'+b.venue_id+'" data-code="'+esc(checkoutCode)+'" class="rounded-lg bg-rose-600 px-2.5 py-1.5 text-[11px] font-semibold text-white">Reject &amp; Release</button>' : '') +
           (checkInNeeded ? '<button data-action="checkin" data-id="'+b.id+'" class="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700">' + primaryLabel + '</button>' : '') +
           (canMarkPaid && !checkInNeeded ? '<button data-action="markpaid" data-id="'+b.id+'" class="rounded-lg bg-indigo-600 px-2.5 py-1.5 text-[11px] font-semibold text-white">Mark Paid</button>' : '') +
-          (canRefund ? '<button data-action="markrefunded" data-id="'+b.id+'" class="rounded-lg bg-rose-700 px-2.5 py-1.5 text-[11px] font-semibold text-white">Mark Refunded</button>' : '') +
-          (canClose ? '<button data-action="noshow" data-id="'+b.id+'" class="rounded-lg border border-amber-300 px-2 py-1 text-[11px] font-semibold text-amber-700 hover:bg-amber-50">No-Show</button>' : '') +
-          (canClose ? '<button data-action="cancel" data-id="'+b.id+'" class="rounded-lg border border-rose-300 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-50">Cancel</button>' : '') +
+          (canManage && canRefund ? '<button data-action="markrefunded" data-id="'+b.id+'" class="rounded-lg bg-rose-700 px-2.5 py-1.5 text-[11px] font-semibold text-white">Mark Refunded</button>' : '') +
+          (canManage && canAdjust ? '<button data-action="adjust-time" data-id="'+b.id+'" data-facility="'+b.facility_id+'" class="rounded-lg border border-indigo-300 px-2 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50">Adjust Time</button>' : '') +
+          (canManage && canClose ? '<button data-action="noshow" data-id="'+b.id+'" class="rounded-lg border border-amber-300 px-2 py-1 text-[11px] font-semibold text-amber-700 hover:bg-amber-50">No-Show</button>' : '') +
+          (canManage && canClose ? '<button data-action="cancel" data-id="'+b.id+'" class="rounded-lg border border-rose-300 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-50">Cancel</button>' : '') +
           (b.checked_in_at ? '<span class="text-[11px] font-semibold text-emerald-600">Checked in</span>' : '') +
         '</div>' +
         claimDetails +
@@ -1594,11 +2008,9 @@
       state.bookingTotal = 0;
       $('sum-online').textContent = money(0);
       $('sum-venue-paid').textContent = money(0);
-      $('sum-venue-pending').textContent = money(0);
       $('sum-refunds-due').textContent = money(0);
       $('sum-open-disputes').textContent = '0';
-      $('sum-no-shows').textContent = '0';
-      $('sum-cancelled').textContent = '0';
+      renderDisputeBanner(0);
       renderTodaySummary(0, 0);
       $('owner-bookings').innerHTML = '<div class="rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">No bookings found.</div>';
       $('bookings-load-more').classList.add('hidden');
@@ -1631,13 +2043,12 @@
         if (fresh.length) announceNewBookings(fresh);
         $('sum-online').textContent = money(res.summary.online_paid_total || 0);
         $('sum-venue-paid').textContent = money(res.summary.venue_paid_total || 0);
-        $('sum-venue-pending').textContent = money(res.summary.venue_pending_total || 0);
         $('sum-refunds-due').textContent = money(res.summary.refunds_due_total || 0);
         $('sum-open-disputes').textContent = String(res.summary.open_disputes_count || 0);
-        $('sum-no-shows').textContent = String(res.summary.no_show_count || 0);
-        $('sum-cancelled').textContent = String(res.summary.cancelled_count || 0);
+        renderDisputeBanner(Number(res.summary.open_disputes_count) || 0);
         renderTodaySummary(res.today_total_paise || 0, res.today_count || 0);
-        $('owner-bookings').innerHTML = state.bookings.length ? renderBookingGroups(state.bookings) : '<div class="rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">No bookings found.</div>';
+        var visible = visibleBookings();
+        $('owner-bookings').innerHTML = visible.length ? renderBookingGroups(visible) : '<div class="rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">No bookings found.</div>';
         $('bookings-load-more').classList.toggle('hidden', state.bookings.length >= state.bookingTotal);
       } catch (e) {
         if (requestSeq !== state.bookingsRequestSeq) return;
@@ -1749,6 +2160,7 @@
           if (booking && withinNoShowGrace(booking) && !confirm('This slot started less than 15 minutes ago. Mark it as No-Show anyway?')) return;
           await EZB.api('/api/v1/owner/bookings/' + id + '/no-show', { method:'POST' });
         }
+        else if (action === 'adjust-time') { await openAdjustTimePicker(id, btn.dataset.facility); return; }
         else if (action === 'cancel') { var reason = await promptReason('Cancel booking reason'); if(!reason) return; await EZB.api('/api/v1/owner/bookings/' + id + '/cancel', { method:'POST', body: JSON.stringify({reason: reason}) }); }
         else if (action === 'markrefunded') {
           var booking = state.bookings.find(function(item){ return String(item.id) === String(id); });
@@ -1766,6 +2178,51 @@
         EZB.toast('Updated.', 'success');
         loadBookings(true);
       } catch (err) { EZB.toast(err.message); }
+    });
+
+    var adjustTarget = null;
+    async function openAdjustTimePicker(bookingId, facilityId) {
+      adjustTarget = { bookingId: bookingId };
+      $('slot-modal-title').textContent = 'Adjust Time';
+      $('slot-modal-info').textContent = 'Move this booking to another open slot today (same price).';
+      $('slot-modal-body').innerHTML = '<p class="text-sm text-slate-500">Loading open slots…</p>';
+      $('slot-modal-confirm').classList.add('hidden');
+      showDialog('slot-modal');
+      try {
+        var slots = await EZB.api('/facilities/' + facilityId + '/slots?slot_date=' + encodeURIComponent(istToday()));
+        var open = slots.filter(function(s){ return s.status === 'available'; });
+        $('slot-modal-body').innerHTML = open.length
+          ? '<div class="grid grid-cols-2 gap-2">' + open.map(function(s){
+              return '<button type="button" data-adjust-slot="' + s.id + '" class="rounded-xl border border-slate-300 bg-white p-2 text-left text-sm font-bold text-slate-900 hover:border-emerald-400 hover:bg-emerald-50">' +
+                EZB.timeShort(s.start_time) + ' – ' + EZB.timeShort(s.end_time) +
+                (s.is_passed ? '<span class="block text-[10px] font-semibold text-amber-700">Late · already started</span>' : '') + '</button>';
+            }).join('') + '</div>'
+          : '<p class="text-sm text-slate-500">No open slots left today for this unit.</p>';
+      } catch (err) {
+        $('slot-modal-body').innerHTML = '<p class="text-sm text-rose-700">' + esc(err.message) + '</p>';
+      }
+    }
+    $('slot-modal-body').addEventListener('click', async function(e){
+      var pick = e.target.closest('[data-adjust-slot]');
+      if (!pick || !adjustTarget) return;
+      try {
+        await EZB.api('/api/v1/owner/bookings/' + adjustTarget.bookingId + '/adjust-time', {
+          method: 'POST', body: JSON.stringify({ slot_id: Number(pick.dataset.adjustSlot) })
+        });
+        adjustTarget = null;
+        closeSlotModal();
+        EZB.toast('Booking time adjusted.', 'success');
+        loadBookings(true);
+        if (state.selectedFacilityId) { loadSlots(); loadScheduleOverview(); }
+      } catch (err) { EZB.toast(err.message); }
+    });
+    $('live-booking-dismiss').addEventListener('click', function(){
+      $('live-booking-banner').classList.add('hidden');
+      $('live-booking-banner').classList.remove('flex');
+    });
+    $('dispute-banner').addEventListener('click', function(){
+      showTab('bookings');
+      $('needs-action-pill').click();
     });
 
     // ---------- VENUES / FACILITIES ----------
@@ -1806,8 +2263,8 @@
       state.facilities = [];
       state.staffByVenue = {};
       $('support-panel').classList.toggle('hidden', !!state.isStaff);
-      if (state.isStaff) {
-        // Staff only see facilities at their assigned venues.
+      if (isDeskStaff()) {
+        // Desk staff only see facilities at their assigned venues.
         try {
           var counterFacilities = await EZB.api('/api/v1/owner/counter/facilities');
           var venuesById = {};
@@ -1827,6 +2284,7 @@
         renderOwnerOnboarding();
         ensureFacilitySelect();
         renderBookingFacilityFilter();
+        renderGlobalVenueSelector();
         loadScheduleAlerts();
         return;
       }
@@ -1843,22 +2301,23 @@
           var facs = await EZB.api('/venues/' + v.id + '/facilities');
           facs.forEach(function(f){ f._venue = v; state.facilities.push(f); });
           v._facilities = facs;
-          var staff = await EZB.api('/api/v1/owner/venues/' + v.id + '/staff');
+          var staff = isOwnerUser() ? await EZB.api('/api/v1/owner/venues/' + v.id + '/staff') : [];
           state.staffByVenue[v.id] = staff;
         } catch(err) { v._facilities = []; }
       }
-      $('bulk-panel').classList.remove('hidden');
-      $('create-venue-panel').classList.remove('hidden');
+      $('bulk-panel').classList.toggle('hidden', isDeskStaff());
+      $('create-venue-panel').classList.toggle('hidden', state.isStaff);
       // Brand-new owners see the setup form; owners with venues start with a calm list.
-      $('create-venue-panel').open = state.venues.length === 0;
+      $('create-venue-panel').open = state.venues.length === 0 && isOwnerUser();
       renderBulkVenues();
       renderSupportVenues();
-      loadSupportTickets();
+      if (isOwnerUser()) loadSupportTickets();
       renderFacilityCategorySelect();
       renderVenues();
       renderOwnerOnboarding();
       ensureFacilitySelect();
       renderBookingFacilityFilter();
+      renderGlobalVenueSelector();
       loadScheduleAlerts();
     }
 
@@ -2234,15 +2693,67 @@
     }
 
     function visibleSlotFacilities() {
+      var facilities = venueScopedFacilities();
       var key = state.slotCategoryKey;
-      return key ? state.facilities.filter(function(f){ return facilityCategoryKey(f) === key; }) : state.facilities.slice();
+      return key ? facilities.filter(function(f){ return facilityCategoryKey(f) === key; }) : facilities;
     }
+
+    // Flat category/service tab bar (image_Zwx3Zq.png style) — one tap switches the
+    // entire Schedule & Slots screen to that category; mirrors #slot-category state.
+    function renderCategoryTabBar() {
+      var bar = $('schedule-category-bar');
+      if (!bar) return;
+      var facilities = venueScopedFacilities();
+      var groups = [];
+      var byKey = Object.create(null);
+      facilities.forEach(function(f){
+        var key = facilityCategoryKey(f);
+        if (!byKey[key]) { byKey[key] = { key: key, label: facilityCategoryLabel(f), count: 0 }; groups.push(byKey[key]); }
+        byKey[key].count += 1;
+      });
+      groups.sort(function(a, b){ return a.label.localeCompare(b.label); });
+      var current = state.slotCategoryKey || '';
+      function tabHtml(key, label, count) {
+        var active = key === current;
+        return '<button type="button" data-cat-tab="' + esc(key) + '" role="tab" aria-selected="' + (active ? 'true' : 'false') + '" class="shrink-0 rounded-full border px-3.5 py-2 text-xs font-bold ' +
+          (active ? 'border-emerald-600 bg-emerald-600 text-white' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50') + '">' +
+          esc(label) + ' <span class="text-[10px] font-semibold opacity-75">' + count + '</span></button>';
+      }
+      if (!groups.length) {
+        bar.innerHTML = '<p class="text-xs text-slate-500">No units in this venue yet — add categories under Venues &amp; Pricing.</p>';
+        return;
+      }
+      bar.innerHTML = tabHtml('', 'All Services', facilities.length) +
+        groups.map(function(g){ return tabHtml(g.key, g.label, g.count); }).join('');
+    }
+
+    // Shared entry point for the tab bar and the legacy #slot-category select.
+    function applySlotCategoryTab(key) {
+      var sel = $('slot-category');
+      if (sel) sel.value = key || '';
+      state.slotCategoryKey = key || '';
+      // A chosen category defaults to managing the whole category when it has units to group.
+      state.slotAllCategory = !!state.slotCategoryKey && visibleSlotFacilities().length >= 2;
+      clearCategoryApplyFlags();
+      // Let ensureFacilitySelect() choose the first unit (or "All <Category>").
+      state.selectedFacilityId = null;
+      ensureFacilitySelect();
+      renderCategoryTabBar();
+      loadSlots();
+      loadScheduleOverview();
+    }
+
+    $('schedule-category-bar').addEventListener('click', function(e){
+      var tab = e.target.closest('[data-cat-tab]');
+      if (!tab) return;
+      applySlotCategoryTab(tab.dataset.catTab);
+    });
 
     function renderSlotCategoryFilter() {
       var sel = $('slot-category');
       if (!sel) return;
       var counts = Object.create(null);
-      state.facilities.forEach(function(f){
+      venueScopedFacilities().forEach(function(f){
         var key = facilityCategoryKey(f);
         counts[key] = (counts[key] || 0) + 1;
       });
@@ -2250,22 +2761,12 @@
       var current = state.slotCategoryKey || '';
       if (current && !counts[current]) current = '';
       state.slotCategoryKey = current;
-      sel.innerHTML = '<option value="">All Categories (' + state.facilities.length + ')</option>' + keys.map(function(key){
-        var label = facilityCategoryLabel(state.facilities.find(function(f){ return facilityCategoryKey(f) === key; }));
+      sel.innerHTML = '<option value="">All Categories (' + venueScopedFacilities().length + ')</option>' + keys.map(function(key){
+        var label = facilityCategoryLabel(venueScopedFacilities().find(function(f){ return facilityCategoryKey(f) === key; }));
         return '<option value="' + esc(key) + '">' + esc(label) + ' (' + counts[key] + ')</option>';
       }).join('');
       sel.value = current;
-      sel.onchange = function(){
-        state.slotCategoryKey = sel.value;
-        // A chosen category defaults to managing the whole category when it has units to group.
-        state.slotAllCategory = !!sel.value && visibleSlotFacilities().length >= 2;
-        clearCategoryApplyFlags();
-        // Let ensureFacilitySelect() choose the first unit (or "All <Category>").
-        state.selectedFacilityId = null;
-        ensureFacilitySelect();
-        loadSlots();
-        loadScheduleOverview();
-      };
+      sel.onchange = function(){ applySlotCategoryTab(sel.value); };
     }
 
     function ensureFacilitySelect() {
@@ -2280,6 +2781,7 @@
         clearCategoryApplyFlags();
       }
       renderSlotCategoryFilter();
+      renderCategoryTabBar();
       var visible = visibleSlotFacilities();
       var groups = [];
       var byKey = Object.create(null);
@@ -2360,7 +2862,7 @@
       if (!section) return;
       var box = section.querySelector('[data-qr-box]');
       box.innerHTML = '';
-      box.textContent = message || 'Open this section to generate your standee.';
+      box.textContent = message || 'Tap Generate QR to create your standee.';
       section.querySelector('[data-qr-link]').textContent = '';
       var copy = section.querySelector('[data-qr-copy]');
       copy.disabled = true;
@@ -2474,7 +2976,7 @@
       } catch(err) {
         // The venue and owner phones on the page are enough for the wa.me link.
       }
-      if (!section.isConnected || !section.open) return;
+      if (!section.isConnected) return;
       renderVenueQr(section, v, buildWhatsappStandeeLink(v, configuredNumber));
     }
 
@@ -2510,7 +3012,7 @@
 
     function categoryBulkBar(group, venueId) {
       var active_count = group.items.filter(function(f){ return f.is_active !== false; }).length;
-      if (state.isStaff || active_count === 0) return '';
+      if (isDeskStaff() || active_count === 0) return '';
       var price = uniformValue(group.items, function(f){ return ((Number(f.price_per_slot_paise) || 0) / 100).toFixed(2); });
       var weekend = uniformValue(group.items, function(f){ return f.weekend_price == null ? '' : (Number(f.weekend_price) / 100).toFixed(2); });
       var duration = uniformValue(group.items, function(f){ return String(f.slot_duration_minutes || 60); });
@@ -2534,7 +3036,7 @@
     }
 
     function facilityInlineEditor(f) {
-      if (state.isStaff) return '';
+      if (isDeskStaff()) return '';
       var venueId = f._venue ? f._venue.id : f.venue_id;
       var category = f.category || f.sport_or_category || '';
       var price = ((Number(f.price_per_slot_paise) || 0) / 100).toFixed(2);
@@ -2555,6 +3057,7 @@
     }
 
     function groupedFacilities(facilities, collapsedByDefault, venueId) {
+      // Single-active-category workspace: tabs pick one category, only its units render.
       var groups = [];
       var byCategory = Object.create(null);
       facilities.forEach(function(facility){
@@ -2563,36 +3066,55 @@
         byCategory[label].items.push(facility);
       });
       if (!groups.length) return '<p class="text-xs text-slate-400">No facilities yet.</p>';
-      var collapsed = collapsedByDefault && groups.length >= 2;
-      return '<div class="space-y-2">' + groups.map(function(group){
-        var rows = group.items.map(function(f){
-          return '<div data-facility-card="'+f.id+'" class="rounded-lg border border-slate-200 p-2.5">' +
-            '<div class="flex flex-wrap items-center justify-between gap-2">' +
-              '<div class="min-w-0"><p class="font-semibold text-sm">'+esc(f.name)+'</p>' +
-              '<p class="text-xs text-slate-500">'+(f.is_paid_booking?money(f.price_per_slot_paise):'Free')+' — '+f.slot_duration_minutes+'m — '+esc(f.payment_mode||'BOTH')+(f.weekend_price!=null?' — Wknd ₹'+(Number(f.weekend_price)/100).toFixed(2):'')+(f.allow_player_joins===false?' — Appointments':' — Open Games')+(f.is_active===false?' — Inactive':'')+'</p></div>' +
-              (state.isStaff ? '' : '<div class="flex shrink-0 gap-2">' +
-                '<button type="button" data-toggle-facility-edit="'+f.id+'" class="rounded-lg border border-slate-300 px-2 py-1 text-xs font-semibold">Edit</button>' +
-                (f.is_active === false
-                  ? '<button type="button" data-reactivate-fac="'+f.id+'" data-venue="'+f._venue.id+'" class="btn-reactivate-facility rounded-lg border border-emerald-700 bg-emerald-600 px-3 py-1 text-xs font-bold text-white hover:bg-emerald-700">Reactivate</button>'
-                  : '<button data-delete-fac="'+f.id+'" data-venue="'+f._venue.id+'" class="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-100">Delete</button>') +
-              '</div>') + '</div>' +
-            facilityInlineEditor(f) + '</div>';
-        }).join('');
-        var prices = group.items.filter(function(f){ return f.is_paid_booking !== false; })
-          .map(function(f){ return Number(f.price_per_slot_paise) || 0; });
-        var priceText = prices.length
-          ? (Math.min.apply(null, prices) === Math.max.apply(null, prices)
-            ? EZB.wholeRupees(Math.min.apply(null, prices))
-            : EZB.wholeRupees(Math.min.apply(null, prices)) + '–' + EZB.wholeRupees(Math.max.apply(null, prices)))
-          : 'Free';
-        if (prices.length && group.items.some(function(f){ return f.is_paid_booking === false; })) priceText += ' / Free';
-        return '<details class="ezb-accordion rounded-xl border border-indigo-100 bg-indigo-50/40"' + (collapsed ? '' : ' open') + '>' +
-          '<summary class="ezb-summary"><span class="font-bold uppercase tracking-wide text-indigo-700">'+esc(group.label)+'</span>' +
+      groups.sort(function(a, b){ return a.label.localeCompare(b.label); });
+      if (!state.activeVenueCategory || !byCategory[state.activeVenueCategory]) {
+        state.activeVenueCategory = groups[0].label;
+      }
+      var tabs = groups.map(function(group){
+        var active = group.label === state.activeVenueCategory;
+        return '<button type="button" data-venue-cat-tab="' + esc(group.label) + '" class="shrink-0 rounded-full border px-3 py-1.5 text-xs font-bold ' +
+          (active ? 'border-emerald-600 bg-emerald-600 text-white' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50') + '">' +
+          esc(group.label) + ' <span class="text-[10px] font-semibold opacity-75">' + group.items.length + '</span></button>';
+      }).join('') +
+        '<button type="button" data-venue-add-category="' + venueId + '" class="shrink-0 rounded-full border border-dashed border-indigo-300 bg-white px-3 py-1.5 text-xs font-bold text-indigo-600 hover:bg-indigo-50">+ Add Category</button>';
+      var group = byCategory[state.activeVenueCategory];
+      var rows = group.items.map(function(f){
+        return '<div data-facility-card="'+f.id+'" class="rounded-lg border border-slate-200 p-2.5">' +
+          '<div class="flex flex-wrap items-center justify-between gap-2">' +
+            '<div class="min-w-0"><p class="font-semibold text-sm">'+esc(f.name)+'</p>' +
+            '<p class="text-xs text-slate-500">'+(f.is_paid_booking?money(f.price_per_slot_paise):'Free')+' — '+f.slot_duration_minutes+'m — '+esc(f.payment_mode||'BOTH')+(f.weekend_price!=null?' — Wknd ₹'+(Number(f.weekend_price)/100).toFixed(2):'')+(f.allow_player_joins===false?' — Appointments':' — Open Games')+(f.is_active===false?' — Inactive':'')+'</p></div>' +
+            (isDeskStaff() ? '' : '<div class="flex shrink-0 gap-2">' +
+              '<button type="button" data-toggle-facility-edit="'+f.id+'" class="rounded-lg border border-slate-300 px-2 py-1 text-xs font-semibold">Edit</button>' +
+              (f.is_active === false
+                ? '<button type="button" data-reactivate-fac="'+f.id+'" data-venue="'+f._venue.id+'" class="btn-reactivate-facility rounded-lg border border-emerald-700 bg-emerald-600 px-3 py-1 text-xs font-bold text-white hover:bg-emerald-700">Reactivate</button>'
+                : '<button data-delete-fac="'+f.id+'" data-venue="'+f._venue.id+'" class="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-100">Delete</button>') +
+            '</div>') + '</div>' +
+          facilityInlineEditor(f) + '</div>';
+      }).join('');
+      var prices = group.items.filter(function(f){ return f.is_paid_booking !== false; })
+        .map(function(f){ return Number(f.price_per_slot_paise) || 0; });
+      var priceText = prices.length
+        ? (Math.min.apply(null, prices) === Math.max.apply(null, prices)
+          ? EZB.wholeRupees(Math.min.apply(null, prices))
+          : EZB.wholeRupees(Math.min.apply(null, prices)) + '–' + EZB.wholeRupees(Math.max.apply(null, prices)))
+        : 'Free';
+      if (prices.length && group.items.some(function(f){ return f.is_paid_booking === false; })) priceText += ' / Free';
+      return '<div class="space-y-2">' +
+        '<div class="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1">' + tabs + '</div>' +
+        '<section class="rounded-xl border border-indigo-100 bg-indigo-50/40">' +
+          '<div class="flex flex-wrap items-center gap-2 px-3 py-2 text-sm font-bold">' +
+            '<span class="uppercase tracking-wide text-indigo-700">'+esc(group.label)+'</span>' +
             '<span class="ezb-count-badge whitespace-nowrap">'+group.items.length+' units</span>' +
-            '<span class="text-xs font-normal text-slate-500">'+esc(priceText)+'</span></summary>' +
-          '<div class="ezb-accordion-body">' + categoryBulkBar(group, venueId) + '<div class="ezb-unit-grid">'+rows+'</div></div>' +
-        '</details>';
-      }).join('') + '</div>';
+            '<span class="text-xs font-normal text-slate-500">'+esc(priceText)+'</span></div>' +
+          '<div class="border-t border-indigo-100 px-3 py-2.5">' +
+            (isDeskStaff() ? '' : '<details class="ezb-accordion mb-2 rounded-xl border border-slate-200 bg-white">' +
+              '<summary class="ezb-summary"><span>Edit Category Pricing &amp; Rules</span></summary>' +
+              '<div class="ezb-accordion-body">' + categoryBulkBar(group, venueId) + '</div>' +
+            '</details>') +
+            '<div class="ezb-unit-grid">'+rows+'</div>' +
+          '</div>' +
+        '</section>' +
+      '</div>';
     }
 
     function activeCategoryCount(facilities) {
@@ -2605,6 +3127,12 @@
         else named[key] = true;
       });
       return total + Object.keys(named).length;
+    }
+
+    function addCategoryNote() {
+      var addCat = state.pricingInfo && state.pricingInfo.current_plan ? Number(state.pricingInfo.current_plan.additional_category_price || 0) : 0;
+      if (!addCat) return '';
+      return '<p class="mt-2 text-[11px] text-slate-500">New category: <strong>+' + inrWhole(addCat) + '/mo</strong> per extra category beyond the first included with each venue.</p>';
     }
 
     function onboardingSlotTotal() {
@@ -2682,10 +3210,11 @@
           (assistedGst ? '<p class="mt-1 break-words text-[11px] font-semibold text-indigo-800">' + esc(assistedGst) + '</p>' : '') +
           '<a href="'+esc(assistedSetupUrl(v))+'" target="_blank" rel="noopener" class="mt-2 inline-block rounded-lg bg-indigo-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-800">Request Assisted Setup (' + esc(assistedFee) + ') -&gt;</a>' +
         '</div>';
-      return '<details class="ezb-accordion rounded-xl border border-slate-200" data-payment-card="'+v.id+'">' +
-        '<summary class="ezb-summary"><span>Direct-to-Venue Payments (0% Commission)</span>' +
-          '<span class="ezb-count-badge whitespace-nowrap border '+badge.cls+'" data-payment-status>'+badge.label+'</span></summary>' +
-        '<div class="ezb-accordion-body">' +
+      return '<section class="rounded-xl border border-slate-200 bg-white" data-payment-card="'+v.id+'">' +
+        '<div class="flex flex-wrap items-center gap-2 border-b border-slate-100 px-3 py-2">' +
+          '<h4 class="text-sm font-bold text-slate-800">Direct-to-Venue Payments (0% Commission)</h4>' +
+          '<span class="ezb-count-badge whitespace-nowrap border '+badge.cls+'" data-payment-status>'+badge.label+'</span></div>' +
+        '<div class="px-3 py-2.5">' +
           '<p class="break-words text-xs text-slate-600">Customer payments settle 100% directly to you (0% commission to EzziBook). Connect your own Razorpay for 1-tap instant confirmation on Mobile &amp; Laptop—or start immediately with your UPI ID.</p>' +
           '<form data-payment-form="'+v.id+'" class="mt-3 grid gap-3 lg:grid-cols-2">' +
             '<div class="min-w-0 rounded-xl border border-slate-200 p-3">' +
@@ -2710,13 +3239,19 @@
             '</div>' +
           '</form>' +
         '</div>' +
-      '</details>';
+      '</section>';
     }
 
     function renderVenues() {
       var el = $('venues-list');
       if (!state.venues.length) { el.innerHTML = '<div class="rounded-xl border border-dashed border-slate-300 p-8 text-center text-sm text-slate-500">No venues yet.</div>'; return; }
-      el.innerHTML = state.venues.map(function(v){
+      // TRUE single-venue workspace: only the venue picked in the top switcher is
+      // rendered as one flat panel — no stacked per-venue accordions anywhere.
+      seedActiveVenue();
+      var activeId = activeVenueId();
+      var workspace = state.venues.filter(function(v){ return String(v.id) === String(activeId); });
+      if (!workspace.length) workspace = [state.venues[0]];
+      el.innerHTML = workspace.map(function(v){
         var facilities = v._facilities || [];
         var unitCount = facilities.length;
         var categoryCount = activeCategoryCount(facilities);
@@ -2727,14 +3262,16 @@
           '<div class="flex flex-wrap items-start justify-between gap-2"><div class="min-w-0"><h3 class="font-bold">'+esc(v.name)+' <span class="font-mono text-xs text-indigo-600">'+esc(v.venue_code)+'</span></h3>' +
           '<p class="break-words text-sm text-slate-500">'+esc(v.address)+', '+esc(v.city)+'</p>' +
           '<p class="text-xs text-slate-500">Contact: '+esc(v.contact_phone||'—')+' — '+(v.is_paid_active?'<span class="text-emerald-600">Active</span>':'<span class="text-amber-600">Inactive</span>')+(v.venue_type?' — '+esc(v.venue_type):'')+'</p></div>' +
-          (state.isStaff ? '' : '<div class="flex shrink-0 gap-2">' +
+          (isOwnerUser() ? '<div class="flex shrink-0 gap-2">' +
             (!v.is_paid_active ? '<button data-pay-venue="'+v.id+'" class="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white">Pay Registration</button>' : '') +
             '<button data-edit-venue="'+v.id+'" class="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold">Edit</button>' +
-          '</div>') + '</div>' +
+          '</div>' : '') + '</div>' +
           '<div class="mt-3 space-y-2">' +
-            '<details class="ezb-accordion rounded-xl border border-slate-200" open>' +
-              '<summary class="ezb-summary"><span>Units &amp; Categories</span><span class="ezb-count-badge whitespace-nowrap">'+unitCount+' units • '+categoryCount+'/'+maxCategories+' categories</span></summary>' +
-              '<div class="ezb-accordion-body">' +
+            '<section class="rounded-xl border border-slate-200 bg-white">' +
+              '<div class="flex flex-wrap items-center gap-2 border-b border-slate-100 px-3 py-2">' +
+                '<h4 class="text-sm font-bold text-slate-800">Units &amp; Categories</h4>' +
+                '<span class="ezb-count-badge whitespace-nowrap">'+unitCount+' units • '+categoryCount+'/'+maxCategories+' categories</span></div>' +
+              '<div class="px-3 py-2.5">' +
                 groupedFacilities(facilities, categoryCount >= 2, v.id) +
                 (state.quotaError && String(state.quotaError.venue_id) === String(v.id)
                   ? '<div class="mt-3 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">' +
@@ -2742,7 +3279,7 @@
                     '<p class="mt-1 text-rose-700">' + esc(unlockUpgradeNote()) + '</p>' +
                     '<button type="button" data-unlock-quota="'+v.id+'" class="mt-2 rounded-lg bg-rose-600 px-3 py-1.5 font-semibold text-white hover:bg-rose-700">' + esc(unlockButtonLabel()) + '</button>' +
                     '</div>' : '') +
-                (state.isStaff ? '' : (v.is_paid_active ? '<form data-add-fac="'+v.id+'" class="mt-3 grid gap-2 border-t border-slate-100 pt-3 sm:grid-cols-6">' +
+                (isDeskStaff() ? '' : (v.is_paid_active ? '<form data-add-fac="'+v.id+'" class="mt-3 grid gap-2 border-t border-slate-100 pt-3 sm:grid-cols-6">' +
                   '<input name="name" required placeholder="Facility name" class="rounded-lg border border-slate-300 px-2 py-2 text-xs sm:col-span-2">' +
                   '<select data-facility-category name="sport_or_category" required class="rounded-lg border border-slate-300 px-2 py-2 text-xs">'+facilityCategoryOptions()+'</select>' +
                   '<label data-facility-custom-wrap class="hidden text-xs normal-case tracking-normal text-slate-500">Custom category<input data-facility-custom-category maxlength="80" placeholder="e.g. Pet Grooming" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-xs"></label>' +
@@ -2753,37 +3290,46 @@
                   '<input name="slot_duration_minutes" type="number" min="15" value="60" class="rounded-lg border border-slate-300 px-2 py-2 text-xs">' +
                   '<label class="text-xs flex items-center gap-1"><input type="checkbox" name="is_paid_booking" checked> Paid</label>' +
                 '</form>' : '<p class="mt-3 text-xs text-amber-600">Activate venue to add facilities.</p>')) +
+                (isDeskStaff() ? '' : addCategoryNote()) +
               '</div>' +
-            '</details>' +
-            (state.isStaff ? '' :
-              '<details class="ezb-accordion rounded-xl border border-slate-200">' +
-                '<summary class="ezb-summary"><span>Photos &amp; House Rules</span><span class="ezb-count-badge whitespace-nowrap">'+photoCount+'/5 photos</span></summary>' +
-                '<div class="ezb-accordion-body">' + renderVenueExtras(v) + '</div>' +
-              '</details>' +
+            '</section>' +
+            (isOwnerUser() ?
+              '<section class="rounded-xl border border-slate-200 bg-white">' +
+                '<div class="flex flex-wrap items-center gap-2 border-b border-slate-100 px-3 py-2">' +
+                  '<h4 class="text-sm font-bold text-slate-800">Photos &amp; House Rules</h4>' +
+                  '<span class="ezb-count-badge whitespace-nowrap">'+photoCount+'/5 photos</span></div>' +
+                '<div class="px-3 py-2.5">' + renderVenueExtras(v) + '</div>' +
+              '</section>' +
               renderPaymentCard(v) +
-              '<details class="ezb-accordion rounded-xl border border-slate-200">' +
-                '<summary class="ezb-summary"><span>Counter Staff</span><span class="ezb-count-badge whitespace-nowrap">'+staffCount+' assigned</span></summary>' +
-                '<div class="ezb-accordion-body">' +
+              '<section class="rounded-xl border border-slate-200 bg-white">' +
+                '<div class="flex flex-wrap items-center gap-2 border-b border-slate-100 px-3 py-2">' +
+                  '<h4 class="text-sm font-bold text-slate-800">Counter Staff</h4>' +
+                  '<span class="ezb-count-badge whitespace-nowrap">'+staffCount+' assigned</span></div>' +
+                '<div class="px-3 py-2.5">' +
                   '<div class="space-y-1">' + ((state.staffByVenue[v.id]||[]).map(function(s){
+                    var roleLabel = s.staff_role === 'manager' ? 'Manager' : 'Desk Person';
+                    var roleCls = s.staff_role === 'manager' ? 'bg-indigo-50 text-indigo-700' : 'bg-slate-100 text-slate-600';
                     return '<div class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-2 py-1.5 text-xs">' +
-                      '<span class="min-w-0 break-words">'+esc(s.staff_name)+' <span class="font-mono text-slate-500">'+esc(s.staff_phone)+'</span></span>' +
+                      '<span class="min-w-0 break-words">'+esc(s.staff_name)+' <span class="font-mono text-slate-500">'+esc(s.staff_phone)+'</span> <span class="ml-1 rounded px-1.5 py-0.5 text-[10px] font-bold '+roleCls+'">'+roleLabel+'</span></span>' +
                       '<button data-remove-staff="'+s.id+'" data-venue="'+v.id+'" class="shrink-0 rounded-md bg-rose-50 px-2 py-1 font-semibold text-rose-700">Remove</button>' +
                     '</div>';
                   }).join('') || '<p class="text-xs text-slate-400">No staff assigned.</p>') + '</div>' +
                   '<form data-add-staff="'+v.id+'" class="mt-2 flex flex-wrap gap-2">' +
                     '<input name="staff_name" required placeholder="Staff name" class="min-w-0 flex-1 rounded-lg border border-slate-300 px-2 py-1.5 text-xs">' +
                     '<input name="staff_phone" required placeholder="Phone number" class="min-w-0 flex-1 rounded-lg border border-slate-300 px-2 py-1.5 text-xs">' +
+                    '<select name="staff_role" class="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"><option value="desk">Desk Person</option><option value="manager">Facility Manager</option></select>' +
                     '<button class="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white">Add Staff</button>' +
                   '</form>' +
                 '</div>' +
-              '</details>' +
-              '<details class="ezb-accordion rounded-xl border border-slate-200" data-qr-venue="'+v.id+'">' +
-                '<summary class="ezb-summary"><span>WhatsApp QR Standee</span>' +
-                  '<button type="button" data-qr-open="'+v.id+'" class="ezb-count-badge border-0 hover:bg-indigo-100" aria-label="Open WhatsApp QR standee for '+esc(v.name)+'">Open QR</button>' +
-                '</summary>' +
-                '<div class="ezb-accordion-body">' +
-                  '<p class="text-xs text-slate-500">Share this WhatsApp deep link at your counter. Open the section to generate the standee QR.</p>' +
-                  '<div data-qr-box class="mt-2 grid min-h-[96px] place-items-center rounded-lg border border-dashed border-slate-300 p-2 text-center text-xs text-slate-400">Open this section to generate your standee.</div>' +
+              '</section>' +
+              '<section class="rounded-xl border border-slate-200 bg-white" data-qr-venue="'+v.id+'">' +
+                '<div class="flex flex-wrap items-center gap-2 border-b border-slate-100 px-3 py-2">' +
+                  '<h4 class="text-sm font-bold text-slate-800">WhatsApp QR Standee</h4>' +
+                  '<button type="button" data-qr-open="'+v.id+'" class="ezb-count-badge border-0 hover:bg-indigo-100" aria-label="Generate WhatsApp QR standee for '+esc(v.name)+'">Generate QR</button>' +
+                '</div>' +
+                '<div class="px-3 py-2.5">' +
+                  '<p class="text-xs text-slate-500">Share this WhatsApp deep link at your counter. Tap Generate QR to build the standee.</p>' +
+                  '<div data-qr-box class="mt-2 grid min-h-[96px] place-items-center rounded-lg border border-dashed border-slate-300 p-2 text-center text-xs text-slate-400">Tap Generate QR to create your standee.</div>' +
                   '<p data-qr-link class="mt-2 break-all font-mono text-[10px] text-slate-500"></p>' +
                   '<div class="mt-2 flex flex-wrap gap-2">' +
                     '<button type="button" data-qr-open="'+v.id+'" class="rounded-lg border border-slate-300 px-2 py-1 text-xs font-semibold">Generate / Refresh</button>' +
@@ -2791,7 +3337,7 @@
                     '<button type="button" data-qr-print disabled class="rounded-lg bg-indigo-600 px-2 py-1 text-xs font-semibold text-white disabled:opacity-50">Print standee</button>' +
                   '</div>' +
                 '</div>' +
-              '</details>') +
+              '</section>' : '') +
           '</div>' +
         '</div>';
       }).join('');
@@ -2862,6 +3408,10 @@
       $('venue-edit-category').value = v.business_category || '';
       $('venue-edit-type').value = v.venue_type || '';
       $('venue-edit-registration').value = v.registration_number || '';
+      $('venue-edit-legal-name').value = v.legal_name || '';
+      $('venue-edit-gst-rate').value = String(v.gst_rate_bps == null ? 0 : v.gst_rate_bps);
+      $('venue-edit-allow-pay-at-venue').checked = !!v.allow_pay_at_venue;
+      $('venue-edit-allow-online').checked = v.allow_online_payment !== false;
       $('venue-contact-otp').value = '';
       $('venue-dev-otp').classList.add('hidden');
       $('venue-otp-section').classList.add('hidden');
@@ -2931,7 +3481,11 @@
         gstin: $('venue-edit-gstin').value.trim() || null,
         business_category: $('venue-edit-category').value || null,
         venue_type: $('venue-edit-type').value || null,
-        registration_number: $('venue-edit-registration').value.trim() || null
+        registration_number: $('venue-edit-registration').value.trim() || null,
+        legal_name: $('venue-edit-legal-name').value.trim() || null,
+        gst_rate_bps: Number($('venue-edit-gst-rate').value || 0),
+        allow_pay_at_venue: $('venue-edit-allow-pay-at-venue').checked,
+        allow_online_payment: $('venue-edit-allow-online').checked
       };
       if (changed) {
         if (!venueEditState.otpSent) { await sendVenueContactOtp(); return; }
@@ -2987,7 +3541,11 @@
           gstin: fd.get('gstin') || null,
           business_category: fd.get('business_category') || null,
           venue_type: fd.get('venue_type') || null,
-          registration_number: fd.get('registration_number') || null
+          registration_number: fd.get('registration_number') || null,
+          legal_name: fd.get('legal_name') || null,
+          gst_rate_bps: Number(fd.get('gst_rate_bps') || 0),
+          allow_pay_at_venue: !!fd.get('allow_pay_at_venue'),
+          allow_online_payment: !!fd.get('allow_online_payment')
         })});
         EZB.toast('Venue created. Code: ' + res.venue_code, 'success');
         e.target.reset();
@@ -3057,14 +3615,30 @@
     });
 
     $('venues-list').addEventListener('click', async function(e){
+      var catTab = e.target.closest('[data-venue-cat-tab]');
+      if (catTab) {
+        state.activeVenueCategory = catTab.dataset.venueCatTab;
+        renderVenues();
+        return;
+      }
+      var addCategory = e.target.closest('[data-venue-add-category]');
+      if (addCategory) {
+        var addForm = document.querySelector('[data-add-fac="' + addCategory.dataset.venueAddCategory + '"]');
+        if (addForm) {
+          addForm.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          var catSel = addForm.querySelector('[data-facility-category]');
+          if (catSel) catSel.focus();
+        }
+        return;
+      }
       var qrOpen = e.target.closest('[data-qr-open]');
       if (qrOpen) {
         e.preventDefault();
         e.stopPropagation();
         var qrSection = qrOpen.closest('[data-qr-venue]');
         if (!qrSection) return;
-        if (qrSection.open) await loadVenueQr(qrSection, qrSection.dataset.qrVenue);
-        else qrSection.open = true; // toggle listener generates the QR lazily
+        // Flat workspace: the QR panel is always visible, so generate on demand.
+        await loadVenueQr(qrSection, qrSection.dataset.qrVenue);
         return;
       }
       var previewPhoto = e.target.closest('[data-preview-photo]');
@@ -3176,11 +3750,7 @@
       }
     });
 
-    // `toggle` does not bubble; capture it so QR codes are built only when opened.
-    $('venues-list').addEventListener('toggle', function(e){
-      var qrSection = e.target.closest && e.target.closest('[data-qr-venue]');
-      if (qrSection && qrSection.open) loadVenueQr(qrSection, qrSection.dataset.qrVenue);
-    }, true);
+    // The QR standee panel is flat (no <details> toggle) in the single-venue workspace.
 
     $('venues-list').addEventListener('change', async function(e){
       var categorySelect = e.target.closest('[data-facility-category]');
@@ -3293,7 +3863,7 @@
         var sfd = new FormData(staffForm);
         try {
           await EZB.api('/api/v1/owner/venues/' + staffForm.dataset.addStaff + '/staff', { method:'POST', body: JSON.stringify({
-            staff_name: sfd.get('staff_name'), staff_phone: sfd.get('staff_phone')
+            staff_name: sfd.get('staff_name'), staff_phone: sfd.get('staff_phone'), staff_role: sfd.get('staff_role') || 'desk'
           })});
           EZB.toast('Staff added.', 'success'); staffForm.reset(); loadVenues();
         } catch(err){ EZB.toast(err.message); }
@@ -3331,39 +3901,517 @@
     $('load-slots').addEventListener('click', loadSlots);
     $('slot-view-date').addEventListener('change', loadSlots);
 
+    // Crisp ‹/› day stepper for the daily schedule strip.
+    function shiftScheduleDay(delta) {
+      var current = $('slot-view-date').value || istToday();
+      var next = addDaysIso(current, delta);
+      var min = istToday();
+      if (next < min) next = min;
+      if (next === current) { EZB.toast('Already showing ' + fmtShortDate(current) + '.'); return; }
+      $('slot-view-date').value = next;
+      var mDate = $('matrix-date');
+      if (mDate) mDate.value = next;
+      loadSlots();
+      loadScheduleOverview();
+    }
+    $('schedule-prev-day').addEventListener('click', function(){ shiftScheduleDay(-1); });
+    $('schedule-next-day').addEventListener('click', function(){ shiftScheduleDay(1); });
+
     async function loadSlots() {
-      var fid = state.selectedFacilityId; if(!fid){ $('slot-grid').innerHTML='<div class="col-span-full text-sm text-slate-500 p-4">Select a facility.</div>'; return; }
+      applyScheduleView();
+      var fid = state.selectedFacilityId;
       var date = $('slot-view-date').value || istToday();
       $('slot-view-date').value = date;
       $('slot-date-label').textContent = '('+date+')';
+      if (!fid) {
+        state.dailyRows = [];
+        $('slot-grid').innerHTML='<div class="col-span-full text-sm text-slate-500 p-4">Select a facility.</div>';
+        await loadMasterMatrix();
+        return;
+      }
       try {
-        var slots = await EZB.api('/facilities/' + fid + '/slots?slot_date=' + encodeURIComponent(date));
-        renderSlotGrid(slots);
+        if (state.scheduleView === 'list') {
+          // Daily Summary aggregates every unit of the active venue/category so each
+          // time row can count booked, blocked and available units across the hour.
+          var units = scheduleMatrixUnits();
+          var slotLists = await Promise.all(units.map(function(f){
+            return EZB.api('/facilities/' + f.id + '/slots?slot_date=' + encodeURIComponent(date)).catch(function(){ return []; });
+          }));
+          var qs = new URLSearchParams({ date_filter: 'all', status_filter: 'all', limit: '300', offset: '0', start_date: date, end_date: date });
+          var bres = await EZB.api('/api/v1/owner/bookings?' + qs.toString()).catch(function(){ return { items: [] }; });
+          var merged = Object.create(null);
+          (state.bookings || []).concat(bres.items || []).forEach(function(b){
+            if (b && b.id != null) merged[String(b.id)] = b;
+          });
+          state.matrixBookings = Object.keys(merged).map(function(k){ return merged[k]; });
+          renderSlotGrid([].concat.apply([], slotLists));
+        } else {
+          var slots = await EZB.api('/facilities/' + fid + '/slots?slot_date=' + encodeURIComponent(date));
+          renderSlotGrid(slots);
+        }
       } catch(err){
         // Deleted/stale facility IDs simply have no slots to show.
-        if (err.status === 404) { renderSlotGrid([]); if (state.scheduleOverview) renderDateStrip(state.scheduleOverview.daily_status || []); return; }
+        if (err.status === 404) { renderSlotGrid([]); if (state.scheduleOverview) renderDateStrip(state.scheduleOverview.daily_status || []); await loadMasterMatrix(); return; }
         EZB.toast(err.message);
       }
       if (state.scheduleOverview) renderDateStrip(state.scheduleOverview.daily_status || []);
+      await loadMasterMatrix();
     }
 
+    // Ultra-simple 3-column daily schedule (image_Zwx3Zq.png style):
+    // [Booked/Blocked pill] · [Time range pill] · [Available pill] per hour row.
     function renderSlotGrid(slots) {
-      if(!slots.length){ $('slot-grid').innerHTML='<div class="col-span-full rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">No slots for this date.</div>'; return; }
-      $('slot-grid').innerHTML = slots.map(function(s){
-        var cls = s.status==='available' ? 'border-emerald-300 bg-emerald-50 hover:ring-2 hover:ring-emerald-300' : s.status==='blocked' ? 'border-slate-300 bg-slate-100' : 'border-blue-300 bg-blue-50';
-        return '<button type="button" data-slot-id="'+s.id+'" data-status="'+esc(s.status)+'" data-start="'+esc(s.start_time)+'" data-end="'+esc(s.end_time)+'" class="rounded-xl border p-3 text-left '+cls+'">' +
-          '<div class="text-sm font-bold">'+EZB.timeShort(s.start_time)+' - '+EZB.timeShort(s.end_time)+'</div>' +
-          '<div class="text-xs text-slate-600">'+(s.effective_price_paise===0?'Free':money(s.effective_price_paise))+'</div>' +
-          '<div class="text-[10px] uppercase font-bold text-slate-500">'+esc(s.status)+'</div>' +
-        '</button>';
+      var wrap = $('slot-grid');
+      var idx = matrixBookingIndex();
+      var date = $('slot-view-date').value || istToday();
+      var rows = [];
+      var byKey = Object.create(null);
+      (slots || []).forEach(function(s){
+        var start = String(s.start_time || '').slice(0, 5);
+        var end = String(s.end_time || '').slice(0, 5);
+        var key = start + '|' + end;
+        if (!byKey[key]) { byKey[key] = { start: start, end: end, units: [] }; rows.push(byKey[key]); }
+        var booking = idx.bySlot[String(s.id)] || null;
+        byKey[key].units.push({ slot: s, booking: booking, kind: classifyMatrixCell(s, booking) });
+      });
+      if (!rows.length) {
+        state.dailyRows = [];
+        wrap.innerHTML = '<div class="col-span-full rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">No slots for this date.</div>';
+        return;
+      }
+      rows.sort(function(a, b){ return a.start < b.start ? -1 : a.start > b.start ? 1 : 0; });
+      rows.forEach(function(row){
+        row.bookedCount = row.units.filter(function(u){ return u.kind === 'online' || u.kind === 'walkin' || u.kind === 'hold'; }).length;
+        row.blockedCount = row.units.filter(function(u){ return u.kind === 'blocked'; }).length;
+        row.availableCount = row.units.filter(function(u){ return u.kind === 'available'; }).length;
+        row.occupiedCount = row.bookedCount + row.blockedCount;
+        var startTs = Date.parse(date + 'T' + row.start + ':00+05:30');
+        row.passed = Number.isFinite(startTs) && startTs < istNowTimestamp();
+        row.label = amPmClock(row.start) + ' – ' + amPmClock(row.end);
+      });
+      state.dailyRows = rows;
+      wrap.innerHTML = rows.map(function(row, i){
+        var leftCls = row.occupiedCount > 0 ? 'bg-rose-600 text-white font-bold' : 'border border-rose-200 bg-white text-rose-400 font-bold';
+        var rightCls = row.availableCount > 0
+          ? (row.passed ? 'border border-emerald-200 bg-emerald-50/60 text-emerald-500 font-bold' : 'bg-emerald-500 text-white font-bold')
+          : 'border border-slate-300 bg-white text-slate-400 font-bold';
+        return '<button type="button" data-day-row="'+i+'" data-day-mode="booked" aria-label="'+row.occupiedCount+' booked or blocked at '+esc(row.label)+'" class="grid h-11 w-11 place-items-center rounded-full text-sm leading-none ' + leftCls + '">' + row.occupiedCount + '</button>' +
+          '<button type="button" data-day-row="'+i+'" data-day-mode="units" class="w-full min-w-0 rounded-xl border border-slate-200 bg-white px-2 py-2 text-center shadow-sm hover:border-indigo-300">' +
+            '<span class="block text-[13px] font-bold leading-tight text-slate-900">' + esc(row.label) + '</span>' +
+            '<span class="mt-0.5 block text-[10px] font-semibold text-slate-400">' + row.units.length + ' unit' + (row.units.length === 1 ? '' : 's') + (row.passed ? ' · passed' : '') + '</span>' +
+          '</button>' +
+          '<button type="button" data-day-row="'+i+'" data-day-mode="available" aria-label="'+row.availableCount+' available at '+esc(row.label)+'" class="grid h-11 w-11 place-items-center rounded-full text-sm leading-none ' + rightCls + '">' + row.availableCount + '</button>';
       }).join('');
     }
 
+    // Tap handling for the 3-column rows: left pill filters booked & blocked units
+    // (Check In · Mark Paid · Adjust Time · Unblock), center pill opens the unit
+    // breakdown, right pill opens the fast Walk-In / Block sheet for that hour.
     $('slot-grid').addEventListener('click', function(e){
-      var btn = e.target.closest('[data-slot-id]'); if(!btn) return;
-      var slotId = Number(btn.dataset.slotId); var status = btn.dataset.status;
-      if (status === 'booked') { EZB.toast('Booked slots cannot be modified here.'); return; }
-      openSlotModal(slotId, status, btn.dataset.start, btn.dataset.end);
+      var pill = e.target.closest('[data-day-row]'); if(!pill) return;
+      var row = state.dailyRows[Number(pill.dataset.dayRow)]; if(!row) return;
+      var mode = pill.dataset.dayMode;
+      if (mode === 'available') {
+        var openOnes = row.units.filter(function(u){ return u.kind === 'available'; });
+        if (openOnes.length === 1) {
+          openWalkInForSlot(openOnes[0].slot.facility_id, openOnes[0].slot.id, $('slot-view-date').value || istToday());
+          return;
+        }
+      }
+      openDailyRowModal(row, mode);
+    });
+
+    function dailyUnitStatus(u) {
+      if (u.kind === 'available') return { label: 'Available', cls: 'border-emerald-200 bg-emerald-50 text-emerald-700' };
+      if (u.kind === 'blocked') return { label: 'Blocked', cls: 'border-slate-200 bg-slate-100 text-slate-600' };
+      if (u.kind === 'hold') return { label: 'Checkout Hold', cls: 'border-yellow-300 bg-yellow-50 text-yellow-700' };
+      if (u.kind === 'walkin') return { label: 'Walk-In', cls: 'border-amber-200 bg-amber-50 text-amber-800' };
+      return { label: 'Booked', cls: 'border-sky-200 bg-sky-50 text-sky-700' };
+    }
+
+    function openDailyRowModal(row, mode) {
+      var date = $('slot-view-date').value || istToday();
+      var wanted = row.units.filter(function(u){
+        if (mode === 'booked') return u.kind !== 'available';
+        if (mode === 'available') return u.kind === 'available';
+        return true;
+      });
+      var titles = { booked: 'Booked & Blocked Units', units: 'Unit Breakdown', available: 'Available Units' };
+      $('slot-modal-title').textContent = titles[mode] + ' · ' + row.label;
+      $('slot-modal-info').textContent = date + ' · ' + row.units.length + ' unit' + (row.units.length === 1 ? '' : 's') + ' this hour';
+      if (!wanted.length) {
+        $('slot-modal-body').innerHTML = '<p class="text-sm text-slate-500">' + (mode === 'available'
+          ? 'Full or blocked this hour — tap the rose pill for booked & blocked units.'
+          : 'Nothing booked or blocked this hour.') + '</p>';
+      } else {
+        $('slot-modal-body').innerHTML = '<div class="space-y-2">' + wanted.map(function(u){
+          var fac = state.facilities.find(function(f){ return String(f.id) === String(u.slot.facility_id); });
+          var name = (fac && fac.name) || ('Unit #' + u.slot.facility_id);
+          var st = dailyUnitStatus(u);
+          var b = u.booking;
+          var actions = '';
+          if (u.kind === 'available') {
+            actions = '<button type="button" data-daily-walkin="'+u.slot.id+'" data-fac="'+u.slot.facility_id+'" class="rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700">Walk-In / Block</button>';
+          } else if (u.kind === 'blocked') {
+            actions = '<button type="button" data-daily-unblock="'+u.slot.id+'" class="rounded-lg border border-rose-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-50">Unblock</button>';
+          } else if (b) {
+            var ps = String(b.payment_status || '').toUpperCase();
+            var paid = ps === 'PAID' || b.payment_method === 'FREE';
+            var stU = String(b.status || '').toUpperCase();
+            if (!b.checked_in_at && stU === 'CONFIRMED') actions += '<button type="button" data-mx-action="checkin" data-id="'+b.id+'" class="rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700">Check In</button>';
+            if (!paid && stU !== 'CANCELLED' && stU !== 'NO_SHOW') actions += '<button type="button" data-mx-action="markpaid" data-id="'+b.id+'" class="rounded-lg bg-indigo-600 px-2.5 py-1.5 text-[11px] font-semibold text-white">Mark Paid</button>';
+            if (!isDeskStaff()) actions += '<button type="button" data-mx-action="adjust" data-id="'+b.id+'" data-facility="'+b.facility_id+'" class="rounded-lg border border-indigo-300 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50">Adjust Time</button>';
+            if (!actions) actions = '<span class="text-[11px] font-semibold text-emerald-600">' + (b.checked_in_at ? 'Checked in ✓' : 'Booked') + '</span>';
+          }
+          var guest = b ? '<p class="mt-0.5 truncate text-[11px] text-slate-500">' + esc(b.customer_name || 'Guest') + (b.customer_phone ? ' · ' + esc(String(b.customer_phone)) : '') + (b.booking_code ? ' · ' + esc(b.booking_code) : '') + '</p>' : '';
+          var price = Number(u.slot.effective_price_paise || 0) > 0 ? money(u.slot.effective_price_paise) : 'Free';
+          return '<div class="rounded-xl border border-slate-200 bg-white px-3 py-2">' +
+            '<div class="flex flex-wrap items-center justify-between gap-2">' +
+              '<p class="min-w-0 text-sm font-bold text-slate-900">' + esc(name) + ' <span class="ml-1 rounded-full border px-2 py-0.5 text-[10px] font-bold ' + st.cls + '">' + st.label + '</span></p>' +
+              '<div class="flex shrink-0 items-center gap-1.5">' + (b ? matrixPayPill(b) : '') + actions + '</div>' +
+            '</div>' + guest +
+            '<p class="mt-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-400">' + esc(price) + (u.slot.is_passed ? ' · passed' : '') + (u.kind === 'blocked' && u.slot.block_reason ? ' · ' + esc(String(u.slot.block_reason)) : '') + '</p>' +
+          '</div>';
+        }).join('') + '</div>';
+      }
+      $('slot-modal-confirm').classList.add('hidden');
+      showDialog('slot-modal');
+    }
+
+    // Daily-row breakdown: fast Walk-In handoff + direct Unblock (same endpoints).
+    $('slot-modal-body').addEventListener('click', function(e){
+      var walk = e.target.closest('[data-daily-walkin]');
+      if (walk) {
+        closeSlotModal();
+        openWalkInForSlot(walk.dataset.fac, Number(walk.dataset.dailyWalkin), $('slot-view-date').value || istToday());
+        return;
+      }
+      var un = e.target.closest('[data-daily-unblock]');
+      if (!un) return;
+      un.disabled = true;
+      EZB.api('/slots/' + un.dataset.dailyUnblock + '/status', { method: 'PATCH', body: JSON.stringify({ status: 'available' }) })
+        .then(function(){
+          EZB.toast('Slot unblocked.', 'success');
+          closeSlotModal();
+          return loadSlots();
+        })
+        .catch(function(err){ EZB.toast(err.message); un.disabled = false; });
+    });
+
+    // ---------- MASTER SLOT MATRIX (Time × Unit) ----------
+    var MATRIX_CELL_STYLES = {
+      available: 'bg-emerald-50 border-emerald-200 text-slate-800 hover:ring-2 hover:ring-emerald-300 cursor-pointer',
+      online: 'bg-sky-50 border-sky-200 hover:ring-2 hover:ring-sky-300 cursor-pointer',
+      walkin: 'bg-amber-50 border-amber-200 hover:ring-2 hover:ring-amber-300 cursor-pointer',
+      hold: 'bg-yellow-50 border-yellow-300 animate-pulse',
+      blocked: 'bg-slate-100 border-slate-200 text-slate-500 hover:ring-2 hover:ring-slate-300 cursor-pointer'
+    };
+    var matrixRequestSeq = 0;
+
+    // Columns = units of the selected Category, narrowed to the global Venue pick (cap 12).
+    function scheduleMatrixUnits() {
+      var units = visibleSlotFacilities();
+      if (state.selectedVenueId) {
+        var scoped = units.filter(function(f){
+          return String(f.venue_id || (f._venue && f._venue.id) || '') === String(state.selectedVenueId);
+        });
+        if (scoped.length) units = scoped;
+      }
+      return units.slice(0, 12);
+    }
+
+    function applyScheduleView() {
+      var isMatrix = state.scheduleView === 'matrix';
+      var panel = $('master-matrix-panel');
+      var list = $('slot-list-panel');
+      if (panel) panel.classList.toggle('hidden', !isMatrix);
+      if (list) list.classList.toggle('hidden', isMatrix);
+      document.querySelectorAll('.schedule-view-btn').forEach(function(btn){
+        var active = btn.dataset.scheduleView === state.scheduleView;
+        btn.classList.toggle('bg-emerald-600', active);
+        btn.classList.toggle('text-white', active);
+        btn.classList.toggle('bg-white', !active);
+        btn.classList.toggle('text-slate-600', !active);
+      });
+    }
+
+    function matrixBookingIndex() {
+      var bySlot = Object.create(null);
+      var byKey = Object.create(null);
+      (state.matrixBookings || []).forEach(function(b){
+        if (!b) return;
+        var st = String(b.status || '').toUpperCase();
+        if (st.indexOf('CANCEL') === 0 || st === 'NO_SHOW') return;
+        if (b.slot_id != null) bySlot[String(b.slot_id)] = b;
+        byKey[String(b.facility_id) + '|' + String(b.slot_date) + '|' + String(b.start_time || '').slice(0, 5)] = b;
+      });
+      return { bySlot: bySlot, byKey: byKey };
+    }
+
+    function classifyMatrixCell(slot, booking) {
+      if (slot.status === 'blocked') return 'blocked';
+      if (slot.status !== 'booked') return 'available';
+      if (!booking) return 'online';
+      var st = String(booking.status || '').toUpperCase();
+      if (st.indexOf('CANCEL') === 0 || st === 'NO_SHOW') return 'available';
+      if (st === 'PENDING_PAYMENT') return 'hold';
+      var src = String(booking.booking_source || '').toUpperCase();
+      return (src === 'WALK_IN' || src === 'PHONE' || src === 'EXTERNAL') ? 'walkin' : 'online';
+    }
+
+    function matrixPayPill(b) {
+      var paid = String(b.payment_status || '').toUpperCase() === 'PAID' || b.payment_method === 'FREE';
+      return '<span class="shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-bold ' +
+        (paid ? 'bg-emerald-100 text-emerald-700">Paid' : 'bg-amber-100 text-amber-800">Due') + '</span>';
+    }
+
+    function matrixCellHtml(slot, booking, kind, date, unit) {
+      var base = 'w-full rounded-lg border px-2 py-1.5 text-left leading-tight ';
+      var ds = ' data-mx-slot="' + slot.id + '" data-mx-facility="' + unit.id + '" data-mx-date="' + esc(date) +
+        '" data-mx-start="' + esc(String(slot.start_time)) + '" data-mx-end="' + esc(String(slot.end_time)) + '" data-mx-kind="' + kind + '"';
+      if (kind === 'available') {
+        var price = Number(slot.effective_price_paise || 0) > 0 ? money(slot.effective_price_paise) : 'Free';
+        return '<button type="button"' + ds + ' class="' + base + MATRIX_CELL_STYLES.available + '">' +
+          '<span class="block text-[11px] font-extrabold text-emerald-700">' + esc(price) + '</span>' +
+          '<span class="block text-[9px] font-bold uppercase text-emerald-600">+ Walk-In / Block</span></button>';
+      }
+      if (kind === 'hold') {
+        return '<div' + ds + ' class="' + base + MATRIX_CELL_STYLES.hold + '">' +
+          '<span class="block text-[11px] font-bold text-yellow-700">Checkout Hold</span>' +
+          '<span class="block text-[9px] text-yellow-600">waiting for payment</span></div>';
+      }
+      if (kind === 'blocked') {
+        return '<button type="button"' + ds + ' class="' + base + MATRIX_CELL_STYLES.blocked + '">' +
+          '<span class="block text-[11px] font-bold">Blocked</span>' +
+          '<span class="block truncate text-[9px]">' + esc(slot.block_reason || 'tap to unblock') + '</span></button>';
+      }
+      var name = (booking && booking.customer_name) || 'Booked';
+      var code = booking ? String(booking.booking_code || '') : '';
+      var label = kind === 'walkin' ? 'Walk-In' : 'Online';
+      return '<button type="button"' + ds + (booking ? ' data-mx-booking="' + booking.id + '"' : '') + ' class="' + base + MATRIX_CELL_STYLES[kind] + '">' +
+        '<span class="block truncate text-[11px] font-bold text-slate-800">' + esc(name) + '</span>' +
+        '<span class="mt-0.5 flex items-center gap-1 text-[9px] font-semibold text-slate-500">' +
+          esc((code ? code + ' · ' : '') + label) + (booking ? matrixPayPill(booking) : '') + '</span></button>';
+    }
+
+    function renderMasterMatrixTable(units, date) {
+      var wrap = $('matrix-wrap');
+      if (!wrap) return;
+      var idx = matrixBookingIndex();
+      var rows = Object.create(null);
+      var slotAt = Object.create(null);
+      (state.matrixSlots || []).forEach(function(s){
+        var st = String(s.start_time || '').slice(0, 5);
+        var en = String(s.end_time || '').slice(0, 5);
+        rows[st + '|' + en] = true;
+        slotAt[String(s.facility_id) + '|' + st + '|' + en] = s;
+      });
+      var rowKeys = Object.keys(rows).sort();
+      if (!rowKeys.length) {
+        wrap.innerHTML = '<p class="py-6 text-center text-sm text-slate-500">No slots generated for ' + esc(date) + ' — use the Bulk Slot Generator above.</p>';
+        return;
+      }
+      var head = '<tr><th class="sticky left-0 z-10 border border-slate-200 bg-white px-2 py-2 text-left text-[10px] font-bold uppercase tracking-wide text-slate-500">Time</th>' +
+        units.map(function(f){
+          return '<th class="min-w-[128px] max-w-[176px] border border-slate-200 bg-slate-50 px-2 py-1.5 text-left">' +
+            '<span class="block truncate text-[11px] font-bold text-slate-700">' + esc(f.name || 'Unit') + '</span>' +
+            '<span class="block truncate text-[9px] font-semibold text-slate-400">' + esc(facilityCategoryLabel(f)) + '</span></th>';
+        }).join('') + '</tr>';
+      var body = rowKeys.map(function(rk){
+        var parts = rk.split('|');
+        var cells = units.map(function(f){
+          var slot = slotAt[String(f.id) + '|' + parts[0] + '|' + parts[1]];
+          if (!slot) return '<td class="border border-slate-100 p-1"><div class="rounded-lg border border-dashed border-slate-200 px-2 py-1.5 text-center text-[10px] text-slate-300">—</div></td>';
+          var booking = idx.bySlot[String(slot.id)] || idx.byKey[String(f.id) + '|' + date + '|' + parts[0]] || null;
+          var kind = classifyMatrixCell(slot, booking);
+          return '<td class="border border-slate-100 p-1 align-top">' + matrixCellHtml(slot, booking, kind, date, f) + '</td>';
+        }).join('');
+        return '<tr><th class="sticky left-0 z-10 whitespace-nowrap border border-slate-200 bg-white px-2 py-1.5 text-left text-[11px] font-bold text-slate-700">' +
+          parts[0] + ' – ' + parts[1] + '</th>' + cells + '</tr>';
+      }).join('');
+      wrap.innerHTML = '<table class="min-w-full border-collapse text-xs">' + head + body + '</table>';
+    }
+
+    async function loadMasterMatrix() {
+      var panel = $('master-matrix-panel');
+      if (!panel || state.scheduleView !== 'matrix') return;
+      var wrap = $('matrix-wrap');
+      var date = $('slot-view-date').value || istToday();
+      var mDate = $('matrix-date');
+      if (mDate) { mDate.min = istToday(); mDate.value = date; }
+      $('matrix-date-label').textContent = '(' + date + ')';
+      var units = scheduleMatrixUnits();
+      if (!units.length) {
+        state.matrixSlots = [];
+        wrap.innerHTML = '<p class="py-6 text-center text-sm text-slate-500">No units for this venue / category yet — add units under Venues &amp; Pricing.</p>';
+        return;
+      }
+      wrap.innerHTML = '<p class="py-6 text-center text-sm text-slate-500">Loading matrix…</p>';
+      var seq = ++matrixRequestSeq;
+      try {
+        // Reading each unit's slots releases its expired checkout holds server-side.
+        var slotLists = await Promise.all(units.map(function(f){
+          return EZB.api('/facilities/' + f.id + '/slots?slot_date=' + encodeURIComponent(date)).catch(function(){ return []; });
+        }));
+        var qs = new URLSearchParams({ date_filter: 'all', status_filter: 'all', limit: '300', offset: '0', start_date: date, end_date: date });
+        var bres = await EZB.api('/api/v1/owner/bookings?' + qs.toString()).catch(function(){ return { items: [] }; });
+        if (seq !== matrixRequestSeq) return;
+        state.matrixSlots = [].concat.apply([], slotLists);
+        var merged = Object.create(null);
+        (state.bookings || []).concat(bres.items || []).forEach(function(b){
+          if (b && b.id != null) merged[String(b.id)] = b;
+        });
+        state.matrixBookings = Object.keys(merged).map(function(k){ return merged[k]; });
+        renderMasterMatrixTable(units, date);
+      } catch (err) {
+        if (seq !== matrixRequestSeq) return;
+        wrap.innerHTML = '<p class="py-6 text-center text-sm text-rose-600">' + esc(err.message) + '</p>';
+      }
+    }
+
+    // Available cell → Walk-In / Block modal pre-filled with this exact Date + Time + Unit.
+    async function openWalkInForSlot(facilityId, slotId, date) {
+      await openQuickAction();
+      var sel = $('quick-facility');
+      if (!Array.prototype.some.call(sel.options, function(o){ return String(o.value) === String(facilityId); })) {
+        var unit = state.facilities.find(function(f){ return String(f.id) === String(facilityId); });
+        var opt = document.createElement('option');
+        opt.value = String(facilityId);
+        opt.textContent = (unit && unit.name) || ('Unit #' + facilityId);
+        sel.appendChild(opt);
+      }
+      sel.value = String(facilityId);
+      $('quick-date').value = date || ($('slot-view-date').value || istToday());
+      await loadQuickSlots();
+      var idStr = String(slotId);
+      var pill = document.querySelector('#quick-slot-pills [data-quick-slot="' + idStr + '"]');
+      if (!pill) {
+        state.quickSlotIds = [];
+        EZB.toast('That slot is no longer open — availability refreshed.');
+        loadSlots();
+        return;
+      }
+      state.quickSlotIds = [idStr];
+      pill.setAttribute('aria-pressed', 'true');
+      showQuickStep(2);
+      $('quick-name').focus();
+    }
+
+    function findMatrixBooking(id) {
+      var pool = (state.matrixBookings || []).concat(state.bookings || []);
+      for (var i = pool.length - 1; i >= 0; i--) {
+        if (pool[i] && String(pool[i].id) === String(id)) return pool[i];
+      }
+      return null;
+    }
+
+    // Booked / Walk-In cell → Check In · Mark Paid · Adjust Time · Cancel.
+    function openMatrixBookingModal(bookingId) {
+      var b = findMatrixBooking(bookingId);
+      if (!b) { EZB.toast('Booking details unavailable — tap Sync Availability.'); return; }
+      var ps = String(b.payment_status || '').toUpperCase();
+      var paid = ps === 'PAID' || b.payment_method === 'FREE';
+      var stU = String(b.status || '').toUpperCase();
+      var timeLabel = EZB.timeShort(b.start_time) + ' – ' + EZB.timeShort(b.end_time);
+      $('slot-modal-title').textContent = 'Booking · ' + (b.customer_name || 'Guest');
+      $('slot-modal-info').textContent = (b.booking_code || '') + ' · ' + timeLabel + ' · ' + (b.facility_name || '');
+      var actions = '';
+      if (!b.checked_in_at && stU === 'CONFIRMED') {
+        actions += '<button type="button" data-mx-action="checkin" data-id="' + b.id + '" class="w-full rounded-lg bg-emerald-600 px-3 py-2 text-sm font-bold text-white hover:bg-emerald-700">Check In</button>';
+      }
+      if (!paid && stU !== 'CANCELLED' && stU !== 'NO_SHOW') {
+        actions += '<button type="button" data-mx-action="markpaid" data-id="' + b.id + '" class="w-full rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white">Mark Paid' + (b.amount_paise ? ' · ' + money(b.amount_paise) : '') + '</button>';
+      }
+      if (!isDeskStaff()) {
+        actions += '<button type="button" data-mx-action="adjust" data-id="' + b.id + '" data-facility="' + b.facility_id + '" class="w-full rounded-lg border border-indigo-300 px-3 py-2 text-sm font-semibold text-indigo-700 hover:bg-indigo-50">Adjust Time</button>';
+        actions += '<button type="button" data-mx-action="cancel" data-id="' + b.id + '" class="w-full rounded-lg border border-rose-300 px-3 py-2 text-sm font-semibold text-rose-700 hover:bg-rose-50">Cancel Booking</button>';
+      }
+      $('slot-modal-body').innerHTML =
+        '<div class="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">' +
+          '<p class="font-semibold text-slate-800">' + esc(b.customer_name || 'Guest') + ' <span class="font-mono">' + esc(b.customer_phone || '') + '</span></p>' +
+          '<p class="mt-0.5">' + esc(String(b.slot_date || '')) + ' · ' + timeLabel + ' · ' + esc(b.booking_source || '') +
+          ' · ' + (paid ? 'Paid' : 'Due') + (b.checked_in_at ? ' · Checked in ✓' : '') + '</p>' +
+        '</div>' +
+        '<div class="space-y-2 pt-1">' + actions + '</div>';
+      $('slot-modal-confirm').classList.add('hidden');
+      showDialog('slot-modal');
+    }
+
+    $('matrix-wrap').addEventListener('click', function(e){
+      var cell = e.target.closest('[data-mx-slot]');
+      if (!cell) return;
+      var kind = cell.dataset.mxKind;
+      if (kind === 'available') { openWalkInForSlot(cell.dataset.mxFacility, cell.dataset.mxSlot, cell.dataset.mxDate); return; }
+      if (kind === 'blocked') { openSlotModal(Number(cell.dataset.mxSlot), 'blocked', cell.dataset.mxStart, cell.dataset.mxEnd); return; }
+      if (kind === 'hold') { EZB.toast('Checkout hold — waiting for the customer payment to land.'); return; }
+      if (!cell.dataset.mxBooking) { EZB.toast('Booking details unavailable — tap Sync Availability.'); return; }
+      openMatrixBookingModal(cell.dataset.mxBooking);
+    });
+
+    $('slot-modal-body').addEventListener('click', async function(e){
+      var btn = e.target.closest('[data-mx-action]');
+      if (!btn) return;
+      var id = btn.dataset.id;
+      var action = btn.dataset.mxAction;
+      try {
+        if (action === 'checkin') await EZB.api('/api/v1/owner/bookings/' + id + '/check-in', { method: 'POST' });
+        else if (action === 'markpaid') await EZB.api('/api/v1/owner/bookings/' + id + '/mark-paid', { method: 'POST' });
+        else if (action === 'adjust') { await openAdjustTimePicker(id, btn.dataset.facility); return; }
+        else if (action === 'cancel') {
+          var reason = await promptReason('Cancel booking reason');
+          if (!reason) return;
+          await EZB.api('/api/v1/owner/bookings/' + id + '/cancel', { method: 'POST', body: JSON.stringify({ reason: reason }) });
+        }
+        closeSlotModal();
+        EZB.toast('Updated.', 'success');
+        loadBookings(true);
+        loadSlots();
+      } catch (err) { EZB.toast(err.message); }
+    });
+
+    document.querySelectorAll('.schedule-view-btn').forEach(function(btn){
+      btn.addEventListener('click', function(){
+        state.scheduleView = btn.dataset.scheduleView;
+        applyScheduleView();
+        loadSlots();
+      });
+    });
+
+    $('bulk-tools-toggle').addEventListener('click', function(){
+      var panel = $('bulk-tools-panel');
+      var opening = panel.classList.contains('hidden');
+      panel.classList.toggle('hidden', !opening);
+      this.setAttribute('aria-expanded', String(opening));
+    });
+
+    $('matrix-date').addEventListener('change', function(){
+      if (this.value) $('slot-view-date').value = this.value;
+      loadSlots();
+    });
+
+    // Forces a fresh slots+bookings reload; reading unit slots clears stale checkout holds.
+    $('sync-availability-btn').addEventListener('click', async function(){
+      var btn = $('sync-availability-btn');
+      var label = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = 'Syncing…';
+      try {
+        if (state.scheduleView !== 'matrix') {
+          var date = $('slot-view-date').value || istToday();
+          await Promise.all(scheduleMatrixUnits().map(function(f){
+            return EZB.api('/facilities/' + f.id + '/slots?slot_date=' + encodeURIComponent(date)).catch(function(){ return []; });
+          }));
+        }
+        await loadSlots();
+        await loadBookings(true);
+        await loadScheduleOverview();
+        await loadScheduleAlerts();
+        markSynced();
+        EZB.toast('Availability re-synced · stale checkout holds released.', 'success');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = label;
+      }
     });
 
     function openSlotModal(slotId, status, start, end) {
@@ -3488,7 +4536,7 @@
     async function ensureFollowupVenueSelector() {
       if (!state.venues.length) await loadVenues();
       var sel = $('followup-venue');
-      var current = state.followupVenueId || Number(sel.value) || null;
+      var current = state.followupVenueId || activeVenueId() || Number(sel.value) || null;
       sel.innerHTML = state.venues.map(function(v){
         return '<option value="' + v.id + '">' + esc(v.name || ('Venue #' + v.id)) + '</option>';
       }).join('');
@@ -3746,7 +4794,7 @@
       if (!event.target.closest('#owner-menu') && !event.target.closest('#owner-menu-btn')) closeOwnerMenu();
     });
     document.addEventListener('keydown', function(event){
-      if (event.key === 'Escape') { closeOwnerMenu(); closeQuickAction(); }
+      if (event.key === 'Escape') { closeOwnerMenu(); closeQuickAction(); closeSidebar(); }
     });
     renderSoundToggle();
     $('owner-refresh-btn').addEventListener('click', function(){ closeOwnerMenu(); refreshPortal({ checkNew: true }); });
@@ -3827,7 +4875,7 @@
         var price = Number(s.effective_price_paise || 0) > 0 ? money(s.effective_price_paise) : 'Free';
         return '<button type="button" class="quick-time-pill" data-quick-slot="' + s.id + '" aria-pressed="false">' +
           EZB.timeShort(s.start_time) + ' – ' + EZB.timeShort(s.end_time) +
-          '<span class="block text-[10px] font-semibold">' + price + '</span></button>';
+          '<span class="block text-[10px] font-semibold">' + price + (s.is_passed ? ' · Late' : '') + '</span></button>';
       }).join('');
     }
 
@@ -3875,6 +4923,7 @@
       $('quick-action-overlay').classList.remove('hidden');
       $('quick-action-panel').classList.add('is-open');
       $('quick-action-panel').setAttribute('aria-hidden', 'false');
+      $('quick-repeat-badge').classList.add('hidden');
       showQuickStep(1);
       loadQuickSlots();
     }
@@ -3891,6 +4940,7 @@
       $('quick-phone').value = '';
       $('quick-paid').checked = false;
       $('quick-reason').value = '';
+      $('quick-repeat-badge').classList.add('hidden');
       loadBookings(true);
       if (state.selectedFacilityId) { loadSlots(); loadScheduleOverview(); }
       return count;
@@ -3903,6 +4953,39 @@
     $('quick-action-overlay').addEventListener('click', closeQuickAction);
     $('quick-facility').addEventListener('change', loadQuickSlots);
     $('quick-date').addEventListener('change', loadQuickSlots);
+
+    // Returning-guest auto-fill from the venue's loaded bookings/customers.
+    function quickFacilityVenueId() {
+      var f = state.facilities.find(function(x){ return String(x.id) === String($('quick-facility').value); });
+      return f ? String(f.venue_id || (f._venue && f._venue.id) || '') : '';
+    }
+
+    function lookupRepeatGuest(digits) {
+      var key = '91' + digits;
+      var venueId = quickFacilityVenueId();
+      var pool = (state.matrixBookings || []).concat(state.bookings || []);
+      var fallback = null;
+      for (var i = pool.length - 1; i >= 0; i--) {
+        var b = pool[i];
+        if (!b || phoneKey(b.customer_phone) !== key) continue;
+        var name = String(b.customer_name || '').trim();
+        if (!name || name === 'Walk-In Guest' || /^walkin_/i.test(name)) continue;
+        if (!venueId || String(b.venue_id) === venueId) return b;
+        if (!fallback) fallback = b;
+      }
+      return fallback;
+    }
+
+    $('quick-phone').addEventListener('input', function(){
+      var badge = $('quick-repeat-badge');
+      var digits = whatsappDigits(this.value);
+      if (digits.length !== 10 || !/^[6-9]/.test(digits)) { badge.classList.add('hidden'); return; }
+      var match = lookupRepeatGuest(digits);
+      if (!match) { badge.classList.add('hidden'); return; }
+      var nameEl = $('quick-name');
+      if (!nameEl.value.trim()) nameEl.value = match.customer_name;
+      badge.classList.remove('hidden');
+    });
     $('quick-slot-pills').addEventListener('click', function(event){
       var pill = event.target.closest('[data-quick-slot]');
       if (!pill) return;
@@ -3919,10 +5002,9 @@
     $('quick-back').addEventListener('click', function(){ showQuickStep(1); });
 
     // Block needs no phone: just the selected slot(s) and an optional reason.
-    $('quick-block-submit').addEventListener('click', async function(){
+    async function submitQuickBlock(reason) {
       var ids = selectedQuickSlotIds();
-      if (!ids.length) { showQuickStep(1); return; }
-      var reason = $('quick-reason').value.trim() || 'Blocked';
+      if (!ids.length) { EZB.toast('Pick at least one time slot.'); return; }
       try {
         for (var i = 0; i < ids.length; i++) {
           await EZB.api('/slots/' + ids[i] + '/status', {
@@ -3935,7 +5017,9 @@
       } catch (err) {
         EZB.toast(err.message);
       }
-    });
+    }
+    $('quick-block-submit').addEventListener('click', function(){ submitQuickBlock($('quick-reason').value.trim() || 'Blocked'); });
+    $('quick-block-now').addEventListener('click', function(){ submitQuickBlock('Blocked'); });
 
     $('quick-action-form').addEventListener('submit', async function(event){
       event.preventDefault();
@@ -3948,8 +5032,7 @@
       var ids = selectedQuickSlotIds();
       if (!ids.length) { showQuickStep(1); return; }
       var fid = $('quick-facility').value;
-      var name = $('quick-name').value.trim();
-      if (!name) { EZB.toast('Guest name required for a walk-in.'); $('quick-name').focus(); return; }
+      var name = $('quick-name').value.trim() || 'Walk-In Guest';
       try {
         for (var i = 0; i < ids.length; i++) {
           // Keep this literal template aligned with WALK_IN_ROUTE in app/routers/owner.py.
@@ -3970,17 +5053,71 @@
       }
     });
 
+    // Sidebar drawer, global venue selector, billing & settings panels
+    $('sidebar-toggle').addEventListener('click', function(){
+      if ($('ezb-sidebar').classList.contains('is-open')) closeSidebar(); else openSidebar();
+    });
+    $('ezb-sidebar-overlay').addEventListener('click', closeSidebar);
+    document.querySelectorAll('.ezb-nav-item').forEach(function(btn){
+      btn.addEventListener('click', closeSidebar);
+    });
+    $('global-venue-select').addEventListener('change', function(){
+      state.selectedVenueId = this.value ? Number(this.value) : null;
+      renderGlobalVenueBadge();
+      // One tap swaps the entire workspace to the chosen venue (no accordion stacks).
+      renderVenues();
+      if (!$('tab-bookings').classList.contains('hidden')) loadBookings(true);
+      if (!$('tab-billing').classList.contains('hidden')) renderBillingGst();
+      if (!$('tab-followups').classList.contains('hidden')) {
+        state.followupVenueId = activeVenueId();
+        var fvSel = $('followup-venue');
+        if (fvSel && state.followupVenueId) fvSel.value = String(state.followupVenueId);
+        loadFollowups();
+      }
+      if (!$('tab-slots').classList.contains('hidden')) {
+        state.selectedFacilityId = null;
+        ensureFacilitySelect();
+        renderCategoryTabBar();
+        loadSlots();
+        loadScheduleOverview();
+      }
+    });
+    $('billing-gst-list').addEventListener('click', function(e){
+      var btn = e.target.closest('[data-edit-venue]');
+      if (!btn) return;
+      var v = state.venues.find(function(x){ return String(x.id) === btn.dataset.editVenue; });
+      if (v) openVenueEditModal(v);
+    });
+    $('settings-edit-name').addEventListener('click', function(){
+      EZB.openEditNameModal({ onSuccess: function(me){
+        $('owner-name').textContent = EZB.maskPhone(me.phone || '');
+        renderSettings();
+      }});
+    });
+    $('settings-sound-btn').addEventListener('click', function(){
+      EZB.setSoundEnabled(!EZB.soundEnabled());
+      renderSoundToggle();
+      renderSettings();
+      if (EZB.soundEnabled()) EZB.unlockAudio();
+      EZB.toast(EZB.soundEnabled() ? 'New-booking sound on.' : 'New-booking sound muted.', 'success');
+    });
+
     // init
     ['bulk-gen-form', 'bulk-price-form', 'block-range-form'].forEach(function(id){ bindDateRange($(id)); });
     loadPresets();
     setupLedgerRange();
     if (requireCounterUser()) {
-      loadPlatformPricing().then(async function(){
+      loadStaffRole().then(function(){
+        return loadPlatformPricing();
+      }).then(async function(){
         await loadVenues();
         await loadBookings(true);
         await refreshFollowupBadge();
         await loadScheduleAlerts();
         markSynced();
+        document.addEventListener('visibilitychange', function(){
+          if (!document.hidden) refreshPortal({ checkNew: true });
+        });
         EZB.startPolling({
           intervalMs: 15000,
           refresh: function(){ return refreshPortal({ checkNew: true }); },
