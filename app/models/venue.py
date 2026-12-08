@@ -39,6 +39,11 @@ class Venue(Base):
     )
     # GSTIN or Udyam registration number used for trade-name verification.
     business_reg_no: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # Zero-waste two-gate verification: paid KYC attempt counter + confirmed name.
+    verification_attempts: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    verified_trade_name: Mapped[str | None] = mapped_column(String(160), nullable=True)
     contact_phone: Mapped[str | None] = mapped_column(String(20), nullable=True)
     contact_phone_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     payout_mode: Mapped[str] = mapped_column(

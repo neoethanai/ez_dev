@@ -1513,7 +1513,7 @@ def test_landing_live_discovery_and_industry_switcher(
         payload={
             "venue_id": venue["id"],
             "payment_mode": "BOTH",
-            "business_reg_no": "UDYAM-KA-01-1234567",
+            "business_reg_no": f"UDYAM-MH-26-{uuid4().int % 9000000 + 1000000}",
             "payment_gateway": "razorpay",
             "razorpay_key_id": "rzp_live_e2etest1234567",
             "razorpay_key_secret": "e2e-secret",

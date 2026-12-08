@@ -36,6 +36,9 @@ class Settings(BaseSettings):
     WHATSAPP_SUPPORT_URL: str = ""
     # Digits (with country code) used by public pricing for owner support links.
     WHATSAPP_SUPPORT_NUMBER: str = ""
+    # Optional paid GSTIN/Udyam KYC verification endpoint (two-gate zero-waste flow).
+    KYC_API_KEY: str = ""
+    KYC_API_URL: str = ""
 
 
 settings = Settings()

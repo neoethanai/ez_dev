@@ -954,7 +954,7 @@
         </div>
         <div class="grid grid-cols-2 gap-2">
           <button id="quick-block-now" type="button" class="rounded-lg border border-rose-300 bg-rose-50 px-3 py-3 text-sm font-bold text-rose-700 hover:bg-rose-100">Block Slot</button>
-          <button id="quick-next" type="button" class="rounded-lg bg-indigo-600 px-3 py-3 text-sm font-bold text-white hover:bg-indigo-700">Next · Choose Action →</button>
+          <button id="quick-next" type="button" class="rounded-lg bg-indigo-600 px-3 py-3 text-sm font-bold text-white hover:bg-indigo-700">Book Walk-In / Phone →</button>
         </div>
       </div>
       <div id="quick-step-2" class="hidden space-y-3">
@@ -1051,6 +1051,13 @@
       return state.assistedSetupFeePaise == null ? '' : money(state.assistedSetupFeePaise);
     }
 
+    function gatewayDisplayName(gateway) {
+      var g = String(gateway || 'razorpay').toLowerCase();
+      if (g === 'cashfree') return 'Cashfree';
+      if (g === 'phonepe') return 'PhonePe PG';
+      return 'Razorpay';
+    }
+
     function paymentBadge(v) {
       if (v && v.is_verified) {
         return { label: '✓ Verified · Online Payments Active', cls: 'border-emerald-200 bg-emerald-50 text-emerald-700' };
@@ -1062,7 +1069,7 @@
     }
 
     function assistedSetupUrl(v) {
-      var text = 'Hi EzziBook Team, I want Assisted Razorpay Gateway Setup (' + assistedFeeLabel() + ' one-time) for my venue ' + v.name + ' (' + v.venue_code + ').';
+      var text = 'Hi EzziBook Team, I want Assisted ' + gatewayDisplayName(v.payment_gateway) + ' Gateway Setup (' + assistedFeeLabel() + ' one-time) for my venue ' + v.name + ' (' + v.venue_code + ').';
       return 'https://wa.me/' + state.supportWhatsappNumber + '?text=' + encodeURIComponent(text);
     }
 
@@ -3340,11 +3347,15 @@
 
     function gatewayCredentialFields(v) {
       var gateway = String(v.payment_gateway || 'razorpay').toLowerCase();
+      var gatewayName = gatewayDisplayName(gateway);
       var assistedFee = assistedFeeLabel() || 'the live assisted setup fee';
       var assistedGst = gstBreakdown(state.assistedSetupFeePaise || 0);
-      var assisted = !v.razorpay_key_id
+      var missingGateway = gateway === 'cashfree' || gateway === 'phonepe'
+        ? !v.gateway_merchant_id
+        : !v.razorpay_key_id;
+      var assisted = missingGateway
         ? '<div class="mt-3 rounded-xl border border-indigo-200 bg-indigo-50 p-3">' +
-            '<p class="break-words text-xs text-indigo-900">Don\'t have Razorpay yet? Get Assisted Razorpay KYC &amp; Webhook Setup for ' + esc(assistedFee) + ' (one-time) for instant 1-tap confirmation.</p>' +
+            '<p class="break-words text-xs text-indigo-900">Don\'t have a ' + gatewayName + ' merchant account yet? Get Assisted ' + gatewayName + ' KYC &amp; Webhook Setup for ' + esc(assistedFee) + ' (one-time) for instant 1-tap confirmation.</p>' +
             (assistedGst ? '<p class="mt-1 break-words text-[11px] font-semibold text-indigo-800">' + esc(assistedGst) + '</p>' : '') +
             '<a href="'+esc(assistedSetupUrl(v))+'" target="_blank" rel="noopener" class="mt-2 inline-block rounded-lg bg-indigo-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-800">Request Assisted Setup (' + esc(assistedFee) + ') -&gt;</a>' +
           '</div>'
@@ -4138,7 +4149,16 @@
           EZB.toast((saved.updated_count || 1) > 1
             ? 'Payment settings saved for ' + saved.updated_count + ' venues.'
             : 'Payment settings saved.', 'success');
-          await loadVenues();
+          (Array.isArray(saved.venues) ? saved.venues : []).forEach(function(updated) {
+            for (var i = 0; i < state.venues.length; i++) {
+              if (String(state.venues[i].id) !== String(updated.id)) continue;
+              var facilities = state.venues[i]._facilities;
+              Object.assign(state.venues[i], updated);
+              state.venues[i]._facilities = facilities;
+              break;
+            }
+          });
+          renderVenues();
         } catch(err) { EZB.toast(err.message); }
         return;
       }

@@ -205,7 +205,10 @@ def _ensure_gateway_columns(bind: Engine) -> None:
         "ALTER TABLE venues ADD COLUMN IF NOT EXISTS payment_gateway VARCHAR(24) DEFAULT 'razorpay'",
         "ALTER TABLE venues ADD COLUMN IF NOT EXISTS gateway_merchant_id VARCHAR(120)",
         "ALTER TABLE venues ADD COLUMN IF NOT EXISTS gateway_secret_key VARCHAR(200)",
+        "ALTER TABLE venues ADD COLUMN IF NOT EXISTS verification_attempts INTEGER DEFAULT 0",
+        "ALTER TABLE venues ADD COLUMN IF NOT EXISTS verified_trade_name VARCHAR(160)",
         "UPDATE venues SET payment_gateway = 'razorpay' WHERE payment_gateway IS NULL",
+        "UPDATE venues SET verification_attempts = 0 WHERE verification_attempts IS NULL",
     )
     with bind.begin() as connection:
         for statement in statements:

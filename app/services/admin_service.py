@@ -292,6 +292,53 @@ def set_venue_status(
     )
 
 
+def verify_venue(db: Session, admin: User, venue_id: int) -> ModerationOut:
+    """One-click super-admin verify: confirm identity and reset the attempt counter."""
+    _require_admin(admin, "Only admins can manage venue verification")
+    venue = db.get(Venue, venue_id)
+    if venue is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Venue not found")
+
+    venue.is_verified = True
+    venue.verification_attempts = 0
+    db.add(venue)
+    _record_admin_action(db, admin, "venue", venue.id, "verify", "Documents checked by admin")
+    db.commit()
+    return ModerationOut(
+        target_type="venue",
+        target_id=venue.id,
+        action="verify",
+        reason="Documents checked by admin",
+        is_active=venue.is_paid_active,
+        is_paid_active=venue.is_paid_active,
+        upcoming_confirmed_bookings_count=0,
+        message="Venue verified",
+    )
+
+
+def unverify_venue(db: Session, admin: User, venue_id: int) -> ModerationOut:
+    """One-click super-admin freeze: pause online payments (Pay at Venue only)."""
+    _require_admin(admin, "Only admins can manage venue verification")
+    venue = db.get(Venue, venue_id)
+    if venue is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Venue not found")
+
+    venue.is_verified = False
+    db.add(venue)
+    _record_admin_action(db, admin, "venue", venue.id, "unverify", "Verification revoked by admin")
+    db.commit()
+    return ModerationOut(
+        target_type="venue",
+        target_id=venue.id,
+        action="unverify",
+        reason="Verification revoked by admin",
+        is_active=venue.is_paid_active,
+        is_paid_active=venue.is_paid_active,
+        upcoming_confirmed_bookings_count=0,
+        message="Venue frozen / unverified",
+    )
+
+
 def set_facility_status(
     db: Session,
     admin: User,
@@ -436,6 +483,7 @@ def get_moderation_overview(
                     about_text=getattr(venue, "about_text", None),
                     google_maps_url=getattr(venue, "google_maps_url", None),
                     gstin=getattr(venue, "gstin", None),
+                    business_reg_no=getattr(venue, "business_reg_no", None),
                     payout_ready=bool(
                         (getattr(venue, "upi_id", None) or "").strip()
                         or (getattr(venue, "razorpay_key_id", None) or "").strip()

@@ -114,6 +114,24 @@ def set_venue_status(
     )
 
 
+@router.post("/admin/venues/{venue_id}/verify", response_model=ModerationOut)
+def verify_venue(
+    venue_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ModerationOut:
+    return admin_service.verify_venue(db=db, admin=current_user, venue_id=venue_id)
+
+
+@router.post("/admin/venues/{venue_id}/unverify", response_model=ModerationOut)
+def unverify_venue(
+    venue_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ModerationOut:
+    return admin_service.unverify_venue(db=db, admin=current_user, venue_id=venue_id)
+
+
 @router.patch("/admin/facilities/{facility_id}/status", response_model=ModerationOut)
 def set_facility_status(
     facility_id: int,

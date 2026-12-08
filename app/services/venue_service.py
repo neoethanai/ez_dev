@@ -1,7 +1,9 @@
+import base64
 import hashlib
 import hmac
 import json
 import math
+import os
 import re
 import secrets
 import uuid
@@ -142,9 +144,13 @@ MAX_PHOTO_UPLOAD_BYTES = 5 * 1024 * 1024
 MAX_PHOTO_WIDTH_PX = 1280
 TARGET_WEBP_BYTES = 120 * 1024
 ALLOWED_PHOTO_CONTENT_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
-_GSTIN_PATTERN = re.compile(r"^[0-9A-Z]{15}$", re.ASCII)
+_GSTIN_STRUCTURE_PATTERN = re.compile(
+    r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$", re.ASCII
+)
 _GSTIN_PREFIX_PATTERN = re.compile(r"^GSTIN\s*", re.IGNORECASE)
 _UDYAM_PATTERN = re.compile(r"^UDYAM-[A-Z]{2}-\d{2}-\d{7}$", re.ASCII)
+_GSTIN_MIN_STATE_CODE = 1
+_GSTIN_MAX_STATE_CODE = 38
 _MAPS_COORD_PATTERNS = (
     re.compile(r"@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)"),
     re.compile(r"[?&](?:q|query|destination|center)=(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)"),
@@ -173,6 +179,54 @@ DIRECT_PAYMENT_FIELDS: tuple[str, ...] = (
     "gateway_merchant_id",
     "gateway_secret_key",
 )
+
+# Bait-and-switch guardrail: editing any identity/payment field on an already
+# verified venue must force a fresh verification pass.
+VERIFICATION_SENSITIVE_FIELDS: frozenset[str] = frozenset(
+    {
+        "name",
+        "city",
+        "business_reg_no",
+        "payment_gateway",
+        "razorpay_key_id",
+        "razorpay_key_secret",
+        "gateway_merchant_id",
+        "gateway_secret_key",
+    }
+)
+
+EXTERNAL_URL_PATTERNS: tuple[str, ...] = (
+    "http://",
+    "https://",
+    "www.",
+    "bit.ly",
+    "tinyurl",
+    "wa.me",
+    "upi://",
+)
+PHISHING_DETAIL = (
+    "External links/URLs are not allowed in venue descriptions, rules, or unit names."
+)
+
+
+def _reset_verification_on_change(venue: Venue, data: dict[str, Any]) -> None:
+    """Drop a venue's verified badge before re-checking after a sensitive edit."""
+    if VERIFICATION_SENSITIVE_FIELDS & data.keys():
+        venue.is_verified = False
+
+
+def _reject_external_urls(*values: str | None) -> None:
+    """Reject external links/URLs inside venue copy and unit names."""
+    lowered = [pattern.casefold() for pattern in EXTERNAL_URL_PATTERNS]
+    for value in values:
+        if not value:
+            continue
+        text = str(value).casefold()
+        if any(pattern in text for pattern in lowered):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=PHISHING_DETAIL,
+            )
 
 
 def _normalize_direct_payment_fields(data: dict[str, Any]) -> dict[str, Any]:
@@ -309,19 +363,24 @@ def venue_presets() -> list[VenuePresetOut]:
     ]
 
 
+def _gstin_char_value(char: str) -> int:
+    """Map a GSTIN character to its Mod-36 value (0-9 → 0-9, A-Z → 10-35)."""
+    return int(char) if char.isdigit() else ord(char) - ord("A") + 10
+
+
 def is_valid_gstin(value: str | None) -> bool:
-    """Validate a 15-character Indian GSTIN with its Mod-36 check digit."""
+    """Validate a 15-character Indian GSTIN: structure, state code and Mod-36 check digit."""
     cleaned = _GSTIN_PREFIX_PATTERN.sub("", (value or "").strip()).upper()
-    if _GSTIN_PATTERN.fullmatch(cleaned) is None:
+    if _GSTIN_STRUCTURE_PATTERN.fullmatch(cleaned) is None:
         return False
-
-    def char_value(char: str) -> int:
-        return int(char) if char.isdigit() else ord(char) - ord("A") + 10
-
+    state_code = int(cleaned[:2])
+    if state_code < _GSTIN_MIN_STATE_CODE or state_code > _GSTIN_MAX_STATE_CODE:
+        return False
+    # Official Mod-36 check digit on the 15th character: weights alternate
+    # 2, 1, 2, 1, … from the left across the first 14 characters.
     total = 0
-    for position, char in enumerate(reversed(cleaned[:-1])):
-        multiplier = 1 if position % 2 == 0 else 2
-        total += char_value(char) * multiplier
+    for position, char in enumerate(cleaned[:-1]):
+        total += _gstin_char_value(char) * (2 if position % 2 == 0 else 1)
     expected = (36 - total % 36) % 36
     expected_char = str(expected) if expected < 10 else chr(ord("A") + expected - 10)
     return cleaned[-1] == expected_char
@@ -410,11 +469,24 @@ def _has_verified_contact(db: Session, venue: Venue) -> bool:
     return matching_user is not None and bool(matching_user.is_verified)
 
 
-def _has_business_registration(venue: Venue) -> bool:
-    """A valid GSTIN or Udyam number on the venue's dedicated business_reg_no field."""
-    return is_valid_gstin(
-        getattr(venue, "business_reg_no", None)
-    ) or is_valid_udyam(getattr(venue, "business_reg_no", None))
+MAX_VERIFICATION_ATTEMPTS = 3
+GATEWAY_VERIFICATION_AMOUNT_PAISE = 100  # ₹1 order check — never charged.
+INVALID_BUSINESS_REG_DETAIL = (
+    "Invalid GSTIN checksum or Udyam format — please check your certificate."
+)
+MAX_ATTEMPTS_DETAIL = (
+    "Maximum automated verification attempts (3) reached. "
+    "Please contact support with your certificate."
+)
+CASHFREE_API_BASE = "https://api.cashfree.com/pg"
+PHONEPE_API_BASE = "https://api.phonepe.com/apis/pg"
+
+
+def _verification_offline() -> bool:
+    """Skip all external HTTP during automated tests so runs stay deterministic."""
+    return (settings.APP_ENV or "").strip().lower() == "test" or bool(
+        os.environ.get("PYTEST_CURRENT_TEST")
+    )
 
 
 def _has_live_gateway_keys(venue: Venue) -> bool:
@@ -431,15 +503,222 @@ def _has_live_gateway_keys(venue: Venue) -> bool:
     )
 
 
-def _apply_verification_details(db: Session, venue: Venue) -> None:
-    """Self-verify a venue with a business registration and live gateway keys.
+def _gateway_credentials_live(venue: Venue) -> bool:
+    """Free ₹1 order / auth check that the submitted live gateway keys are real."""
+    if _verification_offline():
+        return True
+    gateway = (getattr(venue, "payment_gateway", None) or "razorpay").strip().lower()
+    receipt = f"verify_{venue.id}_{secrets.token_hex(4)}"
+    try:
+        if gateway == "cashfree":
+            response = httpx.post(
+                f"{CASHFREE_API_BASE}/orders",
+                headers={
+                    "x-api-version": "2023-08-01",
+                    "x-client-id": (getattr(venue, "gateway_merchant_id", None) or "").strip(),
+                    "x-client-secret": (getattr(venue, "gateway_secret_key", None) or "").strip(),
+                },
+                json={
+                    "order_id": f"order_{secrets.token_hex(8)}",
+                    "order_amount": GATEWAY_VERIFICATION_AMOUNT_PAISE / 100,
+                    "order_currency": "INR",
+                    "customer_details": {
+                        "customer_id": str(venue.owner_id),
+                        "customer_phone": "9999999999",
+                    },
+                },
+                timeout=10,
+            )
+        elif gateway == "phonepe":
+            body = {
+                "merchantId": (getattr(venue, "gateway_merchant_id", None) or "").strip(),
+                "merchantTransactionId": f"verify_{secrets.token_hex(8)}",
+                "merchantUserId": str(venue.owner_id),
+                "amount": GATEWAY_VERIFICATION_AMOUNT_PAISE,
+                "redirectUrl": settings.FRONTEND_BASE_URL,
+                "redirectMode": "POST",
+                "callbackUrl": f"{settings.FRONTEND_BASE_URL}/payments/phonepe/webhook",
+                "mobileNumber": "9999999999",
+                "paymentInstrument": {"type": "PAY_PAGE"},
+            }
+            salt_key = (getattr(venue, "gateway_secret_key", None) or "").strip()
+            payload = json.dumps(body)
+            checksum = (
+                hashlib.sha256((payload + "/pg/v1/pay" + salt_key).encode("utf-8")).hexdigest()
+                + "###1"
+            )
+            response = httpx.post(
+                f"{PHONEPE_API_BASE}/pg/v1/pay",
+                headers={
+                    "Content-Type": "application/json",
+                    "X-VERIFY": base64.b64encode(checksum.encode("utf-8")).decode("utf-8"),
+                },
+                content=payload,
+                timeout=10,
+            )
+        else:
+            response = httpx.post(
+                f"{settings.RAZORPAY_API_URL.rstrip('/')}/orders",
+                auth=(venue.razorpay_key_id, venue.razorpay_key_secret),
+                json={
+                    "amount": GATEWAY_VERIFICATION_AMOUNT_PAISE,
+                    "currency": "INR",
+                    "receipt": receipt,
+                    "notes": {"venue_id": str(venue.id), "purpose": "gateway_verification"},
+                },
+                timeout=10,
+            )
+        response.raise_for_status()
+        return True
+    except httpx.HTTPError:
+        return False
 
-    A new, unverified venue cannot appear on the public directory until it has
-    submitted a GSTIN/Udyam number and live payment credentials. An existing
-    verification is never cleared here.
+
+def _kyc_active(venue: Venue, reg_no: str) -> tuple[bool, str | None]:
+    """Confirm the business registration is 'Active' at the configured KYC endpoint."""
+    if _verification_offline():
+        return True, None
+    kind = "gstin" if is_valid_gstin(reg_no) else "udyam"
+    try:
+        response = httpx.post(
+            settings.KYC_API_URL,
+            headers={
+                "Authorization": f"Bearer {settings.KYC_API_KEY}",
+                "Content-Type": "application/json",
+            },
+            json={"registration_number": reg_no, "type": kind},
+            timeout=15,
+        )
+        response.raise_for_status()
+        data = response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Business verification lookup failed. Please try again.",
+        ) from exc
+    active = str(
+        data.get("status") or data.get("gstin_status") or data.get("udyam_status") or ""
+    ).strip().lower() == "active"
+    trade_name = str(
+        data.get("trade_name") or data.get("legal_name") or data.get("name") or ""
+    ).strip() or None
+    return active, trade_name
+
+
+_GENERIC_BUSINESS_WORDS = frozenset(
+    {
+        "PVT",
+        "LTD",
+        "LLP",
+        "ENTERPRISES",
+        "ENTERPRISE",
+        "THE",
+        "AND",
+        "PRIVATE",
+        "LIMITED",
+        "COMPANY",
+        "INC",
+        "CORPORATION",
+        "CORP",
+    }
+)
+DUPLICATE_BUSINESS_REG_DETAIL = (
+    "This GSTIN/Udyam is already registered under another owner account on EzziBook."
+)
+TRADE_NAME_MISMATCH_DETAIL = (
+    "The registered business name does not match your venue, UPI payee, or account name."
+)
+
+
+def _meaningful_words(value: str | None) -> set[str]:
+    """Case-insensitive words of 3+ alphanumeric chars, minus legal-form noise."""
+    words: set[str] = set()
+    for word in re.findall(r"[A-Za-z0-9]+", (value or "").upper()):
+        if len(word) >= 3 and word not in _GENERIC_BUSINESS_WORDS:
+            words.add(word)
+    return words
+
+
+def _trade_name_matches_owner(trade_name: str, venue: Venue, owner: User) -> bool:
+    """Require one meaningful word shared by the KYC name and venue/owner identity."""
+    trade_words = _meaningful_words(trade_name)
+    if not trade_words:
+        return False
+    candidates = _meaningful_words(venue.name)
+    candidates |= _meaningful_words(getattr(venue, "upi_payee_name", None))
+    candidates |= _meaningful_words(getattr(owner, "full_name", None))
+    return bool(trade_words & candidates)
+
+
+def _apply_verification_details(db: Session, venue: Venue, owner: User) -> None:
+    """Zero-waste two-gate self-verification.
+
+    Gate 1A validates the GSTIN/Udyam locally for free; Gate 2 tests the live
+    gateway keys with a ₹1 order (₹0 charged); Gate 1B queries the optional paid
+    KYC endpoint at most 3 times. An existing verification is never cleared here.
     """
-    if _has_business_registration(venue) and _has_live_gateway_keys(venue):
-        venue.is_verified = True
+    reg_no = _clean_optional(getattr(venue, "business_reg_no", None))
+    if not reg_no:
+        return
+
+    # Gate 1A — free local format/checksum validation before any network call.
+    if not (is_valid_gstin(reg_no) or is_valid_udyam(reg_no)):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=INVALID_BUSINESS_REG_DETAIL,
+        )
+
+    # Anti-impersonation: a GSTIN/Udyam may be shared across one owner's branches,
+    # but never across two different owner accounts.
+    normalized_reg_no = reg_no.strip().upper()
+    held_elsewhere = db.execute(
+        select(Venue.id)
+        .where(
+            func.upper(func.trim(Venue.business_reg_no)) == normalized_reg_no,
+            Venue.owner_id != owner.id,
+        )
+        .limit(1)
+    ).first()
+    if held_elsewhere is not None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=DUPLICATE_BUSINESS_REG_DETAIL,
+        )
+
+    # Self-verification still needs live gateway credentials; absent keys are not an error.
+    if not _has_live_gateway_keys(venue):
+        return
+
+    # Gate 2 — free live gateway credential test (₹1 order check, ₹0 charged).
+    if not _gateway_credentials_live(venue):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid live gateway credentials — please check your keys.",
+        )
+
+    if venue.is_verified:
+        return
+
+    # Gate 1B — deduplicated, rate-limited paid KYC (max 3 attempts per venue).
+    if settings.KYC_API_KEY and settings.KYC_API_URL:
+        attempts = int(getattr(venue, "verification_attempts", 0) or 0)
+        if attempts >= MAX_VERIFICATION_ATTEMPTS:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=MAX_ATTEMPTS_DETAIL,
+            )
+        venue.verification_attempts = attempts + 1
+        active, trade_name = _kyc_active(venue, reg_no)
+        if not active:
+            return
+        if trade_name and not _trade_name_matches_owner(trade_name, venue, owner):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=TRADE_NAME_MISMATCH_DETAIL,
+            )
+        venue.verified_trade_name = trade_name
+
+    venue.is_verified = True
 
 
 def _validate_payout_settings(payout_mode: str, owner_upi_id: str | None) -> None:
@@ -870,6 +1149,10 @@ def erase_user_data(db: Session, user: User) -> dict[str, str]:
 
 def create_venue(db: Session, owner: User, payload: VenueCreate) -> Venue:
     _require_owner(owner)
+    _reject_external_urls(
+        _clean_optional(getattr(payload, "about_text", None)),
+        _clean_optional(getattr(payload, "house_rules", None)),
+    )
     subscription_service.assert_can_add_venue(db, owner)
     paid_count, pending_count = _owner_venue_counts(db, owner.id)
     if pending_count > 0:
@@ -925,7 +1208,7 @@ def create_venue(db: Session, owner: User, payload: VenueCreate) -> Venue:
         included_facilities_quota=included_quota,
         paid_extra_facilities=0,
     )
-    _apply_verification_details(db, venue)
+    _apply_verification_details(db, venue, owner)
     db.add(venue)
     db.commit()
     db.refresh(venue)
@@ -981,6 +1264,11 @@ def update_venue(db: Session, owner: User, venue_id: int, payload: VenueUpdate) 
             else:
                 data[secret_field] = secret
 
+    # Anti-phishing: descriptions and rules must not carry external links.
+    for text_field in ("about_text", "house_rules"):
+        if text_field in data:
+            _reject_external_urls(data[text_field])
+
     if "photos_json" in data:
         photos = data["photos_json"] or []
         if len(photos) > MAX_VENUE_PHOTOS:
@@ -1032,7 +1320,8 @@ def update_venue(db: Session, owner: User, venue_id: int, payload: VenueUpdate) 
         setattr(venue, field, value)
     if not venue.contact_phone:
         venue.contact_phone = owner.phone
-    _apply_verification_details(db, venue)
+    _reset_verification_on_change(venue, data)
+    _apply_verification_details(db, venue, owner)
     db.add(venue)
     db.commit()
     db.refresh(venue)
@@ -1060,7 +1349,8 @@ def apply_payment_settings(
     cleaned = _normalize_direct_payment_fields(data)
     for venue in venues:
         _apply_direct_payment_fields(venue, cleaned)
-        _apply_verification_details(db, venue)
+        _reset_verification_on_change(venue, cleaned)
+        _apply_verification_details(db, venue, owner)
     db.add_all(venues)
     db.commit()
     for venue in venues:
@@ -1186,6 +1476,7 @@ def confirm_mock_payment(db: Session, gateway_order_id: str) -> dict[str, Any]:
 def add_facility(db: Session, owner: User, venue_id: int, payload: FacilityCreate) -> Facility:
     venue = staff_service.require_managed_venue(db=db, user=owner, venue_id=venue_id)
     _require_paid_venue(venue)
+    _reject_external_urls(_clean_optional(payload.name))
 
     category = _clean_optional(getattr(payload, "category", None)) or ""
     _assert_category_quota(db, venue, category)
@@ -1228,6 +1519,7 @@ def bulk_create_facilities(
     if not is_paid:
         price_per_slot = 0
 
+    _reject_external_urls(payload.unit_prefix)
     venue = staff_service.require_managed_venue(db=db, user=owner, venue_id=venue_id)
     _require_paid_venue(venue)
 
@@ -1759,6 +2051,8 @@ def update_facility(
         )
 
     data = payload.model_dump(exclude_unset=True)
+    if "name" in data:
+        _reject_external_urls(data["name"])
     if "category" in data:
         data["category"] = _clean_optional(data["category"])
     will_be_active = bool(data.get("is_active", facility.is_active))

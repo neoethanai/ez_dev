@@ -68,6 +68,7 @@ UPI_CLAIM_HOLD_MINUTES = 30
 PAYMENT_CLAIMED_STATUS = "PAYMENT_CLAIMED"
 PAYOUT_MODE_GATEWAY_DIRECT = "gateway_direct"
 PAYOUT_MODE_OWNER_UPI = "owner_upi_manual"
+ONLINE_PAYMENT_METHODS = ("ONLINE", "RAZORPAY", "UPI")
 QR_PAYLOAD_PREFIX = "EZZIBOOK"
 REFUND_DUE_STATUSES = ("REFUND_DUE", "PARTIAL_REFUND_DUE", "REFUND_DISPUTED")
 OPEN_DISPUTE_STATUSES = ("PENDING", "DISPUTED")
@@ -2903,12 +2904,32 @@ def owner_cancel_booking(db: Session, owner: User, booking_id: int, payload: Own
     booking, slot, user, venue = _get_owner_booking(db, owner, booking_id)
     if booking.status in {"CANCELLED", "NO_SHOW"}:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Booking already closed")
-    was_paid_online = booking.payment_method == "ONLINE" and booking.payment_status == "PAID"
+    was_paid_online = (
+        booking.payment_status == "PAID"
+        and (booking.payment_method or "").upper() in ONLINE_PAYMENT_METHODS
+    )
     booking.status = "CANCELLED"
     booking.cancelled_by = "OWNER"
     booking.cancellation_reason = reason
     if was_paid_online:
         booking.payment_status = "REFUND_DUE"
+        # Slot-ghosting guard: cancelling 2+ paid online bookings in a week pauses
+        # online payments (Pay at Venue only) for the whole venue.
+        cutoff = utc_now() - timedelta(days=7)
+        prior_paid_cancellations = int(
+            db.scalar(
+                select(func.count(Booking.id)).where(
+                    Booking.venue_id == venue.id,
+                    Booking.status == "CANCELLED",
+                    Booking.cancelled_by == "OWNER",
+                    Booking.payment_status.in_(("REFUND_DUE", "REFUNDED")),
+                    Booking.created_at >= cutoff,
+                )
+            )
+            or 0
+        )
+        if prior_paid_cancellations + 1 >= 2:
+            venue.is_verified = False
     now = datetime.now()
     slot_start = datetime.combine(slot.slot_date, slot.start_time)
     if slot_start > now:

@@ -60,6 +60,7 @@ class AdminVenueOut(BaseModel):
     about_text: str | None = None
     google_maps_url: str | None = None
     gstin: str | None = None
+    business_reg_no: str | None = None
     payout_ready: bool = False
 
 
