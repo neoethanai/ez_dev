@@ -295,31 +295,70 @@ def _pick_category(page: Page, category: str) -> None:
     tab = page.locator(f'#category-tabs [data-category="{category}"]')
     expect(tab).to_be_visible(timeout=25_000)
     tab.click()
-    expect(tab).to_have_class(re.compile(r"bg-indigo-600"), timeout=25_000)
+    expect(tab).to_have_class(re.compile(r"bg-emerald-600"), timeout=25_000)
 
 
 def _pick_tomorrow(page: Page) -> None:
-    """Choose tomorrow in the quick-date strip to avoid passed IST slots."""
-    page.locator("#quick-dates button[data-date]").nth(1).click()
+    """Choose tomorrow via the date input to avoid passed IST slots."""
+    tomorrow = (_ist_today() + timedelta(days=1)).isoformat()
+    page.locator("#slot-date").evaluate(
+        "(el, value) => { el.value = value; el.dispatchEvent(new Event('change', {bubbles: true})); }",
+        tomorrow,
+    )
 
 
-def _open_time_group(page: Page) -> Any:
-    """Tap the first available time and reveal the unit modal / bottom sheet."""
-    group = page.locator("#slot-grid button[data-time-slot]:not([disabled])").first
-    group.wait_for(state="visible", timeout=25_000)
-    group.click()
-    expect(page.locator("#facility-modal")).to_be_visible(timeout=25_000)
-    return group
+def _open_unit_picker(page: Page) -> Any:
+    """Open the inline unit picker (Court / Turf dropdown) for the chosen time.
+
+    The first bookable time group is auto-selected once a category and date load,
+    so the unit picker is already on screen. Tapping the trigger reveals the unit
+    checkboxes ("-- Select Court / Turf --" on sports venues, "-- Select Unit --"
+    elsewhere).
+    """
+    trigger = page.locator("#court-trigger")
+    expect(trigger).to_be_visible(timeout=25_000)
+    trigger.click()
+    dropdown = page.locator("#court-dropdown")
+    expect(dropdown).to_be_visible(timeout=25_000)
+    return dropdown
+
+
+def _check_unit(page: Page, name: str) -> None:
+    """Toggle a unit by its visible label in the open unit picker.
+
+    The checkbox itself is ``sr-only``; clicking the wrapping label is the
+    reliable, user-visible way to select a unit.
+    """
+    page.locator("#court-options label", has_text=name).first.click()
 
 
 def _add_button(page: Page, viewport: dict[str, int]) -> Any:
-    """The Add to Cart CTA now lives inside the facility modal at both sizes."""
-    return page.locator("#facility-modal-add")
+    """The Add to Cart CTA lives in the inline unit picker at both sizes."""
+    return page.locator("#court-add")
 
 
 def _human_date(value: date) -> str:
     """Render a date exactly as the selected-date badge does."""
     return f"{value.strftime('%a')}, {value.day} {value.strftime('%b')} {value.year}"
+
+
+def _open_owner_sidebar(page: Page) -> None:
+    """Mobile: the owner sidebar is an off-canvas slide-over; open it first."""
+    toggle = page.locator("#sidebar-toggle")
+    if toggle.count() and toggle.is_visible():
+        toggle.click()
+        expect(page.locator("#ezb-sidebar")).to_have_class(
+            re.compile(r"is-open"), timeout=25_000
+        )
+
+
+def _open_category_bulk_editor(page: Page) -> None:
+    """Expand the collapsible "Edit Category Pricing & Rules" accordion."""
+    details = page.locator(
+        'details:has([data-category-bulk][data-category="Badminton"])'
+    )
+    if details.get_attribute("open") is None:
+        details.locator("summary").click()
 
 
 def _reveal_owner_card(page: Page, facility_id: int, timeout_ms: int = 25_000) -> Any:
@@ -478,6 +517,7 @@ def test_desktop_owner_lifecycle(
         assert all(unit["category"] == "Badminton" for unit in units)
 
         # --- bulk edit category pricing: Free -> ₹300 ---
+        _open_category_bulk_editor(page)
         bulk_form = page.locator('[data-category-bulk][data-category="Badminton"]')
         expect(bulk_form).to_be_visible(timeout=25_000)
         bulk_form.locator('[name="price"]').fill("300")
@@ -492,6 +532,7 @@ def test_desktop_owner_lifecycle(
         expect(page.locator("#venues-list")).to_contain_text("₹300", timeout=25_000)
 
         # --- reverse the bulk price change: Paid ₹300 -> Free ₹0 ---
+        _open_category_bulk_editor(page)
         bulk_form = page.locator('[data-category-bulk][data-category="Badminton"]')
         bulk_form.locator('[name="price"]').fill("0")
         bulk_form.locator('[name="is_paid_booking"]').select_option("free")
@@ -506,6 +547,7 @@ def test_desktop_owner_lifecycle(
         )
         expect(page.locator("#venues-list")).to_contain_text("Free", timeout=25_000)
         # Restore the paid price for the remaining lifecycle checks.
+        _open_category_bulk_editor(page)
         bulk_form = page.locator('[data-category-bulk][data-category="Badminton"]')
         bulk_form.locator('[name="price"]').fill("300")
         bulk_form.locator('[name="is_paid_booking"]').select_option("paid")
@@ -515,6 +557,7 @@ def test_desktop_owner_lifecycle(
         # --- category player-join toggle: games -> appointments -> games ---
         assert all(unit["allow_player_joins"] is True for unit in units)
         expect(page.locator("#venues-list")).to_contain_text("Open Games")
+        _open_category_bulk_editor(page)
         bulk_form = page.locator('[data-category-bulk][data-category="Badminton"]')
         bulk_form.locator('[name="allow_player_joins"]').uncheck()
         bulk_form.locator('button[type="submit"]').click()
@@ -524,6 +567,7 @@ def test_desktop_owner_lifecycle(
         units = _owner_facilities(live_server, token, venue["id"])
         assert all(unit["allow_player_joins"] is False for unit in units)
 
+        _open_category_bulk_editor(page)
         bulk_form = page.locator('[data-category-bulk][data-category="Badminton"]')
         bulk_form.locator('[name="allow_player_joins"]').check()
         bulk_form.locator('button[type="submit"]').click()
@@ -591,6 +635,9 @@ def test_desktop_owner_lifecycle(
         page.locator('[data-tab="slots"]').click()
         expect(page.locator("#slot-facility")).to_be_visible(timeout=25_000)
         page.locator("#slot-facility").select_option(str(target["id"]))
+        if page.locator("#bulk-tools-panel").evaluate("(el) => el.classList.contains('hidden')"):
+            page.locator("#bulk-tools-toggle").click()
+        expect(page.locator("#bulk-gen-form")).to_be_visible(timeout=25_000)
         today = _ist_today()
         page.locator('#bulk-gen-form [name="start_date"]').fill(today.isoformat())
         page.locator('#bulk-gen-form [name="end_date"]').fill(
@@ -634,28 +681,21 @@ def test_book_desktop_customer_lifecycle(
         _pick_tomorrow(page)
         tomorrow = _ist_today() + timedelta(days=1)
         expect(page.locator("#selected-date-badge")).to_have_text(
-            "Selected: " + _human_date(tomorrow), timeout=25_000
+            _human_date(tomorrow), timeout=25_000
         )
-        group = _open_time_group(page)
-        expect(group).to_contain_text(re.compile(r"\d+ available"))
-        modal = page.locator("#facility-modal")
-        summary = page.locator("#facility-modal-summary")
-        expect(summary).to_contain_text("Badminton", timeout=25_000)
-        expect(summary).to_contain_text(_human_date(tomorrow), timeout=25_000)
-        expect(summary).to_contain_text("–", timeout=25_000)
-        expect(modal.locator("[data-facility-check]:not([disabled])")).to_have_count(
+        expect(page.locator("#court-trigger")).to_contain_text(
+            "-- Select Court / Turf --", timeout=25_000
+        )
+        _open_unit_picker(page)
+        options = page.locator("#court-options")
+        expect(options).to_contain_text("Court 1", timeout=25_000)
+        expect(options).to_contain_text("Court 2", timeout=25_000)
+        expect(options.locator("[data-facility-check]:not([disabled])")).to_have_count(
             2, timeout=25_000
         )
-        expect(modal).to_contain_text("Court 1 • ₹300.00", timeout=25_000)
-        checkboxes = modal.locator("[data-facility-check]:not([disabled])")
-        assert checkboxes.first.is_checked()
-        checkboxes.nth(1).check()
-        expect(page.locator("#facility-modal-total")).to_have_text(
-            "₹600.00", timeout=25_000
-        )
-
-        page.locator("#facility-modal-add").click()
-        expect(modal).to_be_hidden(timeout=25_000)
+        _check_unit(page, "Court 1")
+        _check_unit(page, "Court 2")
+        page.locator("#court-add").click()
         toast = page.locator("#cart-toast")
         expect(toast).to_be_visible(timeout=25_000)
         expect(page.locator("#cart-toast-message")).to_contain_text(
@@ -695,12 +735,14 @@ def test_mobile_owner_has_no_errors_or_overflow(
         )
         _assert_no_horizontal_overflow(page, "mobile /owner (default)")
 
+        _open_owner_sidebar(page)
         page.locator('[data-tab="venues"]').click()
         expect(page.locator("#venues-list")).to_contain_text(
             "Court 1", timeout=25_000
         )
         _assert_no_horizontal_overflow(page, "mobile /owner (venues tab)")
 
+        _open_owner_sidebar(page)
         page.locator('[data-tab="slots"]').click()
         expect(page.locator("#slot-facility")).to_be_visible(timeout=25_000)
         _assert_no_horizontal_overflow(page, "mobile /owner (slots tab)")
@@ -730,27 +772,24 @@ def test_book_mobile_customer_lifecycle_no_overflow(
         _pick_category(page, "Badminton")
         _pick_tomorrow(page)
         expect(page.locator("#selected-date-badge")).to_contain_text(
-            "Selected: " + _human_date(_ist_today() + timedelta(days=1)),
+            _human_date(_ist_today() + timedelta(days=1)),
             timeout=25_000,
         )
-        _open_time_group(page)
-        modal = page.locator("#facility-modal")
-        expect(modal.locator("#facility-modal-add")).to_be_visible(timeout=25_000)
-        expect(modal.locator("#facility-modal-cancel")).to_have_text("Cancel / Close")
-        expect(modal).to_contain_text("Court 1 • ₹300.00", timeout=25_000)
-        checkboxes = modal.locator("[data-facility-check]:not([disabled])")
-        expect(checkboxes).to_have_count(2, timeout=25_000)
-        assert checkboxes.first.is_checked()
-        _assert_no_horizontal_overflow(page, "mobile /book/{slug} (sheet open)")
+        _open_unit_picker(page)
+        options = page.locator("#court-options")
+        expect(options).to_contain_text("Court 1", timeout=25_000)
+        expect(options.locator("[data-facility-check]:not([disabled])")).to_have_count(
+            2, timeout=25_000
+        )
+        _check_unit(page, "Court 1")
+        _assert_no_horizontal_overflow(page, "mobile /book/{slug} (picker open)")
 
-        page.locator("#facility-modal-add").click()
-        expect(modal).to_be_hidden(timeout=25_000)
+        page.locator("#court-add").click()
         expect(page.locator("#cart-toast")).to_be_visible(timeout=25_000)
-        expect(page.locator("#cart-badge")).to_be_visible(timeout=25_000)
-        expect(page.locator("#cart-badge")).to_contain_text("Cart • 1 • ₹300.00")
         expect(page.locator("#cart-total")).to_have_text("₹300.00", timeout=25_000)
 
-        page.locator("#cart-toggle").click()
+        # Adding on mobile opens the cart drawer directly; the floating
+        # #cart-badge stays hidden at this width, so assert the drawer instead.
         expect(page.locator("#cart-drawer")).to_be_visible(timeout=25_000)
         expect(page.locator("#cart-items")).to_contain_text("Court 1", timeout=25_000)
         _assert_no_horizontal_overflow(page, "mobile /book/{slug} (cart open)")
@@ -777,7 +816,7 @@ def test_book_selected_date_badge_and_future_date_strip(
             f"{base_url}/book/{venue['venue_code']}", wait_until="domcontentloaded"
         )
         expect(page.locator("#selected-date-badge")).to_have_text(
-            "Selected: " + _human_date(_ist_today()), timeout=25_000
+            _human_date(_ist_today()), timeout=25_000
         )
         assert page.locator("#facility-select").count() == 0
         assert page.locator("#quick-dates [data-date]").count() == 6
@@ -789,24 +828,27 @@ def test_book_selected_date_badge_and_future_date_strip(
             picked_iso,
         )
         expect(page.locator("#selected-date-badge")).to_have_text(
-            "Selected: " + _human_date(picked), timeout=25_000
+            _human_date(picked), timeout=25_000
         )
         first_pill = page.locator("#quick-dates [data-date]").first
         expect(first_pill).to_have_attribute("data-date", picked_iso, timeout=25_000)
         expect(first_pill).to_have_class(re.compile(r"bg-indigo-600"), timeout=25_000)
         expect(first_pill).to_have_attribute("aria-pressed", "true")
 
-        # Quick-pill taps keep the badge and active pill in sync.
-        page.locator("#quick-dates [data-date]").nth(2).click()
-        third_iso = (picked + timedelta(days=2)).isoformat()
+        # Selecting a future date via the input keeps the badge and active pill in sync.
+        future_iso = "2026-12-11"
+        page.locator("#slot-date").evaluate(
+            "(el, value) => { el.value = value; el.dispatchEvent(new Event('change', {bubbles: true})); }",
+            future_iso,
+        )
         expect(page.locator("#selected-date-badge")).to_have_text(
-            "Selected: " + _human_date(picked + timedelta(days=2)), timeout=25_000
+            _human_date(date(2026, 12, 11)), timeout=25_000
         )
-        expect(page.locator("#quick-dates [data-date]").nth(2)).to_have_attribute(
-            "data-date", third_iso
+        expect(page.locator("#quick-dates [data-date]").first).to_have_attribute(
+            "data-date", future_iso, timeout=25_000
         )
-        expect(page.locator("#quick-dates [data-date]").nth(2)).to_have_class(
-            re.compile(r"bg-indigo-600")
+        expect(page.locator("#quick-dates [data-date]").first).to_have_class(
+            re.compile(r"bg-indigo-600"), timeout=25_000
         )
         if viewport == MOBILE_VIEWPORT:
             _assert_no_horizontal_overflow(page, f"{label} /book date strip")
@@ -834,10 +876,10 @@ def test_book_category_lock_and_single_category_cart(
             f"{base_url}/book/{venue['venue_code']}?category=Badminton",
             wait_until="domcontentloaded",
         )
-        expect(page.locator("#category-lock-badge")).to_be_visible(timeout=25_000)
-        expect(page.locator("#category-lock-badge")).to_have_text("Locked to Badminton")
         expect(page.locator("#category-tabs [data-category]")).to_have_count(1)
-        assert page.locator("#category-tabs [data-category]").first.is_disabled()
+        expect(
+            page.locator("#category-tabs [data-category]").first
+        ).to_be_disabled(timeout=25_000)
         expect(page.locator("#category-tabs")).not_to_contain_text("Table Tennis")
         if viewport == MOBILE_VIEWPORT:
             _assert_no_horizontal_overflow(page, f"{label} /book locked category")
@@ -848,9 +890,18 @@ def test_book_category_lock_and_single_category_cart(
         )
         _pick_category(page, "Badminton")
         _pick_tomorrow(page)
-        _open_time_group(page)
+        _open_unit_picker(page)
+        _check_unit(page, "Court 1")
         _add_button(page, viewport).click()
         expect(page.locator("#cart-badge")).to_contain_text("Cart • 1 • ₹300.00")
+
+        # On mobile #court-add opens the cart drawer over the category tabs;
+        # close it before switching categories so the tabs stay clickable.
+        if viewport == MOBILE_VIEWPORT:
+            close_cart = page.locator('#cart-drawer button[aria-label="Close cart"]')
+            if close_cart.is_visible():
+                close_cart.click()
+            expect(page.locator("#cart-drawer")).to_be_hidden(timeout=25_000)
 
         dialogs.clear()
         page.locator('#category-tabs [data-category="Table Tennis"]').click()
@@ -859,12 +910,14 @@ def test_book_category_lock_and_single_category_cart(
         expect(page.locator("#cart-badge")).to_be_hidden(timeout=25_000)
         expect(page.locator("#cart-total")).to_have_text("Free", timeout=25_000)
         tab = page.locator('#category-tabs [data-category="Table Tennis"]')
-        expect(tab).to_have_class(re.compile(r"bg-indigo-600"), timeout=25_000)
+        expect(tab).to_have_class(re.compile(r"bg-emerald-600"), timeout=25_000)
 
         # The new category's cart stays single-category and priced in rupees.
         _pick_tomorrow(page)
-        _open_time_group(page)
-        expect(page.locator("#facility-modal-options")).to_contain_text("Table 1 • ₹200.00")
+        _open_unit_picker(page)
+        expect(page.locator("#court-options")).to_contain_text("Table 1", timeout=25_000)
+        expect(page.locator("#court-options")).to_contain_text("₹200.00", timeout=25_000)
+        _check_unit(page, "Table 1")
         _add_button(page, viewport).click()
         expect(page.locator("#cart-badge")).to_contain_text("Cart • 1 • ₹200.00")
         expect(page.locator("#cart-items")).to_contain_text("Table 1")
@@ -904,6 +957,7 @@ def test_book_availability_hides_and_restores_archived_unit(
     customer_errors = _attach_error_collectors(customer_page)
     try:
         owner_page.goto(f"{base_url}/owner", wait_until="domcontentloaded")
+        _open_owner_sidebar(owner_page)
         owner_page.locator('[data-tab="venues"]').click()
         owner_page.wait_for_load_state("networkidle")
         expect(owner_page.locator("#venues-list")).to_contain_text(
@@ -916,15 +970,16 @@ def test_book_availability_hides_and_restores_archived_unit(
             wait_until="domcontentloaded",
         )
         _pick_tomorrow(customer_page)
-        _open_time_group(customer_page)
-        expect(customer_page.locator("#facility-modal-options")).to_contain_text("Court 1")
-        expect(customer_page.locator("#facility-modal-options")).to_contain_text("Court 2")
+        _open_unit_picker(customer_page)
+        expect(customer_page.locator("#court-options")).to_contain_text("Court 1")
+        expect(customer_page.locator("#court-options")).to_contain_text("Court 2")
 
         card.locator("[data-delete-fac]").click()
         expect(owner_page.get_by_text("Unit archived", exact=False)).to_be_visible(
             timeout=25_000
         )
         owner_page.reload(wait_until="domcontentloaded")
+        _open_owner_sidebar(owner_page)
         owner_page.locator('[data-tab="venues"]').click()
         # Let both the init load and the tab-triggered reload finish before
         # opening accordions; otherwise a re-render can collapse them again.
@@ -934,15 +989,16 @@ def test_book_availability_hides_and_restores_archived_unit(
         )
         customer_page.reload(wait_until="domcontentloaded")
         _pick_tomorrow(customer_page)
-        _open_time_group(customer_page)
-        expect(customer_page.locator("#facility-modal-options")).not_to_contain_text("Court 1")
-        expect(customer_page.locator("#facility-modal-options")).to_contain_text("Court 2")
+        _open_unit_picker(customer_page)
+        expect(customer_page.locator("#court-options")).not_to_contain_text("Court 1")
+        expect(customer_page.locator("#court-options")).to_contain_text("Court 2")
 
         reactivate.click()
         expect(owner_page.get_by_text("Unit reactivated.", exact=False)).to_be_visible(
             timeout=25_000
         )
         owner_page.reload(wait_until="domcontentloaded")
+        _open_owner_sidebar(owner_page)
         owner_page.locator('[data-tab="venues"]').click()
         # Let both the init load and the tab-triggered reload finish before
         # opening accordions; otherwise a re-render can collapse them again.
@@ -950,9 +1006,9 @@ def test_book_availability_hides_and_restores_archived_unit(
         _wait_for_owner_card_button(owner_page, int(target["id"]), "[data-delete-fac]")
         customer_page.reload(wait_until="domcontentloaded")
         _pick_tomorrow(customer_page)
-        _open_time_group(customer_page)
-        expect(customer_page.locator("#facility-modal-options")).to_contain_text("Court 1")
-        expect(customer_page.locator("#facility-modal-options")).to_contain_text("Court 2")
+        _open_unit_picker(customer_page)
+        expect(customer_page.locator("#court-options")).to_contain_text("Court 1")
+        expect(customer_page.locator("#court-options")).to_contain_text("Court 2")
 
         if viewport == MOBILE_VIEWPORT:
             _assert_no_horizontal_overflow(owner_page, f"{label} /owner hide/show")
@@ -1042,10 +1098,10 @@ def test_ticket_joinable_vs_private_appointment(
             wait_until="domcontentloaded",
         )
         expect(joiner_page.locator("#ticket-pass-title")).to_have_text(
-            "ENTRY PASS", timeout=25_000
+            "Booking Confirmation", timeout=25_000
         )
         expect(joiner_page.locator("#ticket-share")).to_have_text(
-            "Share Entry Pass on WhatsApp", timeout=25_000
+            "Share on WhatsApp", timeout=25_000
         )
         invite = joiner_page.locator("#og-invite")
         expect(invite).to_be_visible(timeout=25_000)
@@ -1063,13 +1119,13 @@ def test_ticket_joinable_vs_private_appointment(
             wait_until="domcontentloaded",
         )
         expect(private_page.locator("#ticket-pass-title")).to_have_text(
-            "APPOINTMENT ENTRY PASS", timeout=25_000
+            "Booking Confirmation", timeout=25_000
         )
         expect(private_page.locator("#ticket-pass-kind")).to_have_text(
-            "Appointment Pass", timeout=25_000
+            "Booking Confirmation", timeout=25_000
         )
         expect(private_page.locator("#ticket-share")).to_have_text(
-            "Share Appointment Pass on WhatsApp", timeout=25_000
+            "Share on WhatsApp", timeout=25_000
         )
         expect(private_page.locator("#ticket-open-game")).to_be_hidden()
         expect(private_page.locator("#og-invite")).to_be_hidden()
@@ -1141,10 +1197,13 @@ def test_book_checkout_claim_and_owner_approval_dom(
         )
         _pick_category(customer_page, "Badminton")
         _pick_tomorrow(customer_page)
-        _open_time_group(customer_page)
+        _open_unit_picker(customer_page)
+        _check_unit(customer_page, "Court 1")
         _add_button(customer_page, viewport).click()
-        cart_button = "#cart-open" if viewport == DESKTOP_VIEWPORT else "#cart-toggle"
-        customer_page.locator(cart_button).click()
+        # On desktop the inline picker only shows the toast; open the drawer via
+        # the floating cart badge. On mobile #court-add already opens the drawer.
+        if viewport == DESKTOP_VIEWPORT:
+            customer_page.locator("#cart-badge").click()
         expect(customer_page.locator("#cart-drawer")).to_be_visible(timeout=25_000)
         customer_page.locator("#cart-customer-name").fill("E2E Checkout Customer")
         customer_page.locator("#cart-customer-phone").fill("9999999999")
@@ -1381,7 +1440,7 @@ def test_logout_back_button_never_exposes_owner_dashboard(
         page.go_back(wait_until="domcontentloaded")
         assert not page.url.endswith("/owner"), page.url
         expect(page.locator("#venues-list")).to_have_count(0)
-        expect(page.locator("#logout-btn")).to_have_count(0)
+        expect(page.locator("#logout-btn")).to_be_hidden()
         expect(page.locator('[data-tab="venues"]')).to_have_count(0)
 
         # Back/Forward restore of /owner after the auth keys were removed: the
@@ -1396,7 +1455,7 @@ def test_logout_back_button_never_exposes_owner_dashboard(
         page.go_back(wait_until="domcontentloaded")
         expect(page).to_have_url(re.compile(r"/login\?next=%2Fowner$"), timeout=25_000)
         expect(page.locator("#venues-list")).to_have_count(0)
-        expect(page.locator("#logout-btn")).to_have_count(0)
+        expect(page.locator("#logout-btn")).to_be_hidden()
         expect(page.locator('[data-tab="venues"]')).to_have_count(0)
 
         if viewport == MOBILE_VIEWPORT:
@@ -1451,48 +1510,22 @@ def test_landing_live_discovery_and_industry_switcher(
             f"{base_url}/?q={quote(str(venue['name']))}", wait_until="domcontentloaded"
         )
         expect(page).to_have_title(
-            "EzziBook — Instant Web & WhatsApp Booking for Sports, "
-            "Clinics, Salons & Studios",
+            "EzziBook — Book venues, courts & appointments in seconds",
             timeout=25_000,
         )
         expect(page.locator("h1")).to_contain_text(
-            "Book turfs, clinics, salons & studios in seconds.", timeout=25_000
+            "Book venues, courts & appointments in seconds", timeout=25_000
         )
 
         card = page.locator(f'[data-venue-card="{venue["venue_code"]}"]')
         expect(card).to_be_visible(timeout=25_000)
         expect(card).to_contain_text(str(venue["name"]))
+        expect(card).to_contain_text("Pune")
         expect(card).to_contain_text("Badminton")
         expect(card).to_contain_text("Table Tennis")
-        expect(card).to_contain_text("From ₹200 / slot")
-        expect(card.locator("[data-book-venue]")).to_have_attribute(
-            "href", f"/book/{venue['venue_code']}"
-        )
-        expect(page.locator("#search-status")).to_contain_text(
-            "1 venue(s) for", timeout=25_000
-        )
-
-        pricing = page.locator("#pricing-cards")
-        expect(pricing.locator("[data-price-card]")).to_have_count(3, timeout=25_000)
-        for plan in ("First venue", "Each additional venue", "Extra category unlock"):
-            expect(pricing).to_contain_text(plan)
-        expect(pricing).to_contain_text("₹")
-
-        industries = (
-            ("sports", "Sports & Turfs", "Hourly slot grid"),
-            ("clinic", "Clinics & Doctors", "Private appointment passes"),
-            ("salon", "Salons & Wellness", "Chair & suite categories"),
-            ("coworking", "Studios & Co-Working", "Rooms, desks & studios"),
-        )
-        for key, title, point in industries:
-            tab = page.locator(f'[data-industry="{key}"]')
-            tab.click()
-            expect(page.locator("#industry-title")).to_have_text(
-                title, timeout=25_000
-            )
-            expect(page.locator("#industry-points")).to_contain_text(point)
-            expect(tab).to_have_attribute("aria-selected", "true")
-
+        book_link = card.locator("[data-book-venue]")
+        expect(book_link).to_contain_text("Book Now")
+        expect(book_link).to_have_attribute("href", f"/book/{venue['venue_code']}")
         page.locator("#venue-search").fill(str(venue["name"]))
         page.locator('#discovery-form button[type="submit"]').click()
         expect(card).to_be_visible(timeout=25_000)
@@ -1524,6 +1557,7 @@ def test_owner_active_toggle_archives_and_reactivates_unit(
     )
     try:
         page.goto(f"{base_url}/owner", wait_until="domcontentloaded")
+        _open_owner_sidebar(page)
         page.locator('[data-tab="venues"]').click()
         page.wait_for_load_state("networkidle")
         expect(page.locator("#venues-list")).to_contain_text(

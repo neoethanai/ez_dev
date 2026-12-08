@@ -685,7 +685,7 @@ def test_landing_page_marketing_contract(client: TestClient) -> None:
     assert 'href="/my-bookings"' in html
     assert "/static/css/tokens.css" in html
     assert "/static/css/components.css" in html
-    assert "app.js?v=46" in html
+    assert "app.js?v=47" in html
 
 
 def test_shared_cache_bust_matches_current_app_js() -> None:
@@ -701,5 +701,5 @@ def test_shared_cache_bust_matches_current_app_js() -> None:
     )
     for name in pages:
         html = (STATIC_DIR / name).read_text(encoding="utf-8")
-        assert "app.js?v=46" in html, f"{name} is not on the current app.js build"
+        assert "app.js?v=47" in html, f"{name} is not on the current app.js build"
         assert "app.js?v=39" not in html, f"{name} still references the old build"

@@ -126,12 +126,16 @@ def _ensure_onboarding_columns(bind: Engine) -> None:
         "ALTER TABLE venues ADD COLUMN IF NOT EXISTS photos_json TEXT",
         "ALTER TABLE venues ADD COLUMN IF NOT EXISTS house_rules TEXT",
         "ALTER TABLE venues ADD COLUMN IF NOT EXISTS max_facilities INTEGER DEFAULT 3",
+        "ALTER TABLE venues ADD COLUMN IF NOT EXISTS pass_style VARCHAR(20) DEFAULT 'standard'",
         "ALTER TABLE facilities ADD COLUMN IF NOT EXISTS category VARCHAR(80)",
         "ALTER TABLE bookings ADD COLUMN IF NOT EXISTS cart_group_code VARCHAR(24)",
     )
     with bind.begin() as connection:
         for statement in statements:
             connection.execute(text(statement))
+        connection.execute(
+            text("UPDATE venues SET pass_style = 'standard' WHERE pass_style IS NULL")
+        )
 
 
 def _ensure_modular_billing_columns(bind: Engine) -> None:

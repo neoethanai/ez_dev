@@ -11,6 +11,7 @@ PayoutMode = Literal["gateway_direct", "owner_upi_manual"]
 PaymentMode = Literal["ONLINE_ONLY", "PAY_AT_VENUE", "BOTH"]
 BookingMode = Literal["ONLINE", "WALK_IN", "BOTH"]
 VenueType = Literal["sports", "salon", "clinic", "fitness", "coworking", "custom"]
+PassStyle = Literal["standard", "qr_pass"]
 
 
 def _decode_venue_photos(value: Any) -> list[str] | None:
@@ -98,6 +99,7 @@ class VenueCreate(BaseModel):
     upi_id: str | None = Field(default=None, max_length=100)
     upi_payee_name: str | None = Field(default=None, max_length=100)
     payment_mode: PaymentMode = "BOTH"
+    pass_style: PassStyle = "standard"
 
     @field_validator("google_maps_url")
     def validate_maps_url(cls, value: str | None) -> str | None:
@@ -142,6 +144,7 @@ class VenueUpdate(BaseModel):
     upi_id: str | None = Field(default=None, max_length=100)
     upi_payee_name: str | None = Field(default=None, max_length=100)
     payment_mode: PaymentMode | None = None
+    pass_style: PassStyle | None = None
 
     @field_validator("google_maps_url")
     def validate_maps_url(cls, value: str | None) -> str | None:
@@ -189,6 +192,7 @@ class VenueOut(BaseModel):
     upi_id: str | None = None
     upi_payee_name: str | None = None
     payment_mode: str = "BOTH"
+    pass_style: str = "standard"
     owner_cancellation_count: int = 0
 
 
@@ -622,3 +626,4 @@ class PublicVenueOut(PublicPaymentOptionsOut):
     house_rules: str | None = None
     facilities: list[FacilityOut]
     whatsapp_deep_link: str | None
+    pass_style: str = "standard"

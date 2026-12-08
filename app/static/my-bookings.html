@@ -64,7 +64,7 @@
     <section id="mb-list" class="mt-4 space-y-3"></section>
   </main>
 
-  <script src="/static/app.js?v=46"></script>
+  <script src="/static/app.js?v=47"></script>
   <script>
     (function () {
       'use strict';
@@ -196,9 +196,6 @@
         renderList();
       }
 
-      function renderCards(bookings) {
-        list.innerHTML = bookings.map(function (booking) {
-
       function refundStrip(booking) {
         var rs = String(booking.payment_status || '').toUpperCase();
         if (rs === 'REFUNDED') {
@@ -210,15 +207,7 @@
         return '⏳ Refund Initiated';
       }
 
-      function render(bookings) {
-        loading.classList.add('hidden');
-        errorBox.classList.add('hidden');
-        if (!bookings.length) {
-          empty.classList.remove('hidden');
-          list.innerHTML = '';
-          return;
-        }
-        empty.classList.add('hidden');
+      function renderCards(bookings) {
         list.innerHTML = bookings.map(function (booking) {
           var code = String(booking.cart_group_code || booking.booking_code || '');
           var when = booking.slot_date

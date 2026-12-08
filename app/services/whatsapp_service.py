@@ -242,14 +242,16 @@ def create_whatsapp_booking_token(phone: str, venue_code: str) -> str:
     )
 
 
-def decode_whatsapp_booking_token(wa_token: str) -> dict[str, Any]:
+def decode_whatsapp_booking_token(wa_token: str, allow_expired: bool = False) -> dict[str, Any]:
     """Validate a WhatsApp booking token and return its claims.
 
     Expired, tampered and wrong-purpose links all fail closed with a single
-    customer-facing message so the UI can hide the booking form.
+    customer-facing message so the UI can hide the booking form. The checkout
+    path passes ``allow_expired=True``: a link that was valid at page load still
+    finalises because the customer's authenticated session already proved it.
     """
     try:
-        payload = decode_access_token(wa_token)
+        payload = decode_access_token(wa_token, verify_exp=not allow_expired)
     except HTTPException as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -355,7 +357,7 @@ def consume_whatsapp_booking_token(
     Called inside the booking transaction: a slot conflict rolls the consumption
     back with the booking, while a successful commit makes the link single-use.
     """
-    claims = decode_whatsapp_booking_token(wa_token)
+    claims = decode_whatsapp_booking_token(wa_token, allow_expired=True)
     subject = normalize_phone(str(claims.get("sub") or ""))
     if expected_phone is not None and subject != normalize_phone(expected_phone):
         raise HTTPException(
@@ -1138,17 +1140,21 @@ def _send_venue_menu(phone: str, venue: Venue, categories: list[str]) -> str:
         )
     else:
         body_text = f"{greeting} Tap below to choose a category 👇"
-        rows: list[tuple[str, str, str]] = [
+        category_rows: list[tuple[str, str, str]] = [
             (f"CAT:{venue.id}:{category}", f"Book {category}", venue.name)
             for category in categories[: _MAX_LIST_ROWS * 2 - 1]
         ]
-        rows.append(("MENU_PASSES", "My Passes & Refunds", "Your passes & refunds"))
+        manage_rows: list[tuple[str, str, str]] = [
+            ("MENU_PASSES", "My Passes & Refunds", "Your passes & refunds")
+        ]
         result = _send_interactive_payload(
-            build_list_payload(
+            build_multi_list_payload(
                 phone,
                 body_text,
-                rows,
-                section_title="Categories",
+                [
+                    ("Choose Category", category_rows),
+                    ("Manage Bookings", manage_rows),
+                ],
                 button_title="Choose Category",
                 footer=f"Only {venue.name} categories are shown",
             )

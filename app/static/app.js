@@ -396,6 +396,52 @@
     return '₹' + Math.floor(Number(paise || 0) / 100);
   }
 
+  /* Industry-neutral unit noun for a venue object or a category string, so the
+   * booking page reads "Doctor / Room", "Court / Turf", "Unit", etc. instead of
+   * a hardcoded sports-only "Court" label. */
+  function unitNounForVenue(venueOrCategory) {
+    var parts = [];
+    if (venueOrCategory && typeof venueOrCategory === 'object') {
+      parts.push(venueOrCategory.venue_type);
+      parts.push(venueOrCategory.business_category);
+      parts.push(venueOrCategory.category);
+      parts.push(venueOrCategory.name);
+      (Array.isArray(venueOrCategory.categories) ? venueOrCategory.categories : [])
+        .forEach(function (value) { parts.push(value); });
+      (Array.isArray(venueOrCategory.facilities) ? venueOrCategory.facilities : [])
+        .forEach(function (facility) {
+          if (facility && typeof facility === 'object') {
+            parts.push(facility.category);
+            parts.push(facility.sport_or_category);
+            parts.push(facility.name);
+          }
+        });
+    } else {
+      parts.push(venueOrCategory);
+    }
+    var text = parts
+      .filter(function (value) { return value != null; })
+      .map(function (value) { return String(value); })
+      .join(' ')
+      .toLowerCase();
+    var has = function (words) {
+      return words.some(function (word) { return text.indexOf(word) !== -1; });
+    };
+    if (has(['clinic', 'dental', 'medical', 'healthcare', 'doctor', 'hospital'])) {
+      return { singular: 'Doctor / Room', plural: 'Doctors / Rooms' };
+    }
+    if (has(['salon', 'spa', 'grooming', 'wellness', 'hair', 'beauty', 'barber'])) {
+      return { singular: 'Chair / Specialist', plural: 'Chairs / Specialists' };
+    }
+    if (has(['studio', 'gaming', 'coaching', 'coworking', 'cowork', 'fitness', 'gym', 'yoga'])) {
+      return { singular: 'Station / Room', plural: 'Stations / Rooms' };
+    }
+    if (has(['sport', 'turf', 'badminton', 'tennis', 'cricket', 'court'])) {
+      return { singular: 'Court / Turf', plural: 'Courts / Turfs' };
+    }
+    return { singular: 'Unit', plural: 'Units' };
+  }
+
   /* One payment label for the booking page, ticket page and owner dashboard. */
   function paymentLabel(booking) {
     var value = booking || {};
@@ -1351,6 +1397,7 @@
     syncIdentity: syncIdentity,
     timeShort: timeShort,
     toast: toast,
+    unitNounForVenue: unitNounForVenue,
     unlockAudio: unlockAudio,
     waMeLink: waMeLink,
     wholeRupees: wholeRupees,

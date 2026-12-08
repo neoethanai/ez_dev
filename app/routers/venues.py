@@ -85,6 +85,7 @@ def get_venue_by_code(venue_code: str, db: Session = Depends(get_db)) -> PublicV
         id=venue.id,
         name=venue.name,
         venue_code=venue.venue_code,
+        pass_style=getattr(venue, "pass_style", "standard") or "standard",
         address=venue.address,
         city=venue.city,
         contact_phone=contact_phone,

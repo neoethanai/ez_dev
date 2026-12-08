@@ -76,9 +76,20 @@ def create_access_token(data: dict[str, Any], expires_delta: timedelta | None = 
     return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=ALGORITHM)
 
 
-def decode_access_token(token: str) -> dict[str, Any]:
+def decode_access_token(token: str, verify_exp: bool = True) -> dict[str, Any]:
+    """Decode and verify a signed token, optionally ignoring its expiry.
+
+    The booking checkout passes an expired-but-signature-valid WhatsApp link so
+    a customer who opened a valid link and then clicked Confirm after the link's
+    short TTL is never kicked out mid-payment.
+    """
     try:
-        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[ALGORITHM])
+        payload = jwt.decode(
+            token,
+            settings.SECRET_KEY,
+            algorithms=[ALGORITHM],
+            options={"verify_exp": verify_exp},
+        )
     except JWTError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

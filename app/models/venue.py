@@ -29,6 +29,11 @@ class Venue(Base):
     venue_type: Mapped[str | None] = mapped_column(String(40), nullable=True)
     photos_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     house_rules: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Entry pass presentation: "standard" (bright confirmation card) or "qr_pass"
+    # (dark QR gate pass). Migrated safely and non-destructively in ensure_schema().
+    pass_style: Mapped[str] = mapped_column(
+        String(20), default="standard", server_default="standard", nullable=False
+    )
     is_verified: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false", nullable=False
     )

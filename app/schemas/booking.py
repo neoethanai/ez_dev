@@ -117,6 +117,7 @@ class TicketOut(BaseModel):
 
     booking_code: str | None = None
     venue_code: str | None = None
+    pass_style: str = "standard"
     status: str
     venue_name: str
     venue_address: str

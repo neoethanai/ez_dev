@@ -12,6 +12,25 @@
   <style>
     body { -webkit-tap-highlight-color: transparent; }
     #ticket-qr canvas, #ticket-qr img { width: 100% !important; height: auto !important; image-rendering: pixelated; }
+    /* Standard pass: bright confirmation card instead of the dark QR gate pass. */
+    body.ezb-standard-pass { background: #f1f5f9 !important; color: #0f172a !important; }
+    body.ezb-standard-pass #ticket-pass { background: #ffffff !important; color: #0f172a !important; box-shadow: 0 24px 48px rgba(15, 23, 42, 0.10) !important; }
+    body.ezb-standard-pass #ticket-pass-header { background: #059669 !important; }
+    body.ezb-standard-pass #ticket-pass-header .text-indigo-200 { color: #d1fae5 !important; }
+    body.ezb-standard-pass #ticket-pass-title { color: #ffffff !important; }
+    body.ezb-standard-pass #ticket-code { color: #0f172a !important; }
+    body.ezb-standard-pass #ticket-pass-details .text-indigo-300,
+    body.ezb-standard-pass #ticket-combined .text-indigo-300 { color: #047857 !important; }
+    body.ezb-standard-pass #ticket-pass-details .text-emerald-300,
+    body.ezb-standard-pass #ticket-contact { color: #059669 !important; }
+    body.ezb-standard-pass #ticket-pass-details p.bg-indigo-950 { background: #ecfdf5 !important; color: #047857 !important; }
+    body.ezb-standard-pass #ticket-combined-items .rounded-xl { background: #f0fdf4 !important; color: #0f172a !important; }
+    body.ezb-standard-pass #ticket-combined-items .text-slate-400 { color: #64748b !important; }
+    body.ezb-standard-pass #ticket-combined-items .text-indigo-200 { color: #047857 !important; }
+    body.ezb-standard-pass #ticket-actions { border-color: #d1fae5 !important; }
+    body.ezb-standard-pass #ticket-download { color: #047857 !important; border-color: #10b981 !important; }
+    body.ezb-standard-pass #ticket-download:hover { background: #ecfdf5 !important; }
+    body.ezb-standard-pass #ticket-footer-note { color: #64748b !important; }
     @media print {
       body > header, .no-print, #ezb-toast { display: none !important; }
       body { background: #fff !important; }
@@ -69,7 +88,7 @@
         <p id="ticket-code" class="mt-1 break-all font-mono text-5xl font-black tracking-[0.2em] text-white sm:text-6xl">BK00000</p>
         <p class="mt-1 text-xs font-semibold text-emerald-300">Show this code at the counter — no scan needed.</p>
 
-        <div class="mt-4 rounded-2xl bg-white/5 p-3 text-center ring-1 ring-white/10">
+        <div id="ticket-qr-box" class="mt-4 rounded-2xl bg-white/5 p-3 text-center ring-1 ring-white/10">
           <p class="text-[10px] font-bold uppercase tracking-widest text-slate-400">QR (secondary)</p>
           <div id="ticket-qr" class="mx-auto mt-2 grid h-36 w-36 max-w-full place-items-center overflow-hidden rounded-xl bg-white"></div>
           <p class="mt-2 text-[11px] text-slate-400">Optional — for gate scanning</p>
@@ -183,7 +202,7 @@
     <p id="ticket-footer-note" class="no-print mt-5 text-center text-xs text-slate-500">Entry passes are verified by the code above; the QR is optional.</p>
   </main>
 
-  <script src="/static/app.js?v=46"></script>
+  <script src="/static/app.js?v=47"></script>
   <script>
     (function () {
       var segments = location.pathname.split('/').filter(Boolean);
@@ -203,6 +222,17 @@
 
       function phoneDigits(value) {
         return String(value == null ? '' : value).replace(/\D/g, '');
+      }
+
+      function humanDateLabel(iso) {
+        if (!iso) return '—';
+        var parts = new Intl.DateTimeFormat('en-GB', {
+          timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short', year: 'numeric'
+        }).formatToParts(new Date(String(iso).slice(0, 10) + 'T00:00:00Z'));
+        var value = function (type) {
+          return parts.filter(function (part) { return part.type === type; })[0].value;
+        };
+        return value('weekday') + ', ' + value('day') + ' ' + value('month') + ' ' + value('year');
       }
 
       function isHostViewer(ticket) {
@@ -343,23 +373,34 @@
         var isCombined = !!ticket.combined && Array.isArray(ticket.items) && ticket.items.length > 0;
         var joinsAllowed = ticket.allow_player_joins !== false;
         var combinedTotal = ticket.total_paise == null ? ticket.amount_paise : ticket.total_paise;
+        var isStandard = String(ticket.pass_style || 'standard') === 'standard';
         document.getElementById('ticket-pass-title').textContent = isCancelled
           ? 'CANCELLED'
+          : (isStandard
+            ? 'Booking Confirmation'
+            : (joinsAllowed
+              ? (isCombined ? 'COMBINED ENTRY PASS' : 'ENTRY PASS')
+              : 'APPOINTMENT ENTRY PASS'));
+        document.getElementById('ticket-pass-kind').textContent = isStandard
+          ? 'Booking Confirmation'
+          : (joinsAllowed ? 'Digital Entry Pass' : 'Appointment Pass');
+        document.getElementById('ticket-share').textContent = isStandard
+          ? 'Share on WhatsApp'
           : (joinsAllowed
-            ? (isCombined ? 'COMBINED ENTRY PASS' : 'ENTRY PASS')
-            : 'APPOINTMENT ENTRY PASS');
-        document.getElementById('ticket-pass-kind').textContent = joinsAllowed ? 'Digital Entry Pass' : 'Appointment Pass';
-        document.getElementById('ticket-share').textContent = joinsAllowed
-          ? 'Share Entry Pass on WhatsApp'
-          : 'Share Appointment Pass on WhatsApp';
+            ? 'Share Entry Pass on WhatsApp'
+            : 'Share Appointment Pass on WhatsApp');
+        document.getElementById('ticket-download').textContent = isStandard ? 'Download Confirmation' : 'Download Ticket';
         var status = document.getElementById('ticket-status');
-        status.textContent = statusLabel;
+        status.textContent = isStandard && !checkedIn && !isCancelled ? '✓ Booking Confirmed' : statusLabel;
         status.className = 'rounded-full px-3 py-1 text-[10px] font-black tracking-wider ' +
           (checkedIn ? 'bg-amber-300 text-amber-950'
             : isCancelled ? 'bg-rose-400 text-rose-950'
             : 'bg-emerald-400 text-emerald-950');
 
         var showPass = authorized && !isCancelled;
+        document.body.classList.toggle('ezb-standard-pass', isStandard && showPass);
+        var qrBox = document.getElementById('ticket-qr-box');
+        if (qrBox) qrBox.classList.toggle('hidden', isStandard);
         document.getElementById('ticket-pass-header').classList.toggle('hidden', !authorized);
         document.getElementById('ticket-pass-details').classList.toggle('hidden', !showPass);
         document.getElementById('ticket-actions').classList.toggle('hidden', !showPass);
@@ -410,13 +451,26 @@
           if (mapsUrl) document.getElementById('ticket-map-link').href = mapsUrl;
           document.getElementById('ticket-verified').classList.toggle('hidden', !ticket.is_verified);
 
-          document.getElementById('ticket-facility').textContent = isCombined ? ticket.items.length + ' units' : ticket.facility_name;
-          document.getElementById('ticket-date').textContent = isCombined ? 'Multiple slots' : ticket.slot_date;
-          document.getElementById('ticket-time').textContent = isCombined ? 'See items below' : EZB.timeShort(ticket.start_time) + ' - ' + EZB.timeShort(ticket.end_time);
+          var passItems = Array.isArray(ticket.items) ? ticket.items : [];
+          var singleItem = isCombined && passItems.length === 1;
+          var multiItem = isCombined && passItems.length > 1;
+          var firstItem = singleItem ? passItems[0] : null;
+          // Single-item combined passes show the actual unit and slot; the breakdown stays for true multi-item carts.
+          document.getElementById('ticket-facility').textContent = multiItem
+            ? passItems.length + ' units'
+            : (firstItem ? (firstItem.facility_name || ticket.facility_name) : ticket.facility_name);
+          document.getElementById('ticket-date').textContent = multiItem
+            ? 'Multiple slots'
+            : (firstItem ? humanDateLabel(firstItem.slot_date) : ticket.slot_date);
+          document.getElementById('ticket-time').textContent = multiItem
+            ? 'See items below'
+            : (firstItem
+              ? EZB.timeShort(firstItem.start_time) + ' - ' + EZB.timeShort(firstItem.end_time)
+              : EZB.timeShort(ticket.start_time) + ' - ' + EZB.timeShort(ticket.end_time));
           document.getElementById('ticket-amount').textContent = combinedTotal === 0 ? 'Free' : EZB.money(combinedTotal);
           var combinedBox = document.getElementById('ticket-combined');
-          combinedBox.classList.toggle('hidden', !isCombined);
-          if (isCombined) {
+          combinedBox.classList.toggle('hidden', !multiItem);
+          if (multiItem) {
             document.getElementById('ticket-combined-items').innerHTML = ticket.items.map(function (item) {
               var row = document.createElement('div');
               row.className = 'rounded-xl bg-white/5 p-3 ring-1 ring-white/10';
@@ -435,10 +489,11 @@
               return row.outerHTML;
             }).join('');
           }
-          var payLabel = EZB.paymentLabel(ticket);
+          var isFreeBooking = Number(combinedTotal) === 0;
+          var payLabel = isFreeBooking ? 'FREE (₹0)' : EZB.paymentLabel(ticket);
           var payEl = document.getElementById('ticket-payment');
           payEl.textContent = payLabel;
-          payEl.className = 'font-semibold ' + (payLabel === 'PAID' ? 'text-emerald-300' : 'text-amber-300');
+          payEl.className = 'font-semibold ' + (payLabel === 'PAID' || isFreeBooking ? 'text-emerald-300' : 'text-amber-300');
 
           var checkedInNote = document.getElementById('ticket-checked-in');
           if (checkedIn) {
@@ -447,7 +502,7 @@
           } else {
             checkedInNote.classList.add('hidden');
           }
-          renderQr(ticket.qr_payload);
+          if (!isStandard) renderQr(ticket.qr_payload);
         } else {
           document.getElementById('ticket-qr').innerHTML = '';
           document.getElementById('ticket-checked-in').classList.add('hidden');
@@ -502,7 +557,54 @@
         pass.classList.remove('hidden');
       }
 
+      function downloadConfirmation(ticket) {
+        var code = String(ticket.booking_code || '').toUpperCase();
+        var canvas = document.createElement('canvas');
+        canvas.width = 520;
+        canvas.height = 720;
+        var ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, 520, 720);
+        ctx.fillStyle = '#059669';
+        ctx.fillRect(0, 0, 520, 104);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 13px sans-serif';
+        ctx.fillText('EzziBook', 28, 44);
+        ctx.font = 'bold 24px sans-serif';
+        ctx.fillText('Booking Confirmation', 28, 78);
+        ctx.font = 'bold 12px sans-serif';
+        ctx.fillText('✓ Booking Confirmed', 340, 60);
+        ctx.fillStyle = '#059669';
+        ctx.font = 'bold 12px sans-serif';
+        ctx.fillText('BOOKING CODE', 28, 160);
+        ctx.fillStyle = '#0f172a';
+        ctx.font = 'bold 44px monospace';
+        ctx.fillText(code, 28, 210);
+        var y = 272;
+        function row(label, value) {
+          ctx.fillStyle = '#94a3b8';
+          ctx.font = 'bold 12px sans-serif';
+          ctx.fillText(String(label).toUpperCase(), 28, y);
+          ctx.fillStyle = '#0f172a';
+          ctx.font = 'bold 17px sans-serif';
+          ctx.fillText(String(value || ''), 28, y + 24);
+          y += 62;
+        }
+        row('Venue', ticket.venue_name);
+        row('Unit / Doctor', ticket.facility_name);
+        row('Date & Time', (ticket.slot_date || '') + ' · ' + EZB.timeShort(ticket.start_time) + ' – ' + EZB.timeShort(ticket.end_time));
+        row('Payment', EZB.paymentLabel(ticket));
+        var link = document.createElement('a');
+        link.href = canvas.toDataURL('image/png');
+        link.download = 'ezzibook-confirmation-' + code + '.png';
+        link.click();
+      }
+
       function downloadTicket() {
+        if (currentTicket && String(currentTicket.pass_style || 'standard') === 'standard') {
+          downloadConfirmation(currentTicket);
+          return;
+        }
         var canvas = document.querySelector('#ticket-qr canvas');
         var image = document.querySelector('#ticket-qr img');
         var link = document.createElement('a');
@@ -523,9 +625,13 @@
         if (!currentTicket) {
           return;
         }
-        var text = currentTicket.allow_player_joins === false
-          ? 'My EzziBook appointment pass ' + currentTicket.booking_code + ' — show this code at the counter: ' + currentTicket.ticket_url
-          : 'My EzziBook entry pass ' + currentTicket.booking_code + ' — show this code at the counter (QR optional): ' + currentTicket.ticket_url;
+        var text = String(currentTicket.pass_style || 'standard') === 'standard'
+          ? 'My EzziBook booking ' + currentTicket.booking_code + ' at ' + currentTicket.venue_name +
+            ' on ' + currentTicket.slot_date + ' · ' + EZB.timeShort(currentTicket.start_time) +
+            ' — show this code at the counter: ' + currentTicket.ticket_url
+          : (currentTicket.allow_player_joins === false
+            ? 'My EzziBook appointment pass ' + currentTicket.booking_code + ' — show this code at the counter: ' + currentTicket.ticket_url
+            : 'My EzziBook entry pass ' + currentTicket.booking_code + ' — show this code at the counter (QR optional): ' + currentTicket.ticket_url);
         window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank');
       });
 
