@@ -12,6 +12,7 @@ PaymentMode = Literal["ONLINE_ONLY", "PAY_AT_VENUE", "BOTH"]
 BookingMode = Literal["ONLINE", "WALK_IN", "BOTH"]
 VenueType = Literal["sports", "salon", "clinic", "fitness", "coworking", "custom"]
 PassStyle = Literal["standard", "qr_pass"]
+PaymentGateway = Literal["razorpay", "cashfree", "phonepe"]
 
 
 def _decode_venue_photos(value: Any) -> list[str] | None:
@@ -61,6 +62,14 @@ def _validate_gstin(value: str | None) -> str | None:
     return cleaned or None
 
 
+def _validate_business_reg_no(value: str | None) -> str | None:
+    """Store a clean GSTIN or Udyam registration number; blank means 'not supplied'."""
+    if value is None:
+        return None
+    cleaned = value.strip().upper()
+    return cleaned or None
+
+
 def _validate_razorpay_key_id(value: str | None) -> str | None:
     """Accept only a venue-owned live/test key id, never a secret."""
     cleaned = value.strip() if value is not None else ""
@@ -100,6 +109,10 @@ class VenueCreate(BaseModel):
     upi_payee_name: str | None = Field(default=None, max_length=100)
     payment_mode: PaymentMode = "BOTH"
     pass_style: PassStyle = "standard"
+    business_reg_no: str | None = Field(default=None, max_length=32)
+    payment_gateway: PaymentGateway = "razorpay"
+    gateway_merchant_id: str | None = Field(default=None, max_length=120)
+    gateway_secret_key: str | None = Field(default=None, max_length=200)
 
     @field_validator("google_maps_url")
     def validate_maps_url(cls, value: str | None) -> str | None:
@@ -108,6 +121,10 @@ class VenueCreate(BaseModel):
     @field_validator("gstin")
     def validate_gstin(cls, value: str | None) -> str | None:
         return _validate_gstin(value)
+
+    @field_validator("business_reg_no")
+    def validate_business_reg_no(cls, value: str | None) -> str | None:
+        return _validate_business_reg_no(value)
 
     @field_validator("razorpay_key_id")
     def validate_key_id(cls, value: str | None) -> str | None:
@@ -145,6 +162,10 @@ class VenueUpdate(BaseModel):
     upi_payee_name: str | None = Field(default=None, max_length=100)
     payment_mode: PaymentMode | None = None
     pass_style: PassStyle | None = None
+    business_reg_no: str | None = Field(default=None, max_length=32)
+    payment_gateway: PaymentGateway | None = None
+    gateway_merchant_id: str | None = Field(default=None, max_length=120)
+    gateway_secret_key: str | None = Field(default=None, max_length=200)
 
     @field_validator("google_maps_url")
     def validate_maps_url(cls, value: str | None) -> str | None:
@@ -153,6 +174,10 @@ class VenueUpdate(BaseModel):
     @field_validator("gstin")
     def validate_gstin(cls, value: str | None) -> str | None:
         return _validate_gstin(value)
+
+    @field_validator("business_reg_no")
+    def validate_business_reg_no(cls, value: str | None) -> str | None:
+        return _validate_business_reg_no(value)
 
     @field_validator("razorpay_key_id")
     def validate_key_id(cls, value: str | None) -> str | None:
@@ -176,6 +201,9 @@ class VenueOut(BaseModel):
     photos_json: VenuePhotos = None
     house_rules: str | None = None
     is_verified: bool = False
+    business_reg_no: str | None = None
+    payment_gateway: str = "razorpay"
+    gateway_merchant_id: str | None = None
     contact_phone: str | None = None
     contact_phone_updated_at: datetime | None = None
     is_paid_active: bool
@@ -189,6 +217,7 @@ class VenueOut(BaseModel):
     razorpay_key_id: str | None = None
     # Never expose the secret itself; this boolean is safe for owner GETs.
     has_razorpay_secret: bool = False
+    has_gateway_secret: bool = False
     upi_id: str | None = None
     upi_payee_name: str | None = None
     payment_mode: str = "BOTH"
@@ -210,11 +239,19 @@ class VenuePaymentSettingsUpdate(BaseModel):
     upi_id: str | None = Field(default=None, max_length=100)
     upi_payee_name: str | None = Field(default=None, max_length=100)
     payment_mode: PaymentMode = "BOTH"
+    business_reg_no: str | None = Field(default=None, max_length=32)
+    payment_gateway: PaymentGateway = "razorpay"
+    gateway_merchant_id: str | None = Field(default=None, max_length=120)
+    gateway_secret_key: str | None = Field(default=None, max_length=200)
     apply_to_all_venues: bool = False
 
     @field_validator("razorpay_key_id")
     def validate_key_id(cls, value: str | None) -> str | None:
         return _validate_razorpay_key_id(value)
+
+    @field_validator("business_reg_no")
+    def validate_business_reg_no(cls, value: str | None) -> str | None:
+        return _validate_business_reg_no(value)
 
 
 class PaymentSettingsUpdateOut(BaseModel):
@@ -616,6 +653,7 @@ class PublicVenueOut(PublicPaymentOptionsOut):
     longitude: float | None = None
     google_maps_url: str | None = None
     is_verified: bool = False
+    payment_gateway: str = "razorpay"
     is_paid_active: bool
     included_facilities_quota: int
     paid_extra_facilities: int

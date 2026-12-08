@@ -550,13 +550,25 @@ def test_public_venue_discovery_route_is_registered() -> None:
 
 
 def test_public_venue_discovery_filters_and_payload(client: TestClient) -> None:
-    """Only paid, unsuspended venues are returned with safe card fields."""
+    """Only paid, unsuspended, verified venues are returned with safe card fields."""
+    from sqlalchemy import select
     from app.models.slot import Slot
+    from app.models.user import User
     from app.models.venue import Venue
     from tests.conftest import TestingSessionLocal
 
     owner_token = _register_and_login(client, "+919900000301", "owner")
     headers = {"Authorization": f"Bearer {owner_token}"}
+
+    # Four venues are created below to prove unverified venues stay hidden from
+    # public discovery; lift the default per-owner venue cap first.
+    with TestingSessionLocal() as db:
+        owner_row = db.execute(
+            select(User).where(User.phone == "+919900000301")
+        ).scalars().first()
+        if owner_row is not None:
+            owner_row.max_venues = 10
+            db.commit()
 
     def _venue(name: str, city: str, address: str) -> dict:
         response = client.post(
@@ -589,6 +601,7 @@ def test_public_venue_discovery_filters_and_payload(client: TestClient) -> None:
     visible = _venue("Discovery Badminton Hub", "Pune", "12 Kharadi Road")
     suspended = _venue("Discovery Dental Suite", "Pune", "8 Baner Road")
     unpaid = _venue("Discovery Unpaid Studio", "Mumbai", "4 Andheri Lane")
+    unverified = _venue("Discovery Unverified Court", "Pune", "9 Wadgaon Sheri Road")
 
     facility = client.post(
         f"/venues/{visible['id']}/facilities",
@@ -605,29 +618,52 @@ def test_public_venue_discovery_filters_and_payload(client: TestClient) -> None:
     )
     assert facility.status_code == 201, facility.text
 
+    unverified_facility = client.post(
+        f"/venues/{unverified['id']}/facilities",
+        json={
+            "name": "Court 1",
+            "category": "Badminton",
+            "sport_or_category": "Badminton",
+            "is_paid_booking": True,
+            "price_per_slot_paise": 25_000,
+            "slot_duration_minutes": 60,
+            "payment_mode": "BOTH",
+        },
+        headers=headers,
+    )
+    assert unverified_facility.status_code == 201, unverified_facility.text
+
     with TestingSessionLocal() as db:
         for venue_id, is_active in (
             (visible["id"], True),
             (suspended["id"], True),
             (unpaid["id"], False),
+            (unverified["id"], True),
         ):
             row = db.get(Venue, int(venue_id))
             assert row is not None
             row.is_paid_active = is_active
+        verified = db.get(Venue, int(visible["id"]))
+        assert verified is not None
+        verified.is_verified = True
         paused = db.get(Venue, int(suspended["id"]))
         assert paused is not None
         paused.suspension_reason = "Safety inspection"
         # Discovery only surfaces venues with a real upcoming open slot.
-        db.add(
-            Slot(
-                facility_id=int(facility.json()["id"]),
-                slot_date=datetime.now(ZoneInfo("Asia/Kolkata")).date()
-                + timedelta(days=1),
-                start_time=time(10, 0),
-                end_time=time(11, 0),
-                status="available",
+        for slot_facility_id in (
+            int(facility.json()["id"]),
+            int(unverified_facility.json()["id"]),
+        ):
+            db.add(
+                Slot(
+                    facility_id=slot_facility_id,
+                    slot_date=datetime.now(ZoneInfo("Asia/Kolkata")).date()
+                    + timedelta(days=1),
+                    start_time=time(10, 0),
+                    end_time=time(11, 0),
+                    status="available",
+                )
             )
-        )
         db.commit()
 
     response = client.get("/api/v1/public/venues", params={"limit": 24})
@@ -637,6 +673,7 @@ def test_public_venue_discovery_filters_and_payload(client: TestClient) -> None:
     assert visible["venue_code"] in codes
     assert suspended["venue_code"] not in codes
     assert unpaid["venue_code"] not in codes
+    assert unverified["venue_code"] not in codes
 
     card = next(item for item in cards if item["venue_code"] == visible["venue_code"])
     assert card["slug"] == visible["venue_code"]
@@ -645,7 +682,7 @@ def test_public_venue_discovery_filters_and_payload(client: TestClient) -> None:
     assert card["about_text"] == f"{visible['name']} description"
     assert card["categories"] == ["Badminton"]
     assert card["starting_price_paise"] == 30_000
-    assert card["is_verified"] is False
+    assert card["is_verified"] is True
     assert "cover_photo_url" in card
     for secret_key in (
         "contact_phone",
@@ -663,7 +700,7 @@ def test_public_venue_discovery_filters_and_payload(client: TestClient) -> None:
             visible["venue_code"]
         ]
 
-    for term in ("Discovery Dental", "Discovery Unpaid", "Baner"):
+    for term in ("Discovery Dental", "Discovery Unpaid", "Discovery Unverified", "Baner", "Wadgaon"):
         filtered = client.get("/api/v1/public/venues", params={"q": term})
         assert filtered.status_code == 200, filtered.text
         assert filtered.json() == []

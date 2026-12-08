@@ -93,6 +93,7 @@ def get_venue_by_code(venue_code: str, db: Session = Depends(get_db)) -> PublicV
         longitude=getattr(venue, "longitude", None),
         google_maps_url=getattr(venue, "google_maps_url", None),
         is_verified=bool(getattr(venue, "is_verified", False)),
+        payment_gateway=getattr(venue, "payment_gateway", "razorpay") or "razorpay",
         is_paid_active=venue.is_paid_active,
         included_facilities_quota=venue.included_facilities_quota,
         paid_extra_facilities=venue.paid_extra_facilities,

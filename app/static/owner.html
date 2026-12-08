@@ -436,18 +436,15 @@
       <div id="slot-list-panel" class="box-border w-full max-w-full min-w-0 overflow-x-hidden rounded-2xl border border-slate-200/90 bg-white p-3 shadow-sm sm:p-4">
         <!-- 3-column daily schedule: category tabs + ‹/› day strip live at the top. -->
         <div class="flex w-full max-w-full min-w-0 flex-wrap items-center justify-between gap-2">
-          <div class="min-w-0 max-w-full">
-            <h3 class="min-w-0 max-w-full font-bold">Daily Schedule <span id="slot-date-label" class="text-sm font-normal text-slate-400"></span></h3>
-            <p class="mt-0.5 min-w-0 max-w-full break-words text-xs text-slate-500">Tap the time for the unit breakdown; the status pill or + Book / Block opens walk-in, check-in and blocking actions for that hour.</p>
-          </div>
-          <div class="flex w-full max-w-full min-w-0 flex-wrap items-center justify-center gap-2 sm:w-auto">
+          <h3 class="min-w-0 max-w-full whitespace-nowrap font-bold">Daily Schedule <span id="slot-date-label" class="text-sm font-normal text-slate-400"></span></h3>
+          <div class="ml-auto flex shrink-0 items-center gap-1.5">
             <button id="schedule-prev-day" type="button" class="whitespace-nowrap rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50">‹ Prev</button>
             <label for="slot-view-date" class="sr-only">Date</label>
             <input id="slot-view-date" type="date" class="min-w-0 max-w-full rounded-lg border border-slate-300 px-2 py-2 text-sm">
             <button id="schedule-next-day" type="button" class="whitespace-nowrap rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50">Next ›</button>
           </div>
         </div>
-        <p id="slot-venue-scope" class="mt-1 min-w-0 max-w-full break-words whitespace-normal text-xs text-slate-500">Venue scope: <span data-facility-label class="min-w-0 max-w-full break-words whitespace-normal font-semibold text-slate-700">—</span>. Upcoming &amp; active slots are listed first for today; earlier passed slots stay collapsed at the bottom.</p>
+        <p class="mt-1 min-w-0 max-w-full break-words whitespace-normal text-xs text-slate-500">Upcoming &amp; active slots shown first; tap any slot to book, check in, or block.</p>
         <p id="slot-schedule-context" class="mt-1 hidden min-w-0 break-words text-xs font-semibold text-indigo-700"></p>
         <div class="box-border mt-3 w-full max-w-full min-w-0 overflow-x-hidden">
           <p class="text-[11px] font-bold uppercase tracking-widest text-slate-500">30-Day Schedule Strip</p>
@@ -731,9 +728,9 @@
     <!-- TAB 5: BILLING & GST -->
     <section id="tab-billing" class="tab-panel mt-6 hidden space-y-4">
       <div id="billing-breakdown"></div>
-      <div class="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+      <div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <h3 class="font-bold">Billing &amp; GST</h3>
-        <p class="mt-1 text-xs text-slate-500">GST details and online payment configuration per venue. Edit a venue under Venues &amp; Setup.</p>
+        <p class="mt-1 text-sm text-slate-500">GST details and online payment configuration per venue. Edit a venue under Venues &amp; Setup.</p>
         <div id="billing-gst-list" class="mt-3 space-y-3"></div>
       </div>
     </section>
@@ -1055,11 +1052,11 @@
     }
 
     function paymentBadge(v) {
-      if (v && v.razorpay_key_id) {
-        return { label: 'Instant Auto-Confirm Active', cls: 'border-emerald-200 bg-emerald-50 text-emerald-700' };
+      if (v && v.is_verified) {
+        return { label: '✓ Verified · Online Payments Active', cls: 'border-emerald-200 bg-emerald-50 text-emerald-700' };
       }
       if (v && (v.upi_id || v.payment_mode === 'BOTH' || v.payment_mode === 'PAY_AT_VENUE')) {
-        return { label: 'Direct UPI / Pay-at-Venue Active', cls: 'border-sky-200 bg-sky-50 text-sky-700' };
+        return { label: 'Pay at Venue Active', cls: 'border-sky-200 bg-sky-50 text-sky-700' };
       }
       return { label: 'Payment Setup Needed', cls: 'border-amber-200 bg-amber-50 text-amber-700' };
     }
@@ -1753,14 +1750,14 @@
       } else {
         note = 'Your first venue starts at <strong>' + inrWhole(first) + '/mo incl. 1 category</strong>.';
       }
-      return '<div class="rounded-2xl border border-indigo-200 bg-indigo-50/70 p-4 shadow-sm">' +
+      return '<div class="rounded-2xl border border-indigo-200 bg-indigo-50/70 p-5 shadow-sm">' +
         '<div class="flex flex-wrap items-center justify-between gap-2">' +
-          '<div><p class="text-xs font-bold uppercase tracking-widest text-indigo-700">Live Billing Breakdown</p>' +
-          '<p class="mt-0.5 text-xs text-indigo-900">' + (summary || 'No active venues yet') + ' = <strong>' + inrWhole(total) + '/mo</strong></p></div>' +
+          '<div><p class="text-sm font-bold uppercase tracking-widest text-indigo-700">Live Billing Breakdown</p>' +
+          '<p class="mt-0.5 text-sm text-indigo-900">' + (summary || 'No active venues yet') + ' = <strong>' + inrWhole(total) + '/mo</strong></p></div>' +
           '<span class="rounded-full bg-indigo-600 px-2.5 py-1 text-xs font-black text-white">' + inrWhole(total) + '/mo</span>' +
         '</div>' +
-        '<div class="mt-3 space-y-1 border-t border-indigo-100 pt-2 text-xs text-indigo-900">' + (lines.join('') || '<p>No active venues yet.</p>') + '</div>' +
-        '<p class="mt-2 text-[11px] text-indigo-800">' + note + ' · Venue cap: ' + maxVenues + '.</p>' +
+        '<div class="mt-3 space-y-1 border-t border-indigo-100 pt-2 text-sm text-indigo-900">' + (lines.join('') || '<p>No active venues yet.</p>') + '</div>' +
+        '<p class="mt-2 text-xs text-indigo-800">' + note + ' · Venue cap: ' + maxVenues + '.</p>' +
       '</div>';
     }
 
@@ -3341,36 +3338,77 @@
       '</div>';
     }
 
+    function gatewayCredentialFields(v) {
+      var gateway = String(v.payment_gateway || 'razorpay').toLowerCase();
+      var assistedFee = assistedFeeLabel() || 'the live assisted setup fee';
+      var assistedGst = gstBreakdown(state.assistedSetupFeePaise || 0);
+      var assisted = !v.razorpay_key_id
+        ? '<div class="mt-3 rounded-xl border border-indigo-200 bg-indigo-50 p-3">' +
+            '<p class="break-words text-xs text-indigo-900">Don\'t have Razorpay yet? Get Assisted Razorpay KYC &amp; Webhook Setup for ' + esc(assistedFee) + ' (one-time) for instant 1-tap confirmation.</p>' +
+            (assistedGst ? '<p class="mt-1 break-words text-[11px] font-semibold text-indigo-800">' + esc(assistedGst) + '</p>' : '') +
+            '<a href="'+esc(assistedSetupUrl(v))+'" target="_blank" rel="noopener" class="mt-2 inline-block rounded-lg bg-indigo-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-800">Request Assisted Setup (' + esc(assistedFee) + ') -&gt;</a>' +
+          '</div>'
+        : '';
+      var razorpay = '<div data-gateway-fields="razorpay" class="' + (gateway === 'razorpay' ? '' : 'hidden') + '">' +
+          '<label class="mt-2 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">Razorpay Key ID' +
+            '<input name="razorpay_key_id" value="'+esc(v.razorpay_key_id||'')+'" placeholder="rzp_live_... or rzp_test_..." maxlength="100" class="mt-1 w-full min-w-0 rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-normal normal-case tracking-normal text-slate-900"></label>' +
+          '<label class="mt-2 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">Razorpay Key Secret' +
+            '<input name="razorpay_key_secret" type="password" autocomplete="new-password" placeholder="'+(v.has_razorpay_secret?'Saved — leave blank to keep':'rzp secret')+'" maxlength="200" class="mt-1 w-full min-w-0 rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-normal normal-case tracking-normal text-slate-900"></label>' +
+            assisted +
+          '</div>';
+      var cashfree = '<div data-gateway-fields="cashfree" class="' + (gateway === 'cashfree' ? '' : 'hidden') + '">' +
+          '<label class="mt-2 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">Cashfree App ID' +
+            '<input name="cf_merchant_id" value="'+esc(v.gateway_merchant_id||'')+'" placeholder="Cashfree App ID" maxlength="120" class="mt-1 w-full min-w-0 rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-normal normal-case tracking-normal text-slate-900"></label>' +
+          '<label class="mt-2 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">Cashfree Secret Key' +
+            '<input name="cf_secret_key" type="password" autocomplete="new-password" placeholder="'+(v.has_gateway_secret?'Saved — leave blank to keep':'Cashfree Secret Key')+'" maxlength="200" class="mt-1 w-full min-w-0 rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-normal normal-case tracking-normal text-slate-900"></label>' +
+          '</div>';
+      var phonepe = '<div data-gateway-fields="phonepe" class="' + (gateway === 'phonepe' ? '' : 'hidden') + '">' +
+          '<label class="mt-2 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">PhonePe Merchant ID' +
+            '<input name="pp_merchant_id" value="'+esc(v.gateway_merchant_id||'')+'" placeholder="PhonePe Merchant ID" maxlength="120" class="mt-1 w-full min-w-0 rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-normal normal-case tracking-normal text-slate-900"></label>' +
+          '<label class="mt-2 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">PhonePe Salt Key' +
+            '<input name="pp_secret_key" type="password" autocomplete="new-password" placeholder="'+(v.has_gateway_secret?'Saved — leave blank to keep':'PhonePe Salt Key')+'" maxlength="200" class="mt-1 w-full min-w-0 rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-normal normal-case tracking-normal text-slate-900"></label>' +
+          '</div>';
+      return razorpay + cashfree + phonepe;
+    }
+
     function renderPaymentCard(v) {
       var badge = paymentBadge(v);
       var payAtVenue = v.payment_mode === 'BOTH' || v.payment_mode === 'PAY_AT_VENUE';
-      var assistedFee = assistedFeeLabel() || 'the live assisted setup fee';
-      var assistedGst = gstBreakdown(state.assistedSetupFeePaise || 0);
-      var assisted = v.razorpay_key_id ? '' :
-        '<div class="mt-3 rounded-xl border border-indigo-200 bg-indigo-50 p-3">' +
-          '<p class="break-words text-xs text-indigo-900">Don\'t have Razorpay yet? Get Assisted Razorpay KYC &amp; Webhook Setup for ' + esc(assistedFee) + ' (one-time) for instant 1-tap confirmation.</p>' +
-          (assistedGst ? '<p class="mt-1 break-words text-[11px] font-semibold text-indigo-800">' + esc(assistedGst) + '</p>' : '') +
-          '<a href="'+esc(assistedSetupUrl(v))+'" target="_blank" rel="noopener" class="mt-2 inline-block rounded-lg bg-indigo-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-800">Request Assisted Setup (' + esc(assistedFee) + ') -&gt;</a>' +
-        '</div>';
+      var gateway = String(v.payment_gateway || 'razorpay').toLowerCase();
+      var verificationStatus = v.is_verified
+        ? '<div class="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800"><p class="font-bold">✓ Verified Venue · Listed on Public Discovery &amp; Online UPI Active</p></div>'
+        : '<div class="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800"><p class="font-bold">Pay at Venue Active · Add GSTIN / Udyam + Payment Gateway below to unlock ✓ Verified badge, Online UPI &amp; Public Listing</p></div>';
+      var verified = !!v.is_verified;
+      var upiCardTitle = verified ? 'Direct UPI Fallback & Counter' : 'Pay at Venue (Day-1 Default)';
+      var upiDisabled = verified ? '' : ' disabled';
+      var upiHelper = verified ? '' :
+        '<p class="mt-2 rounded-lg bg-amber-50 px-2 py-1.5 text-[11px] font-semibold text-amber-800">Direct UPI QR unlocks automatically once your venue is verified (add GSTIN/Udyam + Gateway on the left).</p>';
       return '<section class="rounded-xl border border-slate-200 bg-white" data-payment-card="'+v.id+'">' +
         '<div class="flex flex-wrap items-center gap-2 border-b border-slate-100 px-3 py-2">' +
-          '<h4 class="text-sm font-bold text-slate-800">Direct-to-Venue Payments (0% Commission)</h4>' +
+          '<h4 class="text-sm font-bold text-slate-800">Payments &amp; Verification</h4>' +
           '<span class="ezb-count-badge whitespace-nowrap border '+badge.cls+'" data-payment-status>'+badge.label+'</span></div>' +
         '<div class="px-3 py-2.5">' +
-          '<p class="break-words text-xs text-slate-600">Customer payments settle 100% directly to you (0% commission to EzziBook). Connect your own Razorpay for 1-tap instant confirmation on Mobile &amp; Laptop—or start immediately with your UPI ID.</p>' +
+          verificationStatus +
+          '<p class="mt-3 break-words text-xs text-slate-600">Customer payments settle 100% directly to you (0% commission to EzziBook). Add your business registration and a live payment gateway to unlock the ✓ Verified badge, online UPI payments and public discovery—or start immediately with Pay at Venue.</p>' +
           '<form data-payment-form="'+v.id+'" class="mt-3 grid gap-3 lg:grid-cols-2">' +
             '<div class="min-w-0 rounded-xl border border-slate-200 p-3">' +
-              '<p class="text-xs font-bold uppercase tracking-wide text-slate-700">Instant Auto-Confirm Gateway (Recommended — Venue\'s Own Razorpay)</p>' +
-              '<label class="mt-2 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">Venue Razorpay Key ID' +
-                '<input name="razorpay_key_id" value="'+esc(v.razorpay_key_id||'')+'" placeholder="rzp_live_... or rzp_test_..." maxlength="100" class="mt-1 w-full min-w-0 rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-normal normal-case tracking-normal text-slate-900"></label>' +
-              '<label class="mt-2 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">Venue Razorpay Key Secret' +
-                '<input name="razorpay_key_secret" type="password" autocomplete="new-password" placeholder="'+(v.has_razorpay_secret?'Saved — leave blank to keep':'rzp secret')+'" maxlength="200" class="mt-1 w-full min-w-0 rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-normal normal-case tracking-normal text-slate-900"></label>' +
-              assisted +
+              '<p class="text-xs font-bold uppercase tracking-wide text-slate-700">Business Verification &amp; Payment Gateway</p>' +
+              '<label class="mt-2 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">Business Registration Number (GSTIN or Udyam)' +
+                '<input name="business_reg_no" value="'+esc(v.business_reg_no||'')+'" placeholder="GSTIN or UDYAM-XX-00-0000000" maxlength="32" class="mt-1 w-full min-w-0 rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-normal normal-case tracking-normal text-slate-900"></label>' +
+              '<label class="mt-2 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">Payment Gateway' +
+                '<select name="payment_gateway" data-gateway-select class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs font-normal normal-case tracking-normal text-slate-900">' +
+                  '<option value="razorpay"'+(gateway==='razorpay'?' selected':'')+'>Razorpay</option>' +
+                  '<option value="cashfree"'+(gateway==='cashfree'?' selected':'')+'>Cashfree</option>' +
+                  '<option value="phonepe"'+(gateway==='phonepe'?' selected':'')+'>PhonePe PG</option>' +
+                '</select></label>' +
+              gatewayCredentialFields(v) +
             '</div>' +
             '<div class="min-w-0 rounded-xl border border-slate-200 p-3">' +
-              '<p class="text-xs font-bold uppercase tracking-wide text-slate-700">Day-1 Direct UPI / Counter Fallback</p>' +
+              '<p class="text-xs font-bold uppercase tracking-wide text-slate-700">' + upiCardTitle + '</p>' +
               '<label class="mt-2 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">Venue UPI ID (VPA)' +
-                '<input name="upi_id" value="'+esc(v.upi_id||v.owner_upi_id||'')+'" placeholder="shaktisports@okicici" maxlength="100" class="mt-1 w-full min-w-0 rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-normal normal-case tracking-normal text-slate-900"></label>' +
+                (verified ? '' : '<input type="hidden" name="upi_id" value="' + esc(v.upi_id || v.owner_upi_id || '') + '">') +
+                '<input name="upi_id" value="'+esc(v.upi_id||v.owner_upi_id||'')+'" placeholder="shaktisports@okicici" maxlength="100"' + upiDisabled + ' class="mt-1 w-full min-w-0 rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-normal normal-case tracking-normal text-slate-900 disabled:bg-slate-100 disabled:text-slate-400"></label>' +
+              upiHelper +
               '<label class="mt-2 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">Payee Display Name' +
                 '<input name="upi_payee_name" value="'+esc(v.upi_payee_name||v.name||'')+'" placeholder="Venue name shown in UPI apps" maxlength="100" class="mt-1 w-full min-w-0 rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-normal normal-case tracking-normal text-slate-900"></label>' +
               '<label class="mt-3 flex items-start gap-2 text-xs text-slate-700"><input name="pay_at_venue" type="checkbox"'+(payAtVenue?' checked':'')+' class="mt-0.5">Also allow Pay at Venue (Cash / Counter)</label>' +
@@ -3469,6 +3507,10 @@
     // stack (grid-cols-1 sm:grid-cols-3 gap-2) so placeholders never clip.
     function renderStaffQrSections(v) {
       var staffCount = (state.staffByVenue[v.id] || []).length;
+      var origin = window.location.origin;
+      var bookingUrl = origin + '/book/' + v.venue_code;
+      var googleUrl = origin + '/book/' + v.venue_code + '?src=google';
+      var embedCode = '<iframe src="' + origin + '/book/' + v.venue_code + '?embed=1" width="100%" height="760" frameborder="0" style="border-radius:16px;border:1px solid #e2e8f0;"></iframe>';
       return '<section class="rounded-xl border border-slate-200 bg-white">' +
         '<div class="flex flex-wrap items-center gap-2 border-b border-slate-100 px-3 py-2">' +
           '<h4 class="text-sm font-bold text-slate-800">Counter Staff</h4>' +
@@ -3503,6 +3545,35 @@
             '<button type="button" data-qr-open="'+v.id+'" class="rounded-lg border border-slate-300 px-2 py-1 text-xs font-semibold">Generate / Refresh</button>' +
             '<button type="button" data-qr-copy disabled class="rounded-lg border border-slate-300 px-2 py-1 text-xs font-semibold disabled:opacity-50">Copy link</button>' +
             '<button type="button" data-qr-print disabled class="rounded-lg bg-indigo-600 px-2 py-1 text-xs font-semibold text-white disabled:opacity-50">Print standee</button>' +
+          '</div>' +
+        '</div>' +
+      '</section>' +
+      '<section class="rounded-xl border border-slate-200 bg-white">' +
+        '<div class="flex flex-wrap items-center gap-2 border-b border-slate-100 px-3 py-2">' +
+          '<h4 class="text-sm font-bold text-slate-800">Share &amp; Embed Booking Links</h4>' +
+        '</div>' +
+        '<div class="px-3 py-2.5 space-y-3">' +
+          '<div class="rounded-lg border border-slate-200 p-2.5">' +
+            '<p class="text-xs font-bold text-slate-700">Direct Booking Link (Instagram Bio &amp; WhatsApp Status)</p>' +
+            '<div class="mt-1.5 flex flex-wrap items-center gap-2">' +
+              '<code class="min-w-0 flex-1 break-all font-mono text-[11px] text-slate-600">' + esc(bookingUrl) + '</code>' +
+              '<button type="button" data-copy-embed="' + esc(bookingUrl) + '" class="shrink-0 rounded-lg border border-slate-300 px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50">Copy</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="rounded-lg border border-slate-200 p-2.5">' +
+            '<p class="text-xs font-bold text-slate-700">Google Business Profile ("Book" Button URL)</p>' +
+            '<p class="mt-0.5 text-[11px] text-slate-500">Paste this URL in Google Business Profile → Bookings → Add a link so Google Maps searchers book directly.</p>' +
+            '<div class="mt-1.5 flex flex-wrap items-center gap-2">' +
+              '<code class="min-w-0 flex-1 break-all font-mono text-[11px] text-slate-600">' + esc(googleUrl) + '</code>' +
+              '<button type="button" data-copy-embed="' + esc(googleUrl) + '" class="shrink-0 rounded-lg border border-slate-300 px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50">Copy</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="rounded-lg border border-slate-200 p-2.5">' +
+            '<p class="text-xs font-bold text-slate-700">Website Embed Code (&lt;iframe&gt;)</p>' +
+            '<div class="mt-1.5 flex flex-wrap items-center gap-2">' +
+              '<code class="min-w-0 flex-1 break-all font-mono text-[11px] text-slate-600">' + esc(embedCode) + '</code>' +
+              '<button type="button" data-copy-embed="' + esc(embedCode) + '" class="shrink-0 rounded-lg border border-slate-300 px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50">Copy</button>' +
+            '</div>' +
           '</div>' +
         '</div>' +
       '</section>';
@@ -3852,6 +3923,28 @@
         await loadVenueQr(qrSection, qrSection.dataset.qrVenue);
         return;
       }
+      var copyEmbed = e.target.closest('[data-copy-embed]');
+      if (copyEmbed) {
+        e.preventDefault();
+        e.stopPropagation();
+        var embedValue = copyEmbed.getAttribute('data-copy-embed') || '';
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(embedValue);
+          } else {
+            var ta = document.createElement('textarea');
+            ta.value = embedValue;
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            document.body.removeChild(ta);
+          }
+          EZB.toast('Copied!', 'success');
+        } catch (err) {
+          EZB.toast('Could not copy.', 'error');
+        }
+        return;
+      }
       var previewPhoto = e.target.closest('[data-preview-photo]');
       if (previewPhoto) { openPhotoLightbox(previewPhoto.dataset.previewPhoto); return; }
       var deletePhoto = e.target.closest('[data-delete-photo]');
@@ -3966,6 +4059,15 @@
     var venuesPanelChange = async function(e){
       var categorySelect = e.target.closest('[data-facility-category]');
       if (categorySelect) { syncFacilityCategoryChoice(categorySelect.closest('form')); return; }
+      var gatewaySelect = e.target.closest('[data-gateway-select]');
+      if (gatewaySelect) {
+        var gw = gatewaySelect.value;
+        var gwForm = gatewaySelect.closest('form');
+        if (gwForm) gwForm.querySelectorAll('[data-gateway-fields]').forEach(function(grp){
+          grp.classList.toggle('hidden', grp.getAttribute('data-gateway-fields') !== gw);
+        });
+        return;
+      }
       var photoInput = e.target.closest('[data-photo-input]');
       if (photoInput) {
         var file = photoInput.files && photoInput.files[0];
@@ -3999,18 +4101,36 @@
       if (paymentForm) {
         e.preventDefault();
         var pfd = new FormData(paymentForm);
+        var gateway = String(pfd.get('payment_gateway') || 'razorpay').toLowerCase();
         var razorpayId = String(pfd.get('razorpay_key_id') || '').trim() || null;
         var upiId = String(pfd.get('upi_id') || '').trim() || null;
         var payAtVenue = !!pfd.get('pay_at_venue');
+        var merchantId = null;
+        var gatewaySecret = null;
+        if (gateway === 'cashfree') {
+          merchantId = String(pfd.get('cf_merchant_id') || '').trim() || null;
+          gatewaySecret = String(pfd.get('cf_secret_key') || '').trim() || null;
+        } else if (gateway === 'phonepe') {
+          merchantId = String(pfd.get('pp_merchant_id') || '').trim() || null;
+          gatewaySecret = String(pfd.get('pp_secret_key') || '').trim() || null;
+        }
+        var hasOnline = !!razorpayId || !!merchantId || !!upiId;
         var body = {
           venue_id: Number(paymentForm.dataset.paymentForm),
-          razorpay_key_id: razorpayId,
-          razorpay_key_secret: String(pfd.get('razorpay_key_secret') || '').trim() || null,
           upi_id: upiId,
           upi_payee_name: String(pfd.get('upi_payee_name') || '').trim() || null,
-          payment_mode: payAtVenue ? (razorpayId || upiId ? 'BOTH' : 'PAY_AT_VENUE') : 'ONLINE_ONLY',
+          payment_mode: payAtVenue ? (hasOnline ? 'BOTH' : 'PAY_AT_VENUE') : 'ONLINE_ONLY',
+          business_reg_no: String(pfd.get('business_reg_no') || '').trim() || null,
+          payment_gateway: gateway,
           apply_to_all_venues: !!pfd.get('apply_to_all')
         };
+        if (gateway === 'razorpay') {
+          body.razorpay_key_id = razorpayId;
+          body.razorpay_key_secret = String(pfd.get('razorpay_key_secret') || '').trim() || null;
+        } else {
+          body.gateway_merchant_id = merchantId;
+          body.gateway_secret_key = gatewaySecret;
+        }
         try {
           var saved = await EZB.api('/api/v1/venues/payment-settings', {
             method:'PATCH', body: JSON.stringify(body)
@@ -4230,7 +4350,7 @@
         row.occupiedCount = row.bookedCount + row.blockedCount;
         var startTs = Date.parse(date + 'T' + row.start + ':00+05:30');
         row.passed = Number.isFinite(startTs) && startTs < istNowTimestamp();
-        row.label = amPmClock(row.start) + ' – ' + amPmClock(row.end);
+        row.label = row.start + ' – ' + row.end;
       });
       // Today view: bookable/booked-now rows first so the owner lands on live slots
       // immediately; earlier passed rows collapse into a tidy summary at the bottom.
@@ -5147,6 +5267,7 @@
       // One optgroup per Venue · Category keeps the unit pick a single tap.
       var groups = {};
       var order = [];
+      var multipleVenues = state.venues.length >= 2;
       active.forEach(function(f){
         var key = [f.venue_name || 'Venue', f.category || f.sport_or_category || 'General'].join(' · ');
         if (!groups[key]) { groups[key] = []; order.push(key); }
@@ -5154,7 +5275,11 @@
       });
       select.innerHTML = order.map(function(key){
         return '<optgroup label="' + esc(key) + '">' + groups[key].map(function(f){
-          return '<option value="' + f.id + '">' + esc(f.name) + '</option>';
+          var category = f.category || f.sport_or_category || 'General';
+          var label = multipleVenues
+            ? (f.venue_name || 'Venue') + ' • ' + category + ' — ' + f.name
+            : category + ' — ' + f.name;
+          return '<option value="' + f.id + '">' + esc(label) + '</option>';
         }).join('') + '</optgroup>';
       }).join('');
       if (previous && active.some(function(f){ return String(f.id) === previous; })) select.value = previous;

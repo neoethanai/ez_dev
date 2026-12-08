@@ -37,6 +37,8 @@ class Venue(Base):
     is_verified: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false", nullable=False
     )
+    # GSTIN or Udyam registration number used for trade-name verification.
+    business_reg_no: Mapped[str | None] = mapped_column(String(32), nullable=True)
     contact_phone: Mapped[str | None] = mapped_column(String(20), nullable=True)
     contact_phone_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     payout_mode: Mapped[str] = mapped_column(
@@ -49,6 +51,14 @@ class Venue(Base):
     razorpay_key_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
     # Secret is stored for gateway signature verification but never serialized on GET.
     razorpay_key_secret: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    # Plug-and-play gateway: "razorpay" | "cashfree" | "phonepe".
+    payment_gateway: Mapped[str] = mapped_column(
+        String(24), default="razorpay", server_default="razorpay", nullable=False
+    )
+    # Cashfree App ID or PhonePe Merchant ID (Razorpay keeps using razorpay_key_id).
+    gateway_merchant_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    # Cashfree Secret Key or PhonePe Salt Key; never serialized on GET.
+    gateway_secret_key: Mapped[str | None] = mapped_column(String(200), nullable=True)
     upi_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
     upi_payee_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
     payment_mode: Mapped[str] = mapped_column(
@@ -80,6 +90,11 @@ class Venue(Base):
     def has_razorpay_secret(self) -> bool:
         """Expose only the presence of the secret, never its plaintext value."""
         return bool((self.razorpay_key_secret or "").strip())
+
+    @property
+    def has_gateway_secret(self) -> bool:
+        """Expose only the presence of the gateway secret, never its plaintext."""
+        return bool((self.gateway_secret_key or "").strip())
 
 
 class Facility(Base):

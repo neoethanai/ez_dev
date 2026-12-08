@@ -51,6 +51,7 @@ def ensure_schema(bind: Engine) -> None:
     _ensure_modular_billing_columns(bind)
     _ensure_quota_unlock_columns(bind)
     _ensure_direct_payment_columns(bind)
+    _ensure_gateway_columns(bind)
     _ensure_checkout_payment_columns(bind)
     _ensure_booking_refund_columns(bind)
     _ensure_unique_phone_index(bind, inspector)
@@ -186,6 +187,25 @@ def _ensure_direct_payment_columns(bind: Engine) -> None:
         "ALTER TABLE venues ADD COLUMN IF NOT EXISTS upi_id VARCHAR(100)",
         "ALTER TABLE venues ADD COLUMN IF NOT EXISTS upi_payee_name VARCHAR(100)",
         "ALTER TABLE venues ADD COLUMN IF NOT EXISTS payment_mode VARCHAR(20) DEFAULT 'BOTH'",
+    )
+    with bind.begin() as connection:
+        for statement in statements:
+            connection.execute(text(statement))
+
+
+def _ensure_gateway_columns(bind: Engine) -> None:
+    """Add plug-and-play gateway + business-verification columns non-destructively.
+
+    Existing Razorpay credentials (``razorpay_key_id`` / ``razorpay_key_secret``)
+    are untouched; ``payment_gateway`` defaults to ``razorpay`` so legacy venues
+    keep their current behaviour. No column is ever dropped.
+    """
+    statements: tuple[str, ...] = (
+        "ALTER TABLE venues ADD COLUMN IF NOT EXISTS business_reg_no VARCHAR(32)",
+        "ALTER TABLE venues ADD COLUMN IF NOT EXISTS payment_gateway VARCHAR(24) DEFAULT 'razorpay'",
+        "ALTER TABLE venues ADD COLUMN IF NOT EXISTS gateway_merchant_id VARCHAR(120)",
+        "ALTER TABLE venues ADD COLUMN IF NOT EXISTS gateway_secret_key VARCHAR(200)",
+        "UPDATE venues SET payment_gateway = 'razorpay' WHERE payment_gateway IS NULL",
     )
     with bind.begin() as connection:
         for statement in statements:

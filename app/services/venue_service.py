@@ -168,23 +168,37 @@ DIRECT_PAYMENT_FIELDS: tuple[str, ...] = (
     "upi_id",
     "upi_payee_name",
     "payment_mode",
+    "business_reg_no",
+    "payment_gateway",
+    "gateway_merchant_id",
+    "gateway_secret_key",
 )
 
 
 def _normalize_direct_payment_fields(data: dict[str, Any]) -> dict[str, Any]:
     """Trim credentials and drop blank secrets so existing ones are preserved."""
     cleaned = dict(data)
-    for field in ("razorpay_account_id", "razorpay_key_id", "upi_id", "upi_payee_name"):
+    for field in (
+        "razorpay_account_id",
+        "razorpay_key_id",
+        "upi_id",
+        "upi_payee_name",
+        "business_reg_no",
+        "gateway_merchant_id",
+    ):
         if field in cleaned:
             cleaned[field] = _clean_optional(cleaned[field])
-    if "razorpay_key_secret" in cleaned:
-        secret = _clean_optional(cleaned["razorpay_key_secret"])
-        if secret is None:
-            cleaned.pop("razorpay_key_secret")
-        else:
-            cleaned["razorpay_key_secret"] = secret
+    for secret_field in ("razorpay_key_secret", "gateway_secret_key"):
+        if secret_field in cleaned:
+            secret = _clean_optional(cleaned[secret_field])
+            if secret is None:
+                cleaned.pop(secret_field)
+            else:
+                cleaned[secret_field] = secret
     if "payment_mode" in cleaned and cleaned["payment_mode"] is None:
         cleaned.pop("payment_mode")
+    if "payment_gateway" in cleaned and cleaned["payment_gateway"] is None:
+        cleaned.pop("payment_gateway")
     return cleaned
 
 
@@ -396,18 +410,35 @@ def _has_verified_contact(db: Session, venue: Venue) -> bool:
     return matching_user is not None and bool(matching_user.is_verified)
 
 
-def _has_legitimate_registration(venue: Venue) -> bool:
-    registration = _clean_optional(getattr(venue, "registration_number", None))
-    return is_valid_gstin(registration) or is_valid_udyam(registration)
+def _has_business_registration(venue: Venue) -> bool:
+    """A valid GSTIN or Udyam number on the venue's dedicated business_reg_no field."""
+    return is_valid_gstin(
+        getattr(venue, "business_reg_no", None)
+    ) or is_valid_udyam(getattr(venue, "business_reg_no", None))
+
+
+def _has_live_gateway_keys(venue: Venue) -> bool:
+    """Require live gateway credentials (never test keys) for self-verification."""
+    gateway = (getattr(venue, "payment_gateway", None) or "razorpay").strip().lower()
+    if gateway in {"cashfree", "phonepe"}:
+        return bool(
+            (getattr(venue, "gateway_merchant_id", None) or "").strip()
+            and (getattr(venue, "gateway_secret_key", None) or "").strip()
+        )
+    return bool(
+        (getattr(venue, "razorpay_key_id", None) or "").startswith("rzp_live_")
+        and (getattr(venue, "razorpay_key_secret", None) or "").strip()
+    )
 
 
 def _apply_verification_details(db: Session, venue: Venue) -> None:
-    """Self-verify complete, legitimate details; never clear an existing approval."""
-    if (
-        _has_verified_contact(db, venue)
-        and _has_location_proof(venue)
-        and _has_legitimate_registration(venue)
-    ):
+    """Self-verify a venue with a business registration and live gateway keys.
+
+    A new, unverified venue cannot appear on the public directory until it has
+    submitted a GSTIN/Udyam number and live payment credentials. An existing
+    verification is never cleared here.
+    """
+    if _has_business_registration(venue) and _has_live_gateway_keys(venue):
         venue.is_verified = True
 
 
@@ -886,6 +917,10 @@ def create_venue(db: Session, owner: User, payload: VenueCreate) -> Venue:
         upi_id=_clean_optional(getattr(payload, "upi_id", None)),
         upi_payee_name=_clean_optional(getattr(payload, "upi_payee_name", None)),
         payment_mode=getattr(payload, "payment_mode", "BOTH") or "BOTH",
+        business_reg_no=_clean_optional(getattr(payload, "business_reg_no", None)),
+        payment_gateway=getattr(payload, "payment_gateway", "razorpay") or "razorpay",
+        gateway_merchant_id=_clean_optional(getattr(payload, "gateway_merchant_id", None)),
+        gateway_secret_key=_clean_optional(getattr(payload, "gateway_secret_key", None)),
         is_paid_active=False,
         included_facilities_quota=included_quota,
         paid_extra_facilities=0,
@@ -928,17 +963,23 @@ def update_venue(db: Session, owner: User, venue_id: int, payload: VenueUpdate) 
         "razorpay_key_id",
         "upi_id",
         "upi_payee_name",
+        "business_reg_no",
+        "gateway_merchant_id",
     ):
         if field_name in data:
             data[field_name] = _clean_optional(data[field_name])
 
+    if "payment_gateway" in data and data["payment_gateway"] is None:
+        data.pop("payment_gateway")
+
     # A blank secret in the owner form means "keep the saved secret".
-    if "razorpay_key_secret" in data:
-        secret = _clean_optional(data["razorpay_key_secret"])
-        if secret is None:
-            data.pop("razorpay_key_secret")
-        else:
-            data["razorpay_key_secret"] = secret
+    for secret_field in ("razorpay_key_secret", "gateway_secret_key"):
+        if secret_field in data:
+            secret = _clean_optional(data[secret_field])
+            if secret is None:
+                data.pop(secret_field)
+            else:
+                data[secret_field] = secret
 
     if "photos_json" in data:
         photos = data["photos_json"] or []
@@ -1019,6 +1060,7 @@ def apply_payment_settings(
     cleaned = _normalize_direct_payment_fields(data)
     for venue in venues:
         _apply_direct_payment_fields(venue, cleaned)
+        _apply_verification_details(db, venue)
     db.add_all(venues)
     db.commit()
     for venue in venues:
@@ -1875,6 +1917,10 @@ def list_public_venues(
     term = _clean_optional(q)
     conditions = [
         Venue.is_paid_active.is_(True),
+        # Anti-impersonation: only verified venues appear on the public homepage
+        # directory. Direct /venues/code/{code} lookup still works so owners can
+        # share their own /book/VNXXXX link before verification completes.
+        Venue.is_verified.is_(True),
         or_(
             Venue.suspension_reason.is_(None),
             func.trim(Venue.suspension_reason) == "",

@@ -1503,6 +1503,22 @@ def test_landing_live_discovery_and_industry_switcher(
     """Real-browser front page: live cards, pricing and all four industries."""
     base_url = str(seeded_venue["base_url"])
     venue = seeded_venue["venue"]
+    # Public discovery is verified-only: self-verify the venue with a Udyam
+    # registration and a live gateway key so it appears under GET /venues.
+    _request(
+        base_url,
+        "PATCH",
+        "/api/v1/venues/payment-settings",
+        token=str(seeded_venue["token"]),
+        payload={
+            "venue_id": venue["id"],
+            "payment_mode": "BOTH",
+            "business_reg_no": "UDYAM-KA-01-1234567",
+            "payment_gateway": "razorpay",
+            "razorpay_key_id": "rzp_live_e2etest1234567",
+            "razorpay_key_secret": "e2e-secret",
+        },
+    )
     context, page = _new_page(browser_engine, viewport)
     errors = _attach_error_collectors(page)
     try:
