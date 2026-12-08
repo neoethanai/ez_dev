@@ -1,7 +1,7 @@
 from datetime import date, datetime, time
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.schemas.payment import PublicPaymentOptionsOut
 
@@ -188,6 +188,24 @@ class CheckInResponse(BaseModel):
     payment_status: str = "PAID"
 
 
+class BookingFollowUpUpdate(BaseModel):
+    """One-tap per-booking follow-up: set a day offset (3/5/7/14) or clear it."""
+
+    followup_days: int | None = None
+
+    @field_validator("followup_days")
+    @classmethod
+    def _validate_followup_days(cls, value: int | None) -> int | None:
+        if value is not None and value not in (3, 5, 7, 14):
+            raise ValueError("followup_days must be one of 3, 5, 7, 14")
+        return value
+
+
+class BookingFollowUpOut(BaseModel):
+    booking_id: int
+    followup_date: str | None = None
+
+
 class OwnerBookingOut(BaseModel):
     id: int
     booking_code: str
@@ -215,6 +233,7 @@ class OwnerBookingOut(BaseModel):
     refund_escalated_at: datetime | None = None
     refund_escalation_note: str | None = None
     checked_in_at: datetime | None = None
+    followup_date: str | None = None
     cancellation_reason: str | None = None
     cancelled_by: str | None = None
 

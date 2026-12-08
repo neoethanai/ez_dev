@@ -1,4 +1,6 @@
-﻿from collections.abc import AsyncGenerator
+﻿import asyncio
+import logging
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -19,7 +21,7 @@ from app.routers.slots import router as slots_router
 from app.routers.venues import api_v1_router as venues_api_v1_router
 from app.routers.venues import router as venues_router
 from app.routers.webhooks import router as webhooks_router
-from app.services import admin_service, auth_service, booking_service, pricing_service
+from app.services import admin_service, auth_service, booking_service, pricing_service, reminder_service
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 UPLOADS_DIR = uploads_root()
@@ -37,6 +39,25 @@ def no_store_html(path: Path) -> FileResponse:
     return FileResponse(path, media_type="text/html", headers=dict(NO_STORE_HEADERS))
 
 
+logger = logging.getLogger(__name__)
+
+
+def _run_reminder_cycle() -> None:
+    """Run one reminder sweep inside its own DB session."""
+    with database.SessionLocal() as db:
+        reminder_service.process_upcoming_reminders(db)
+
+
+async def _reminder_loop() -> None:
+    """Safely sweep upcoming bookings for reminders every 5 minutes."""
+    while True:
+        await asyncio.sleep(300)
+        try:
+            await asyncio.to_thread(_run_reminder_cycle)
+        except Exception:
+            logger.exception("Reminder worker cycle failed")
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
     # Never drop tables on restart: --reload must preserve owners, venues and bookings.
@@ -48,7 +69,15 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
         auth_service.normalize_existing_user_phones(db)
         pricing_service.seed_default_pricing_plan(db)
         admin_service.seed_admin_user(db)
-    yield
+    reminder_task = asyncio.create_task(_reminder_loop())
+    try:
+        yield
+    finally:
+        reminder_task.cancel()
+        try:
+            await reminder_task
+        except asyncio.CancelledError:
+            pass
 
 
 app = FastAPI(lifespan=lifespan)

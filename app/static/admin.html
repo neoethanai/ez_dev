@@ -152,6 +152,25 @@
       </div>
     </details>
 
+    <details id="reminder-section" class="order-6 mt-6 rounded-2xl border border-slate-200 bg-white shadow-sm">
+      <summary class="cursor-pointer px-5 py-4 text-sm font-bold text-slate-800">WhatsApp Reminder Settings</summary>
+      <div class="border-t border-slate-100 p-5">
+        <h2 class="text-lg font-bold">WhatsApp Reminder Settings</h2>
+        <p class="mt-1 text-xs text-slate-500">Automated pre-booking reminder lead time and template. Sent once per confirmed booking.</p>
+        <form id="reminder-form" class="mt-4 grid gap-3 sm:grid-cols-2">
+          <label class="text-sm font-medium">Reminder Lead Time (minutes)
+            <input name="reminder_lead_minutes" type="number" min="0" step="1" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5">
+            <span class="mt-1 block text-[11px] text-slate-400">180 = 3 hours. Set 0 to disable reminders.</span>
+          </label>
+          <label class="text-sm font-medium">WhatsApp Template Name
+            <input name="reminder_template_name" type="text" maxlength="100" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5">
+            <span class="mt-1 block text-[11px] text-slate-400">UTILITY template with 6 body parameters.</span>
+          </label>
+          <button type="submit" class="mt-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-semibold text-white hover:bg-emerald-700 sm:col-span-2">Save Reminder Settings</button>
+        </form>
+      </div>
+    </details>
+
     <details id="invoices-section" class="order-5 mt-6 rounded-2xl border border-slate-200 bg-white shadow-sm">
       <summary class="cursor-pointer px-5 py-4 text-sm font-bold text-slate-800">GST Invoices &amp; GSTR-1 <span id="invoices-section-count" class="ml-2 rounded-full bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-600">0 invoices</span></summary>
       <div id="invoices-panel" class="border-t border-slate-100 p-5">
@@ -314,6 +333,7 @@
       var supportBadge = document.getElementById('support-badge');
       var supportSummary = document.getElementById('support-summary');
       var supportRows = document.getElementById('support-rows');
+      var reminderForm = document.getElementById('reminder-form');
       var GST_STATES = [
         ['01', 'Jammu & Kashmir'], ['02', 'Himachal Pradesh'], ['03', 'Punjab'], ['04', 'Chandigarh'],
         ['05', 'Uttarakhand'], ['06', 'Delhi'], ['07', 'Rajasthan'], ['08', 'Uttar Pradesh'],
@@ -726,6 +746,16 @@
         }
       }
 
+      async function loadReminderSettings() {
+        try {
+          var data = await EZB.api('/api/v1/admin/settings');
+          reminderForm.elements['reminder_lead_minutes'].value = String(data.reminder_lead_minutes == null ? 180 : data.reminder_lead_minutes);
+          reminderForm.elements['reminder_template_name'].value = String(data.reminder_template_name || 'booking_reminder_3h');
+        } catch (error) {
+          EZB.toast(error.message);
+        }
+      }
+
       supportRows.addEventListener('click', async function (event) {
         var button = event.target.closest('[data-ticket]');
         if (!button) return;
@@ -765,6 +795,7 @@
           await loadInvoices();
           await loadRefundDisputes();
           await loadSupportTickets();
+          await loadReminderSettings();
         } catch (error) {
           EZB.toast(error.message);
         }
@@ -971,6 +1002,21 @@
           var result = await EZB.api('/admin/pricing', { method: 'POST', body: JSON.stringify(payload) });
           EZB.toast(result.message + ' (' + result.notified_owners + ' owners)', 'success');
           await load();
+        } catch (error) {
+          EZB.toast(error.message);
+        }
+      });
+
+      reminderForm.addEventListener('submit', async function (event) {
+        event.preventDefault();
+        var payload = {
+          reminder_lead_minutes: Number(reminderForm.elements['reminder_lead_minutes'].value || 0),
+          reminder_template_name: reminderForm.elements['reminder_template_name'].value.trim() || 'booking_reminder_3h',
+        };
+        try {
+          await EZB.api('/api/v1/admin/settings', { method: 'PATCH', body: JSON.stringify(payload) });
+          EZB.toast('Reminder settings saved.', 'success');
+          await loadReminderSettings();
         } catch (error) {
           EZB.toast(error.message);
         }

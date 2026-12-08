@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.security import normalize_phone
 from app.models.booking import Booking, RefundDispute
+from app.models.platform_setting import PlatformSetting
 from app.models.slot import Slot
 from app.models.user import User, utc_now
 from app.models.venue import AdminAuditLog, Facility, PlatformPricingPlan, SupportTicket, Venue
@@ -22,6 +23,8 @@ from app.schemas.admin import (
     FacilityStatusUpdate,
     ModerationOut,
     OwnerStatusUpdate,
+    ReminderSettingsOut,
+    ReminderSettingsUpdate,
     VenueStatusUpdate,
 )
 from app.schemas.venue import SupportTicketOut, SupportTicketUpdate
@@ -596,3 +599,54 @@ def update_support_ticket(
     venue = db.get(Venue, ticket.venue_id)
     owner = db.get(User, ticket.owner_id)
     return _admin_ticket_out(ticket, venue, owner)
+
+
+def get_platform_setting(db: Session, key: str, default: str) -> str:
+    """Read one Super-Admin editable platform setting, falling back to ``default``."""
+    row = db.execute(
+        select(PlatformSetting).where(PlatformSetting.key == key)
+    ).scalars().first()
+    return row.value if row is not None else default
+
+
+def set_platform_setting(db: Session, key: str, value: str) -> None:
+    """Upsert one Super-Admin editable platform setting."""
+    row = db.execute(
+        select(PlatformSetting).where(PlatformSetting.key == key)
+    ).scalars().first()
+    if row is None:
+        db.add(PlatformSetting(key=key, value=value))
+    else:
+        row.value = value
+        db.add(row)
+    db.commit()
+
+
+def get_reminder_settings(db: Session, admin: User) -> ReminderSettingsOut:
+    """Return the WhatsApp reminder lead time and template name."""
+    _require_admin(admin, "Only admins can view platform settings")
+    return ReminderSettingsOut(
+        reminder_lead_minutes=int(get_platform_setting(db, "reminder_lead_minutes", "180") or "180"),
+        reminder_template_name=get_platform_setting(
+            db, "reminder_template_name", "booking_reminder_3h"
+        ),
+    )
+
+
+def update_reminder_settings(
+    db: Session, admin: User, payload: ReminderSettingsUpdate
+) -> ReminderSettingsOut:
+    """Update the WhatsApp reminder lead time and/or template name."""
+    _require_admin(admin, "Only admins can update platform settings")
+    data = payload.model_dump(exclude_unset=True)
+    if "reminder_lead_minutes" in data:
+        set_platform_setting(db, "reminder_lead_minutes", str(data["reminder_lead_minutes"]))
+    if "reminder_template_name" in data:
+        name = (data["reminder_template_name"] or "").strip()
+        if not name:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Template name cannot be empty",
+            )
+        set_platform_setting(db, "reminder_template_name", name)
+    return get_reminder_settings(db, admin)

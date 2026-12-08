@@ -54,6 +54,9 @@ def ensure_schema(bind: Engine) -> None:
     _ensure_gateway_columns(bind)
     _ensure_checkout_payment_columns(bind)
     _ensure_booking_refund_columns(bind)
+    _ensure_booking_followup_column(bind)
+    _ensure_booking_reminder_column(bind)
+    _ensure_platform_settings(bind)
     _ensure_unique_phone_index(bind, inspector)
     _ensure_indexes(bind)
     _widen_participant_status(bind)
@@ -235,6 +238,39 @@ def _ensure_booking_refund_columns(bind: Engine) -> None:
         "ALTER TABLE bookings ADD COLUMN IF NOT EXISTS refunded_at TIMESTAMPTZ",
         "ALTER TABLE bookings ADD COLUMN IF NOT EXISTS refund_escalated_at TIMESTAMPTZ",
         "ALTER TABLE bookings ADD COLUMN IF NOT EXISTS refund_escalation_note VARCHAR(300)",
+    )
+    with bind.begin() as connection:
+        for statement in statements:
+            connection.execute(text(statement))
+
+
+def _ensure_booking_followup_column(bind: Engine) -> None:
+    """Add the per-booking scheduled follow-up date idempotently."""
+    with bind.begin() as connection:
+        connection.execute(
+            text("ALTER TABLE bookings ADD COLUMN IF NOT EXISTS followup_date VARCHAR(10)")
+        )
+
+
+def _ensure_booking_reminder_column(bind: Engine) -> None:
+    """Add the one-shot WhatsApp reminder timestamp idempotently."""
+    with bind.begin() as connection:
+        connection.execute(
+            text("ALTER TABLE bookings ADD COLUMN IF NOT EXISTS reminder_sent_at TIMESTAMPTZ")
+        )
+
+
+def _ensure_platform_settings(bind: Engine) -> None:
+    """Seed the default WhatsApp reminder settings without overwriting edits.
+
+    ``platform_settings`` is created by ``create_all`` above; these inserts are
+    idempotent so a Super-Admin edit is never reset on restart.
+    """
+    statements: tuple[str, ...] = (
+        "INSERT INTO platform_settings (key, value, updated_at) "
+        "VALUES ('reminder_lead_minutes', '180', now()) ON CONFLICT (key) DO NOTHING",
+        "INSERT INTO platform_settings (key, value, updated_at) "
+        "VALUES ('reminder_template_name', 'booking_reminder_3h', now()) ON CONFLICT (key) DO NOTHING",
     )
     with bind.begin() as connection:
         for statement in statements:

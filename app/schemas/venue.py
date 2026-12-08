@@ -34,13 +34,14 @@ VenuePhotos = Annotated[
 ]
 
 FollowUpTrigger = Literal[
-    "first_visit", "milestone_visit", "recall_due", "no_show_recovery"
+    "first_visit", "milestone_visit", "recall_due", "no_show_recovery", "scheduled_followup"
 ]
 FOLLOWUP_TRIGGER_KEYS: tuple[str, ...] = (
     "first_visit",
     "milestone_visit",
     "recall_due",
     "no_show_recovery",
+    "scheduled_followup",
 )
 FOLLOWUP_PLACEHOLDERS: tuple[str, ...] = ("name", "venue", "visits", "link")
 

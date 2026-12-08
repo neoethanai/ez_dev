@@ -197,6 +197,43 @@
       .ezb-sidebar { position: sticky; top: 0; height: 100vh; transform: none; flex: 0 0 16rem; width: 16rem; }
       .ezb-sidebar-overlay { display: none; }
     }
+    /* Daily Schedule: crisp 3-column grid so owners see the whole day at a glance. */
+    @media (min-width: 1024px) {
+      #slot-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 10px;
+      }
+      /* The collapsed "earlier passed slots" accordion spans the full grid width. */
+      #slot-grid > details { grid-column: 1 / -1; }
+    }
+    /* Thin, subtle scrollbar for the 30-day schedule strip (desktop polish). */
+    #schedule-date-strip {
+      scrollbar-width: thin;
+      scrollbar-color: #cbd5e1 transparent;
+    }
+    #schedule-date-strip::-webkit-scrollbar { height: 6px; }
+    #schedule-date-strip::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 9999px; }
+    #schedule-date-strip::-webkit-scrollbar-track { background: transparent; }
+    /* Fix #2: cap the workspace + Daily Schedule card to the content column width
+       (not 100vw) so the wide 30-day strip scrolls internally and Prev/Today/Next
+       stay inside the right edge of the card. */
+    main { min-width: 0; max-width: 100% !important; }
+    #slot-list-panel { min-width: 0; max-width: 100%; }
+    #schedule-date-strip { overflow-x: auto; max-width: 100%; }
+    /* Desktop workspace column: cap ultra-wide screens so cards stay crisp and proportional. */
+    @media (min-width: 1024px) {
+      main { width: 100%; max-width: 1160px !important; margin-left: auto; margin-right: auto; }
+    }
+    /* Floating "↑ Top" button (id=backToTopBtn). */
+    #backToTopBtn {
+      position: fixed; bottom: 20px; right: 20px; z-index: 2000; display: none;
+      align-items: center; justify-content: center; gap: .25rem;
+      border-radius: 999px; border: 1px solid #cbd5e1; background: #fff; color: #334155;
+      box-shadow: 0 8px 24px rgba(15,23,42,.18); padding: .55rem .95rem;
+      font-size: .75rem; font-weight: 800; cursor: pointer; line-height: 1;
+    }
+    #backToTopBtn:hover { background: #eef2ff; border-color: #6366f1; color: #4338ca; }
   </style>
 </head>
 <body class="min-h-screen bg-slate-50 font-sans text-slate-900 antialiased">
@@ -275,7 +312,7 @@
       <span>⚠️ Refund dispute needs action — Resolve Now</span>
       <span aria-hidden="true">→</span>
     </button>
-    <div class="ezb-owner-hero mb-3">
+    <div class="ezb-owner-hero mb-3 hidden">
       <p class="text-xs font-bold uppercase tracking-widest text-indigo-600">Owner / Staff Workspace</p>
       <h1 class="text-2xl font-bold tracking-tight">Owner / Staff Portal</h1>
       <p class="mt-1 text-xs text-slate-500">Owners and assigned counter staff sign in here with their mobile number.</p>
@@ -375,7 +412,12 @@
         </div>
         <button id="bulk-tools-toggle" type="button" class="mt-1.5 w-full min-w-0 max-w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-50" aria-expanded="false" aria-controls="bulk-tools-panel">⚙ Generate Slots &amp; Bulk Tools</button>
         <div id="bulk-tools-panel" class="hidden mt-2 border-t border-indigo-200 pt-2">
-          <div class="grid gap-4 lg:grid-cols-3">
+          <div id="bulk-tools-tabs" class="flex w-full min-w-0 gap-1.5 overflow-x-auto pb-1" role="tablist" aria-label="Bulk tools">
+            <button type="button" data-bulk-subtab="generate" role="tab" aria-selected="true" class="bulk-subtab-btn shrink-0 whitespace-nowrap rounded-full border border-indigo-600 bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white">Generate Slots</button>
+            <button type="button" data-bulk-subtab="price" role="tab" aria-selected="false" class="bulk-subtab-btn shrink-0 whitespace-nowrap rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-50">Peak / Offer Pricing</button>
+            <button type="button" data-bulk-subtab="block" role="tab" aria-selected="false" class="bulk-subtab-btn shrink-0 whitespace-nowrap rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-50">Holiday / Event Blocker</button>
+          </div>
+          <div data-bulk-subpanel="generate" class="mt-2">
             <form id="bulk-gen-form" class="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
               <h3 class="font-bold">Bulk Slot Generator</h3>
               <p class="text-xs text-slate-500">Facility: <span data-facility-label class="font-semibold text-slate-700">—</span></p>
@@ -402,7 +444,8 @@
               <input type="hidden" name="apply_to_category" value="0">
               <button type="submit" class="w-full rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700">Generate Slots</button>
             </form>
-
+          </div>
+          <div data-bulk-subpanel="price" class="mt-2 hidden">
             <form id="bulk-price-form" class="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
               <h3 class="font-bold">Bulk Vacation/Peak Price</h3>
               <p class="text-xs text-slate-500">Facility: <span data-facility-label class="font-semibold text-slate-700">—</span></p>
@@ -417,7 +460,8 @@
               <input type="hidden" name="apply_to_category" value="0">
               <button type="submit" class="w-full rounded-xl bg-amber-500 px-4 py-2.5 text-sm font-semibold text-white hover:bg-amber-600">Update Prices</button>
             </form>
-
+          </div>
+          <div data-bulk-subpanel="block" class="mt-2 hidden">
             <form id="block-range-form" class="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
               <h3 class="font-bold">Holiday / Closure Blocker</h3>
               <p class="text-xs text-slate-500">Facility: <span data-facility-label class="font-semibold text-slate-700">—</span></p>
@@ -435,14 +479,16 @@
       </div>
       <div id="slot-list-panel" class="box-border w-full max-w-full min-w-0 overflow-x-hidden rounded-2xl border border-slate-200/90 bg-white p-3 shadow-sm sm:p-4">
         <!-- 3-column daily schedule: category tabs + ‹/› day strip live at the top. -->
-        <div class="flex w-full max-w-full min-w-0 flex-wrap items-center justify-between gap-2">
+        <!-- min-h + visibility (not display:none) so the header never shifts height when past slots appear/disappear. -->
+        <div class="flex min-h-[34px] w-full max-w-full min-w-0 items-center justify-between gap-2">
           <h3 class="min-w-0 max-w-full whitespace-nowrap font-bold">Daily Schedule <span id="slot-date-label" class="text-sm font-normal text-slate-400"></span></h3>
-          <div class="ml-auto flex shrink-0 items-center gap-1.5">
-            <button id="schedule-prev-day" type="button" class="whitespace-nowrap rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50">‹ Prev</button>
-            <label for="slot-view-date" class="sr-only">Date</label>
-            <input id="slot-view-date" type="date" class="min-w-0 max-w-full rounded-lg border border-slate-300 px-2 py-2 text-sm">
-            <button id="schedule-next-day" type="button" class="whitespace-nowrap rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50">Next ›</button>
-          </div>
+          <button id="schedule-past-toggle" type="button" class="invisible pointer-events-none shrink-0 whitespace-nowrap rounded-full border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-600 hover:bg-slate-50">Show past (0)</button>
+        </div>
+        <div class="mt-1.5 flex w-full min-w-0 flex-nowrap items-center gap-1.5">
+          <button id="schedule-prev-day" type="button" class="shrink-0 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50">‹ Prev</button>
+          <label for="slot-view-date" class="sr-only">Date</label>
+          <input id="slot-view-date" type="date" class="min-w-0 max-w-full flex-1 rounded-lg border border-slate-300 px-2 py-2 text-sm" style="flex: 1;">
+          <button id="schedule-next-day" type="button" class="shrink-0 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50">Next ›</button>
         </div>
         <p class="mt-1 min-w-0 max-w-full break-words whitespace-normal text-xs text-slate-500">Upcoming &amp; active slots shown first; tap any slot to book, check in, or block.</p>
         <p id="slot-schedule-context" class="mt-1 hidden min-w-0 break-words text-xs font-semibold text-indigo-700"></p>
@@ -462,6 +508,7 @@
         <div class="flex w-full max-w-full min-w-0 flex-wrap items-center justify-between gap-2">
           <h3 class="min-w-0 max-w-full font-bold">Master Slot Matrix <span id="matrix-date-label" class="text-sm font-normal text-slate-400"></span></h3>
           <div class="flex min-w-0 max-w-full items-center gap-2">
+            <button id="matrix-past-toggle" type="button" class="invisible pointer-events-none shrink-0 whitespace-nowrap rounded-full border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-600 hover:bg-slate-50">Show past (0)</button>
             <label for="matrix-date" class="text-[11px] font-bold uppercase tracking-wide text-slate-500">Date</label>
             <input id="matrix-date" type="date" class="min-w-0 max-w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm">
           </div>
@@ -638,7 +685,7 @@
           <label class="text-xs font-semibold uppercase tracking-wide text-slate-500">Count (1–8)
             <input id="bulk-count" type="number" min="1" max="8" value="1" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-xs font-normal normal-case tracking-normal">
           </label>
-          <label class="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-slate-500"><input id="bulk-paid" type="checkbox" checked class="rounded border-slate-300"> Paid</label>
+          <label class="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-slate-500"><input id="bulk-paid" type="checkbox" class="rounded border-slate-300"> Paid</label>
           <label class="text-xs font-semibold uppercase tracking-wide text-slate-500">Price / slot (₹)
             <input id="bulk-price" type="number" min="0" step="0.01" value="0" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-xs font-normal normal-case tracking-normal">
           </label>
@@ -948,6 +995,7 @@
         </div>
         <div>
           <p class="text-xs font-bold uppercase tracking-wide text-slate-500">Available Times</p>
+          <button id="quick-past-toggle" type="button" class="mt-1 hidden text-[11px] font-bold text-indigo-600 hover:text-indigo-800">Show past slots (0)</button>
           <div id="quick-slot-pills" class="mt-1" role="group" aria-label="Available time slots">
             <p class="text-xs text-slate-500">Choose a unit and date.</p>
           </div>
@@ -990,7 +1038,7 @@
 
   <script>
   (function () {
-    var state = { venues: [], facilities: [], presets: [], selectedFacilityId: null, slotCategoryKey: '', slotAllCategory: false, bookings: [], bookingOffset: 0, bookingFilter: 'today', needsActionOnly: false, bookingSearch: '', bookingFacilityId: '', bookingStatusFilter: 'all', bookingTotal: 0, bookingsRequestSeq: 0, ledgerStartDate: '', ledgerEndDate: '', slotModal: null, isStaff: false, staffRole: null, pricingInfo: null, staffByVenue: {}, extraFacilityFeePaise: null, gstEnabled: false, gstRatePercent: 0, gstInclusive: false, assistedSetupFeePaise: null, assistedSetupFeeInr: null, supportWhatsappNumber: '', platformNotice: '', followupVenueId: null, followups: null, seenBookingIds: Object.create(null), syncInFlight: false, quotaError: null, scheduleAlerts: [], scheduleAlertsHidden: false, scheduleAlertsShowAll: false, scheduleOverview: null, scheduleHistoryLogs: [], scheduleHistoryShowAll: false, scheduleHistoryFilter: 'all', quotaUnlockOrder: null, supportTickets: [], selectedVenueId: null, activeVenueCategory: '', quickSlotIds: [], scheduleView: 'list', matrixSlots: [], matrixBookings: [], dailyRows: [] };
+    var state = { venues: [], facilities: [], presets: [], selectedFacilityId: null, slotCategoryKey: '', slotAllCategory: false, bookings: [], bookingOffset: 0, bookingFilter: 'today', needsActionOnly: false, bookingSearch: '', bookingFacilityId: '', bookingStatusFilter: 'all', bookingTotal: 0, bookingsRequestSeq: 0, ledgerStartDate: '', ledgerEndDate: '', slotModal: null, isStaff: false, staffRole: null, pricingInfo: null, staffByVenue: {}, extraFacilityFeePaise: null, gstEnabled: false, gstRatePercent: 0, gstInclusive: false, assistedSetupFeePaise: null, assistedSetupFeeInr: null, supportWhatsappNumber: '', platformNotice: '', followupVenueId: null, followups: null, seenBookingIds: Object.create(null), syncInFlight: false, quotaError: null, scheduleAlerts: [], scheduleAlertsHidden: false, scheduleAlertsShowAll: false, scheduleOverview: null, scheduleHistoryLogs: [], scheduleHistoryShowAll: false, scheduleHistoryFilter: 'all', quotaUnlockOrder: null, supportTickets: [], selectedVenueId: null, activeVenueCategory: '', quickSlotIds: [], quickShowPast: false, showPastSlots: false, scheduleView: 'list', matrixSlots: [], matrixBookings: [], dailyRows: [] };
     var NOTICE_DISMISS_KEY = 'ezzibook_platform_notice_dismissed';
     var QUOTA_UTR_PATTERN = /^[A-Za-z0-9]{12,35}$/;
     // Keep this identical to WALK_IN_ROUTE in app/routers/owner.py (plus the router prefix).
@@ -1154,6 +1202,9 @@
       return part('hour') + ':' + part('minute') + ':' + part('second');
     }
 
+    function currentIstHHMM() { return istClockTime().slice(0, 5); }
+    function slotEndIsPast(endTime) { return String(endTime || '').slice(0, 5) <= currentIstHHMM(); }
+
     function markSynced() {
       $('live-sync-badge').textContent = 'Live • Updated ' + istClockTime();
     }
@@ -1308,8 +1359,8 @@
       var extra = groups.length > 1 ? ' + ' + (groups.length - 1) + ' more' : '';
       var buttonText = a.coverage_end ? 'Extend +30d →' : 'Generate +30d →';
       box.innerHTML =
-        '<p class="min-w-0 flex-1 truncate font-bold ' + cls.text + '" title="' + esc(lead.label + ' · ' + detail + ' — ' + venueName(lead.venueId)) + '">' +
-          '⚠ ' + esc(lead.label) + ' <span class="font-semibold opacity-80">(' + lead.units + ' unit' + (lead.units === 1 ? '' : 's') + ' · ' + esc(detail) + ')</span>' + esc(extra) +
+        '<p class="min-w-0 flex-1 truncate font-bold ' + cls.text + '" title="' + esc(venueName(lead.venueId) + ' · ' + lead.label + ' — ' + lead.units + ' unit' + (lead.units === 1 ? '' : 's') + ' · ' + detail) + '">' +
+          '⚠️ ' + esc(venueName(lead.venueId)) + ' · ' + esc(lead.label) + ' <span class="font-semibold opacity-80">(' + esc(detail) + ')</span>' + esc(extra) +
         '</p>' +
         '<div class="flex shrink-0 items-center gap-1.5">' +
           '<button type="button" data-extend-alert="' + esc(String(a.facility_id)) + '" data-coverage-end="' + esc(a.coverage_end || '') +
@@ -1324,8 +1375,10 @@
       if (!fid) return;
       var days = Number(extendDays || 30);
       state.selectedFacilityId = fid;
-      // Alert jumps target a concrete unit; a previously selected "All <Category>" mode must not leak.
+      // Alert jumps target a concrete unit; a previously selected "All <Category>" mode
+      // or category filter must not leak or narrow the full facility dropdown.
       state.slotAllCategory = false;
+      state.slotCategoryKey = '';
       // The workspace is single-venue: follow the alert's venue so the unit stays in scope.
       var jumpFacility = state.facilities.find(function(f){ return f.id === fid; });
       var jumpVenueId = jumpFacility ? Number(jumpFacility.venue_id || (jumpFacility._venue && jumpFacility._venue.id)) : 0;
@@ -1345,8 +1398,16 @@
         form.querySelector('[name="start_date"]').value = start;
         form.querySelector('[name="end_date"]').value = end;
         form.querySelector('[name="start_date"]').dispatchEvent(new Event('change'));
-        form.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }
+      // Expand the Bulk Tools panel so the pre-filled +30d generator is ready in one click.
+      var panel = $('bulk-tools-panel');
+      if (panel) {
+        panel.classList.remove('hidden');
+        var toggle = $('bulk-tools-toggle');
+        if (toggle) toggle.setAttribute('aria-expanded', 'true');
+      }
+      setBulkSubtab('generate');
+      if (form) form.scrollIntoView({ behavior: 'smooth', block: 'center' });
       $('slot-view-date').value = start;
       loadSlots();
       loadScheduleOverview();
@@ -1982,6 +2043,26 @@
       else if (pendingAtVenue) statusPill = '<span class="shrink-0 whitespace-nowrap rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-800">COLLECT ' + money(b.amount_paise || 0) + '</span>';
       else if (paid) statusPill = '<span class="shrink-0 whitespace-nowrap rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-black text-emerald-700">PAID</span>';
       else statusPill = '<span class="shrink-0 whitespace-nowrap rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-black text-amber-700">' + esc(payLabel) + '</span>';
+      // 1-tap per-booking follow-up, shown only on checked-in cards so the desk
+      // height and layout stay exactly as before for every other state.
+      var followUpControl = '';
+      if (checkedIn) {
+        if (b.followup_date) {
+          followUpControl = '<span class="inline-flex items-center gap-1 whitespace-nowrap">' +
+            '<span class="text-[10px] font-semibold text-indigo-700">Follow-up: ' + esc(b.followup_date) + '</span>' +
+            '<button type="button" data-action="followup-clear" data-id="' + b.id + '" aria-label="Clear follow-up" class="grid h-4 w-4 place-items-center rounded-full bg-slate-100 text-[10px] font-black leading-none text-slate-500 hover:bg-rose-100 hover:text-rose-700">×</button>' +
+          '</span>';
+        } else {
+          followUpControl = '<span class="inline-flex items-center gap-1 whitespace-nowrap">' +
+            '<button type="button" data-action="followup-toggle" data-id="' + b.id + '" class="text-[10px] font-semibold text-indigo-600 underline hover:text-indigo-800">+ Follow-up</button>' +
+            '<span data-followup-picker="' + b.id + '" class="hidden inline-flex items-center gap-0.5">' +
+              [3, 5, 7, 14].map(function(d){
+                return '<button type="button" data-action="followup-set" data-id="' + b.id + '" data-days="' + d + '" class="rounded-full border border-indigo-200 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700 hover:bg-indigo-50">' + d + 'd</button>';
+              }).join('') +
+            '</span>' +
+          '</span>';
+        }
+      }
       var timeLine = EZB.timeShort(b.start_time) + ' – ' + EZB.timeShort(b.end_time) + ' · ' +
         (b.facility_name || ('Facility #' + b.facility_id));
       var primaryAction = '';
@@ -2026,7 +2107,7 @@
       return '<div data-booking-card="' + b.id + '" class="min-w-0 cursor-pointer rounded-xl border px-3 py-2.5 ' + (claimed ? 'border-emerald-300 bg-emerald-50/60 ring-2 ring-emerald-200' : 'border-slate-100 bg-white') + '">' +
         '<div class="flex items-center justify-between gap-2">' +
           '<p class="min-w-0 flex-1 truncate text-[13px] font-extrabold leading-tight text-slate-900">' + esc(timeLine) + '</p>' +
-          statusPill +
+          '<span class="flex shrink-0 items-center gap-1">' + statusPill + followUpControl + '</span>' +
         '</div>' +
         '<div class="mt-1.5 flex items-center justify-between gap-2">' +
           '<p class="min-w-0 flex-1 truncate text-[13px] font-semibold leading-tight text-slate-600">' + esc(b.customer_name || 'Guest') +
@@ -2284,6 +2365,11 @@
       if (copyBtn) { await copyTextValue(copyBtn.dataset.copy, 'Refund UPI'); return; }
       var btn = e.target.closest('[data-action]'); if(!btn) return;
       var id = btn.dataset.id; var action = btn.dataset.action;
+      if (action === 'followup-toggle') {
+        var picker = document.querySelector('[data-followup-picker="' + id + '"]');
+        if (picker) picker.classList.toggle('hidden');
+        return;
+      }
       try {
         if (action === 'approve-payment' || action === 'reject-payment') {
           var approved = action === 'approve-payment';
@@ -2313,6 +2399,12 @@
             autoRazorpay = confirm('Issue Razorpay auto-refund for this payment? Click OK for auto refund, Cancel to record manual UTR only.');
           }
           await EZB.api('/api/v1/owner/bookings/' + id + '/mark-refunded', { method:'POST', body: JSON.stringify({ refund_reference: reference, auto_razorpay_refund: autoRazorpay }) });
+        }
+        else if (action === 'followup-set') {
+          await EZB.api('/api/v1/bookings/' + id + '/followup', { method:'PATCH', body: JSON.stringify({ followup_days: Number(btn.dataset.days) }) });
+        }
+        else if (action === 'followup-clear') {
+          await EZB.api('/api/v1/bookings/' + id + '/followup', { method:'PATCH', body: JSON.stringify({ followup_days: null }) });
         }
         EZB.toast('Updated.', 'success');
         loadBookings(true);
@@ -2871,11 +2963,14 @@
       var sel = $('slot-category');
       if (sel) sel.value = key || '';
       state.slotCategoryKey = key || '';
-      // A chosen category defaults to managing the whole category when it has units to group.
-      state.slotAllCategory = !!state.slotCategoryKey && visibleSlotFacilities().length >= 2;
+      // Never auto-select "All <Category>": keep the current unit when it already
+      // belongs to this category, otherwise fall back to the first individual unit.
+      state.slotAllCategory = false;
       clearCategoryApplyFlags();
-      // Let ensureFacilitySelect() choose the first unit (or "All <Category>").
-      state.selectedFacilityId = null;
+      var cur = state.facilities.find(function(f){ return f.id === state.selectedFacilityId; });
+      if (!(key && cur && facilityCategoryKey(cur) === key)) {
+        state.selectedFacilityId = null;
+      }
       ensureFacilitySelect();
       renderCategoryTabBar();
       loadSlots();
@@ -2923,9 +3018,12 @@
       renderSlotCategoryFilter();
       renderCategoryTabBar();
       var visible = visibleSlotFacilities();
+      // Build the dropdown from the full facility list (every venue, every unit) so a
+      // jump never strips other venues/facilities out of the <select>.
+      var allFacilities = state.facilities.slice();
       var groups = [];
       var byKey = Object.create(null);
-      visible.forEach(function(f){
+      allFacilities.forEach(function(f){
         var groupKey = facilityVenueName(f) + '\u0000' + facilityCategoryKey(f);
         if (!byKey[groupKey]) {
           var group = { venue: facilityVenueName(f), category: facilityCategoryLabel(f), items: [] };
@@ -2942,14 +3040,14 @@
           return String(a.name || '').localeCompare(String(b.name || ''), undefined, { numeric: true });
         });
       });
-      var primary = groups.length ? groups[0].items[0] : null;
+      var primary = visible.length ? visible[0] : (allFacilities.length ? allFacilities[0] : null);
       var canManageCategory = !!state.slotCategoryKey && visible.length >= 2 && !!primary;
       if (!canManageCategory) state.slotAllCategory = false;
       if (wasAll && !state.slotAllCategory) clearCategoryApplyFlags();
       if (state.slotAllCategory) {
         current = primary.id;
-      } else if (!visible.some(function(f){ return f.id === current; })) {
-        current = visible.length ? visible[0].id : null;
+      } else if (!allFacilities.some(function(f){ return f.id === current; })) {
+        current = allFacilities.length ? allFacilities[0].id : null;
       }
       var options = groups.map(function(group){
         return '<optgroup label="' + esc(group.venue + ' — ' + group.category) + '">' +
@@ -2959,7 +3057,7 @@
       var allOption = canManageCategory
         ? '<option value="all">All ' + esc(facilityCategoryLabel(primary)) + ' (' + visible.length + ' units)</option>'
         : '';
-      sel.innerHTML = (canManageCategory ? '' : '<option value="">Select facility</option>') + allOption + options;
+      sel.innerHTML = '<option value="">Select facility</option>' + allOption + options;
       sel.value = state.slotAllCategory ? 'all' : (current ? String(current) : '');
       state.selectedFacilityId = state.slotAllCategory ? primary.id : (Number(sel.value) || null);
       sel.onchange = function(){
@@ -3864,12 +3962,14 @@
     });
 
     function syncBulkPaidToggle() {
-      var paid = $('bulk-paid').checked;
-      var price = $('bulk-price');
-      price.disabled = !paid;
-      if (!paid) price.value = '0';
+      if (!$('bulk-paid').checked) $('bulk-price').value = '0';
+    }
+    function syncBulkPaidFromPrice() {
+      $('bulk-paid').checked = Number($('bulk-price').value) > 0;
     }
     $('bulk-paid').addEventListener('change', syncBulkPaidToggle);
+    $('bulk-price').addEventListener('input', syncBulkPaidFromPrice);
+    $('bulk-price').addEventListener('change', syncBulkPaidFromPrice);
     syncBulkPaidToggle();
 
     $('bulk-venue').addEventListener('change', function(){ renderBulkCategories(true); });
@@ -4342,7 +4442,21 @@
 
     // Playo-partner daily schedule: one clean card per time row — bold time + unit
     // names on the left, crisp status pill + compact + Book / Block on the right.
-    // For Today, upcoming/active rows come first and passed rows collapse at the end.
+    // For Today, already-ended slots hide by default; the header pill reveals them.
+    function setPastToggle(id, pastCount) {
+      var el = $(id);
+      if (!el) return;
+      // Keep the pill in layout (visibility, not display) so the header row height
+      // never jumps when navigating between today and future dates.
+      if (pastCount > 0) {
+        el.classList.remove('invisible', 'pointer-events-none');
+        el.classList.add('visible', 'pointer-events-auto');
+        el.textContent = state.showPastSlots ? 'Hide past' : 'Show past (' + pastCount + ')';
+      } else {
+        el.classList.remove('visible', 'pointer-events-auto');
+        el.classList.add('invisible', 'pointer-events-none');
+      }
+    }
     function renderSlotGrid(slots) {
       var wrap = $('slot-grid');
       var idx = matrixBookingIndex();
@@ -4359,6 +4473,7 @@
       });
       if (!rows.length) {
         state.dailyRows = [];
+        setPastToggle('schedule-past-toggle', 0);
         wrap.innerHTML = '<div class="col-span-full rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">No slots for this date.</div>';
         return;
       }
@@ -4368,20 +4483,18 @@
         row.blockedCount = row.units.filter(function(u){ return u.kind === 'blocked'; }).length;
         row.availableCount = row.units.filter(function(u){ return u.kind === 'available'; }).length;
         row.occupiedCount = row.bookedCount + row.blockedCount;
-        var startTs = Date.parse(date + 'T' + row.start + ':00+05:30');
-        row.passed = Number.isFinite(startTs) && startTs < istNowTimestamp();
+        row.passed = slotEndIsPast(row.end);
         row.label = row.start + ' – ' + row.end;
       });
-      // Today view: bookable/booked-now rows first so the owner lands on live slots
-      // immediately; earlier passed rows collapse into a tidy summary at the bottom.
-      var primary = rows;
-      var passedRows = [];
-      if (date === istToday() && rows.some(function(r){ return r.passed; }) && rows.some(function(r){ return !r.passed; })) {
-        primary = rows.filter(function(r){ return !r.passed; });
-        passedRows = rows.filter(function(r){ return r.passed; });
-      }
+      // Today view: hide already-ended slots by default so the owner lands on live
+      // slots immediately; the header pill reveals earlier rows when needed.
+      var isToday = date === istToday();
+      var pastRows = rows.filter(function(r){ return r.passed; });
+      var activeRows = rows.filter(function(r){ return !r.passed; });
+      var showPast = state.showPastSlots === true;
       // state.dailyRows must keep the exact render order so data-day-row indices match.
-      state.dailyRows = primary.concat(passedRows);
+      state.dailyRows = isToday ? (showPast ? activeRows.concat(pastRows) : activeRows) : rows;
+      setPastToggle('schedule-past-toggle', isToday ? pastRows.length : 0);
       function slotCard(row, i) {
         var unitNames = row.units.map(function(u){
           var fac = state.facilities.find(function(f){ return String(f.id) === String(u.slot.facility_id); });
@@ -4412,15 +4525,9 @@
           '</div>' +
         '</div>';
       }
-      var html = primary.map(function(row, i){ return slotCard(row, i); }).join('');
-      if (passedRows.length) {
-        html += '<details class="box-border w-full max-w-full min-w-0 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">' +
-          '<summary class="cursor-pointer text-xs font-bold text-slate-500">Show earlier passed slots (' + passedRows.length + ')</summary>' +
-          '<div class="mt-2 flex min-w-0 max-w-full flex-col gap-2">' +
-            passedRows.map(function(row, j){ return slotCard(row, primary.length + j); }).join('') +
-          '</div>' +
-        '</details>';
-      }
+      var html = state.dailyRows.length
+        ? state.dailyRows.map(function(row, i){ return slotCard(row, i); }).join('')
+        : '<div class="col-span-full rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">No upcoming slots left today — use "Show past" to review earlier slots.</div>';
       wrap.innerHTML = html;
     }
 
@@ -4529,8 +4636,9 @@
     var matrixRequestSeq = 0;
 
     // Columns = units of the selected Category, narrowed to the global Venue pick (cap 12).
+    // A specific unit selection (not "All <Category>") shows only that unit — never sibling units.
     function scheduleMatrixUnits() {
-      var units = visibleSlotFacilities();
+      var units = state.slotAllCategory ? visibleSlotFacilities() : (scheduleFacility() ? [scheduleFacility()] : []);
       if (state.selectedVenueId) {
         var scoped = units.filter(function(f){
           return String(f.venue_id || (f._venue && f._venue.id) || '') === String(state.selectedVenueId);
@@ -4628,7 +4736,17 @@
       });
       var rowKeys = Object.keys(rows).sort();
       if (!rowKeys.length) {
+        setPastToggle('matrix-past-toggle', 0);
         wrap.innerHTML = '<p class="py-6 text-center text-sm text-slate-500">No slots generated for ' + esc(date) + ' — use the Bulk Slot Generator above.</p>';
+        return;
+      }
+      var isToday = date === istToday();
+      var activeKeys = rowKeys.filter(function(rk){ return !slotEndIsPast(rk.split('|')[1]); });
+      var pastCount = rowKeys.length - activeKeys.length;
+      setPastToggle('matrix-past-toggle', isToday ? pastCount : 0);
+      var visibleKeys = (isToday && state.showPastSlots !== true) ? activeKeys : rowKeys;
+      if (!visibleKeys.length) {
+        wrap.innerHTML = '<p class="py-6 text-center text-sm text-slate-500">No upcoming slots left today — use "Show past" to review earlier slots.</p>';
         return;
       }
       var head = '<tr><th class="sticky left-0 z-10 border border-slate-200 bg-white px-2 py-2 text-left text-[10px] font-bold uppercase tracking-wide text-slate-500">Time</th>' +
@@ -4637,7 +4755,7 @@
             '<span class="block truncate text-[11px] font-bold text-slate-700">' + esc(f.name || 'Unit') + '</span>' +
             '<span class="block truncate text-[9px] font-semibold text-slate-400">' + esc(facilityCategoryLabel(f)) + '</span></th>';
         }).join('') + '</tr>';
-      var body = rowKeys.map(function(rk){
+      var body = visibleKeys.map(function(rk){
         var parts = rk.split('|');
         var cells = units.map(function(f){
           var slot = slotAt[String(f.id) + '|' + parts[0] + '|' + parts[1]];
@@ -4666,6 +4784,7 @@
       var units = scheduleMatrixUnits();
       if (!units.length) {
         state.matrixSlots = [];
+        setPastToggle('matrix-past-toggle', 0);
         wrap.innerHTML = '<p class="py-6 text-center text-sm text-slate-500">No units for this venue / category yet — add units under Venues &amp; Setup.</p>';
         return;
       }
@@ -4705,9 +4824,21 @@
       }
       sel.value = String(facilityId);
       $('quick-date').value = date || ($('slot-view-date').value || istToday());
+      // Matrix/daily cells can pre-fill a back-dated slot — the min guard now stays locked
+      // to today's IST date, so the value is clamped forward instead of lifting the guard.
+      lockQuickDateMinToToday();
       await loadQuickSlots();
       var idStr = String(slotId);
       var pill = document.querySelector('#quick-slot-pills [data-quick-slot="' + idStr + '"]');
+      if (!pill) {
+        // A hidden past slot (end already passed today) may be the target — reveal it.
+        var qToggle = $('quick-past-toggle');
+        if (qToggle && !qToggle.classList.contains('hidden')) {
+          state.quickShowPast = true;
+          await loadQuickSlots();
+          pill = document.querySelector('#quick-slot-pills [data-quick-slot="' + idStr + '"]');
+        }
+      }
       if (!pill) {
         state.quickSlotIds = [];
         EZB.toast('That slot is no longer open — availability refreshed.');
@@ -4717,7 +4848,6 @@
       state.quickSlotIds = [idStr];
       pill.setAttribute('aria-pressed', 'true');
       showQuickStep(2);
-      $('quick-name').focus();
     }
 
     function findMatrixBooking(id) {
@@ -4798,6 +4928,34 @@
         applyScheduleView();
         loadSlots();
       });
+    });
+    $('schedule-past-toggle').addEventListener('click', function(){
+      state.showPastSlots = !state.showPastSlots;
+      loadSlots();
+    });
+    $('matrix-past-toggle').addEventListener('click', function(){
+      state.showPastSlots = !state.showPastSlots;
+      loadSlots();
+    });
+
+    function setBulkSubtab(name) {
+      document.querySelectorAll('[data-bulk-subtab]').forEach(function(btn){
+        var on = btn.dataset.bulkSubtab === name;
+        btn.setAttribute('aria-selected', String(on));
+        btn.classList.toggle('border-indigo-600', on);
+        btn.classList.toggle('bg-indigo-600', on);
+        btn.classList.toggle('text-white', on);
+        btn.classList.toggle('border-slate-200', !on);
+        btn.classList.toggle('bg-white', !on);
+        btn.classList.toggle('text-slate-600', !on);
+        btn.classList.toggle('hover:bg-slate-50', !on);
+      });
+      document.querySelectorAll('[data-bulk-subpanel]').forEach(function(p){
+        p.classList.toggle('hidden', p.dataset.bulkSubpanel !== name);
+      });
+    }
+    document.querySelectorAll('[data-bulk-subtab]').forEach(function(btn){
+      btn.addEventListener('click', function(){ setBulkSubtab(this.dataset.bulkSubtab); });
     });
 
     $('bulk-tools-toggle').addEventListener('click', function(){
@@ -4953,7 +5111,8 @@
     // ---------- FOLLOW-UPS ----------
     var FOLLOWUP_LABELS = {
       first_visit: 'First Visit', milestone_visit: 'Milestone Visit',
-      recall_due: 'Recall Due', no_show_recovery: 'No-Show Recovery'
+      recall_due: 'Recall Due', no_show_recovery: 'No-Show Recovery',
+      scheduled_followup: 'Scheduled Follow-Up'
     };
 
     async function ensureFollowupVenueSelector() {
@@ -5318,37 +5477,39 @@
     // earlier passed slots collapse into a <details> block underneath.
     function renderQuickPills(slots) {
       var box = $('quick-slot-pills');
+      var toggle = $('quick-past-toggle');
       state.quickSlotIds = [];
       var available = (slots || []).filter(function(s){ return s.status === 'available'; });
       if (!available.length) {
+        if (toggle) toggle.classList.add('hidden');
         box.innerHTML = '<p class="text-xs text-slate-500">No available slots on this date. Try another date.</p>';
         return;
       }
       var date = $('quick-date').value || istToday();
       if (date !== istToday()) {
+        if (toggle) toggle.classList.add('hidden');
         box.innerHTML = available.map(quickSlotPill).join('');
         return;
       }
-      var now = istNowTimestamp();
+      // Today: hide slots whose end_time has already passed so the desk lands on
+      // the current/next slot; a compact link reveals the rest for late walk-ins.
       var passed = [];
       var upcoming = [];
       available.forEach(function(s){
-        var start = String(s.start_time || '').slice(0, 8);
-        if (start.length === 5) start += ':00';
-        var startedAt = Date.parse(date + 'T' + start + '+05:30');
-        if (s.is_passed === true || (Number.isFinite(startedAt) && startedAt < now)) passed.push(s);
-        else upcoming.push(s);
+        if (slotEndIsPast(s.end_time)) passed.push(s); else upcoming.push(s);
       });
-      var html = upcoming.length
-        ? upcoming.map(quickSlotPill).join('')
-        : '<p class="text-xs text-slate-500" style="grid-column:1/-1">No upcoming times left today — earlier passed slots are below.</p>';
-      if (passed.length) {
-        html += '<details style="grid-column:1/-1" class="mt-1 rounded-lg border border-slate-200 bg-slate-50">' +
-          '<summary class="cursor-pointer px-3 py-2 text-xs font-bold text-slate-500">Show earlier passed slots (' + passed.length + ')</summary>' +
-          '<div class="grid grid-cols-2 gap-1.5 border-t border-slate-200 p-2">' + passed.map(quickSlotPill).join('') + '</div>' +
-        '</details>';
+      if (toggle) {
+        if (passed.length) {
+          toggle.classList.remove('hidden');
+          toggle.textContent = state.quickShowPast ? 'Hide past slots' : 'Show past slots (' + passed.length + ')';
+        } else {
+          toggle.classList.add('hidden');
+        }
       }
-      box.innerHTML = html;
+      var visible = state.quickShowPast ? available : upcoming;
+      box.innerHTML = visible.length
+        ? visible.map(quickSlotPill).join('')
+        : '<p class="text-xs text-slate-500" style="grid-column:1/-1">No upcoming times left today — use "Show past slots" to log a late walk-in.</p>';
     }
 
     async function loadQuickSlots() {
@@ -5373,6 +5534,12 @@
       $('quick-step-1-badge').classList.toggle('is-active', !isTwo);
       $('quick-step-2-badge').classList.toggle('is-active', isTwo);
       if (!isTwo) return;
+      // Smooth step-2 transition: reset the sheet to the top, and only auto-focus
+      // CUSTOMER NAME on desktop — on mobile it pops the virtual keyboard and
+      // shifts/wobbles the bottom sheet mid-transition.
+      var scroller = $('quick-action-form');
+      if (scroller) scroller.scrollTop = 0;
+      if (window.innerWidth > 768) { $('quick-name').focus(); }
       var unit = state.facilities.filter(function(f){
         return String(f.id) === String($('quick-facility').value);
       })[0] || {};
@@ -5388,9 +5555,23 @@
       ].filter(Boolean).join(' · ');
     }
 
+    // Back-dated selection guard: the Walk-In date input's min stays strictly locked to
+    // today's IST date — the "Allow past dates" override is gone. Earlier time slots for
+    // today are revealed only via the "Show past slots (N)" link. Returns true if the
+    // current value had to be clamped forward to today.
+    function lockQuickDateMinToToday() {
+      var input = $('quick-date');
+      var today = istToday();
+      input.min = today;
+      if (input.value && String(input.value) < today) { input.value = today; return true; }
+      return false;
+    }
+
     async function openQuickAction() {
+      state.quickShowPast = false;
       if (!state.facilities.length && !state.isStaff) { try { await loadVenues(); } catch (err) {} }
       populateQuickFacilities();
+      lockQuickDateMinToToday();
       $('quick-date').value = $('quick-date').value || istToday();
       $('quick-action-overlay').classList.remove('hidden');
       $('quick-action-panel').classList.add('is-open');
@@ -5424,7 +5605,14 @@
     $('quick-action-close').addEventListener('click', closeQuickAction);
     $('quick-action-overlay').addEventListener('click', closeQuickAction);
     $('quick-facility').addEventListener('change', loadQuickSlots);
-    $('quick-date').addEventListener('change', loadQuickSlots);
+    $('quick-date').addEventListener('change', function(){
+      state.quickShowPast = false;
+      loadQuickSlots();
+    });
+    $('quick-past-toggle').addEventListener('click', function(){
+      state.quickShowPast = !state.quickShowPast;
+      loadQuickSlots();
+    });
 
     // Returning-guest auto-fill from the venue's loaded bookings/customers.
     function quickFacilityVenueId() {
@@ -5469,7 +5657,6 @@
     $('quick-next').addEventListener('click', function(){
       if (!state.quickSlotIds.length) { EZB.toast('Pick at least one time slot.'); return; }
       showQuickStep(2);
-      $('quick-name').focus();
     });
     $('quick-back').addEventListener('click', function(){ showQuickStep(1); });
 
@@ -5596,6 +5783,54 @@
         });
       });
     }
+  })();
+  </script>
+  <button id="backToTopBtn" type="button" aria-label="Back to top">↑ Top</button>
+  <script>
+  (function () {
+    var btn = document.getElementById('backToTopBtn');
+    if (!btn) return;
+
+    // The active open modal's scrollable surface (Walk-In/Block panel body or
+    // the venue-edit modal body).
+    function openModalScroller() {
+      var panel = document.getElementById('quick-action-panel');
+      if (panel && panel.classList.contains('is-open')) {
+        return document.getElementById('quick-action-form');
+      }
+      var venue = document.getElementById('venue-edit-modal');
+      if (venue && !venue.classList.contains('hidden')) {
+        return venue.querySelector('.overflow-y-auto');
+      }
+      return null;
+    }
+
+    function update() {
+      var scroller = openModalScroller();
+      var modalScrolled = scroller ? scroller.scrollTop > 180 : false;
+      btn.style.display = (window.scrollY > 240 || modalScrolled) ? 'flex' : 'none';
+    }
+
+    window.addEventListener('scroll', update, { passive: true });
+
+    var quickForm = document.getElementById('quick-action-form');
+    if (quickForm) quickForm.addEventListener('scroll', update, { passive: true });
+
+    var venueModal = document.getElementById('venue-edit-modal');
+    if (venueModal) {
+      var venueBody = venueModal.querySelector('.overflow-y-auto');
+      if (venueBody) venueBody.addEventListener('scroll', update, { passive: true });
+    }
+
+    btn.addEventListener('click', function () {
+      var scroller = openModalScroller();
+      if (scroller && scroller.scrollTop > 0) {
+        scroller.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+
+    update();
   })();
   </script>
 </body>

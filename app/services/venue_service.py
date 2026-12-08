@@ -135,6 +135,10 @@ DEFAULT_FOLLOWUP_TEMPLATES: dict[str, str] = {
         "Hi {name}, we missed you at {venue}. {visits} so far — "
         "book your next slot here: {link}"
     ),
+    "scheduled_followup": (
+        "Hi {name}, thanks for visiting {venue}! This is your scheduled follow-up. "
+        "Book your next slot here: {link}"
+    ),
 }
 _FOLLOWUP_PLACEHOLDER_PATTERN = re.compile(r"\{(name|venue|visits|link)\}")
 CONTACT_PHONE_CHANGE_COOLDOWN_DAYS = 15
@@ -650,6 +654,48 @@ def _trade_name_matches_owner(trade_name: str, venue: Venue, owner: User) -> boo
     return bool(trade_words & candidates)
 
 
+def _venue_has_active_facilities(db: Session, venue_id: int) -> bool:
+    """True when the venue has at least one active facility."""
+    return (
+        db.scalar(
+            select(Facility.id)
+            .where(Facility.venue_id == venue_id, Facility.is_active.is_(True))
+            .limit(1)
+        )
+        is not None
+    )
+
+
+def _venue_has_paid_facilities(db: Session, venue_id: int) -> bool:
+    """True when the venue has any active facility with online per-slot pricing."""
+    return (
+        db.scalar(
+            select(Facility.id)
+            .where(
+                Facility.venue_id == venue_id,
+                Facility.is_active.is_(True),
+                Facility.price_per_slot_paise > 0,
+            )
+            .limit(1)
+        )
+        is not None
+    )
+
+
+def _refresh_free_only_verification(db: Session, venue: Venue) -> None:
+    """Auto-verify venues whose active units are all free (pay-at-clinic).
+
+    Flushes pending facility writes first so the check sees this request's changes
+    even though the session is configured with autoflush disabled. Venues with any
+    paid online unit keep the strict GSTIN/Udyam + gateway verification path.
+    """
+    db.flush()
+    if _venue_has_active_facilities(db, venue.id) and not _venue_has_paid_facilities(
+        db, venue.id
+    ):
+        venue.is_verified = True
+
+
 def _apply_verification_details(db: Session, venue: Venue, owner: User) -> None:
     """Zero-waste two-gate self-verification.
 
@@ -657,6 +703,14 @@ def _apply_verification_details(db: Session, venue: Venue, owner: User) -> None:
     gateway keys with a ₹1 order (₹0 charged); Gate 1B queries the optional paid
     KYC endpoint at most 3 times. An existing verification is never cleared here.
     """
+    # Free-slot-only venues (free consultation / pay-at-clinic) never move online
+    # money, so GSTIN/Udyam and live gateway keys are irrelevant — auto-verify them.
+    if _venue_has_active_facilities(db, venue.id) and not _venue_has_paid_facilities(
+        db, venue.id
+    ):
+        venue.is_verified = True
+        return
+
     reg_no = _clean_optional(getattr(venue, "business_reg_no", None))
     if not reg_no:
         return
@@ -1500,6 +1554,7 @@ def add_facility(db: Session, owner: User, venue_id: int, payload: FacilityCreat
         ),
     )
     db.add(facility)
+    _refresh_free_only_verification(db, venue)
     db.commit()
     db.refresh(facility)
     return facility
@@ -1546,6 +1601,7 @@ def bulk_create_facilities(
             )
         )
     db.add_all(facilities)
+    _refresh_free_only_verification(db, venue)
     db.commit()
     for facility in facilities:
         db.refresh(facility)
@@ -1684,6 +1740,7 @@ def bulk_update_category(
             db.add(slot)
             updated_slot_count += 1
 
+    _refresh_free_only_verification(db, venue)
     db.commit()
     return CategoryBulkUpdateOut(
         updated_unit_count=len(facilities),
@@ -1913,6 +1970,7 @@ def delete_facility(
         # A real booking history is audit data: keep the unit but take it offline.
         facility.is_active = False
         db.add(facility)
+        _refresh_free_only_verification(db, venue)
         db.commit()
         return {"status": "archived"}
 
@@ -1920,6 +1978,7 @@ def delete_facility(
     db.execute(delete(Slot).where(Slot.facility_id == facility.id))
     db.execute(delete(FacilityScheduleLog).where(FacilityScheduleLog.facility_id == facility.id))
     db.delete(facility)
+    _refresh_free_only_verification(db, venue)
     db.commit()
     return {"status": "deleted"}
 
@@ -2078,6 +2137,7 @@ def update_facility(
         setattr(facility, field, value)
 
     db.add(facility)
+    _refresh_free_only_verification(db, venue)
     db.commit()
     db.refresh(facility)
     return facility
@@ -2823,6 +2883,46 @@ def get_venue_followups(
                     whatsapp_link=_customer_whatsapp_link(phone, message),
                 )
             )
+
+    # Per-booking scheduled follow-ups (1-tap "+ Follow-up" on checked-in cards).
+    scheduled_bookings = db.execute(
+        select(Booking)
+        .where(
+            Booking.venue_id == venue_id,
+            Booking.followup_date.is_not(None),
+            Booking.followup_date <= today.isoformat(),
+            func.upper(func.coalesce(Booking.status, "")) != "CANCELLED",
+        )
+        .order_by(Booking.followup_date.asc(), Booking.id.asc())
+    ).scalars().all()
+    for booking in scheduled_bookings:
+        phone = _canonical_followup_phone(booking.customer_phone)
+        if phone is None or phone in suppressed:
+            continue
+        name = (booking.customer_name or "").strip() or "Customer"
+        message = render_followup_template(
+            templates["scheduled_followup"],
+            {
+                "name": name,
+                "venue": venue.name,
+                "visits": "Scheduled Follow-Up",
+                "link": booking_link,
+            },
+        )
+        items.append(
+            FollowUpItemOut(
+                customer_name=name,
+                customer_phone=phone,
+                trigger_type="scheduled_followup",  # type: ignore[arg-type]
+                trigger_reason="Scheduled Follow-Up",
+                milestone_label="Scheduled",
+                total_completed_visits=0,
+                last_visit_date=booking.slot_date,
+                has_upcoming_booking=False,
+                message=message,
+                whatsapp_link=_customer_whatsapp_link(phone, message),
+            )
+        )
 
     order = {key: index for index, key in enumerate(FOLLOWUP_TRIGGER_KEYS)}
     items.sort(key=lambda item: (order.get(item.trigger_type, 99), item.customer_phone))

@@ -214,6 +214,32 @@ def send_whatsapp_otp(phone: str, otp_code: str) -> dict[str, Any]:
     return _send_cloud_api_payload(payload)
 
 
+def send_whatsapp_utility_template(
+    phone: str,
+    template_name: str,
+    parameters: list[str],
+) -> dict[str, Any]:
+    """Send a WhatsApp UTILITY template (e.g. an automated booking reminder)."""
+    payload: dict[str, Any] = {
+        "messaging_product": "whatsapp",
+        "to": phone,
+        "type": "template",
+        "template": {
+            "name": template_name,
+            "language": {"code": "en"},
+            "components": [
+                {
+                    "type": "body",
+                    "parameters": [
+                        {"type": "text", "text": str(parameter)} for parameter in parameters
+                    ],
+                },
+            ],
+        },
+    }
+    return _send_cloud_api_payload(payload)
+
+
 def send_whatsapp_text(phone: str, text: str) -> dict[str, Any]:
     """Send a standard WhatsApp text message via the Cloud API."""
     payload: dict[str, Any] = {
@@ -1039,8 +1065,8 @@ def _pass_row_description(booking: Booking) -> str:
     return " · ".join(parts)
 
 
-def _send_passes_menu(db: Session, phone: str) -> str:
-    bookings = recent_bookings(db, phone)
+def _send_passes_menu(db: Session, phone: str, page: int = 0) -> str:
+    bookings = recent_bookings(db, phone, limit=100)
     if not bookings:
         text = (
             "You don't have any passes yet. Scan a venue's QR standee or reply with its "
@@ -1050,25 +1076,41 @@ def _send_passes_menu(db: Session, phone: str) -> str:
         return text
     if len(bookings) == 1:
         return _send_ticket_cta(db, phone, bookings[0])
-    # One bubble only: passes plus a My Bookings row in the same list, no raw URL.
-    # Meta caps a list at ten rows, so show nine passes and reserve the last row.
-    visible = bookings[: _MAX_LIST_ROWS * 2 - 1]
-    rows: list[tuple[str, str, str]] = []
-    for booking in visible:
+    # One bubble only: up to eight passes plus My Bookings, paginated so Meta's
+    # five-per-section / ten-total list caps never drop rows.
+    page_bookings = bookings[page * 8 : (page + 1) * 8]
+    upcoming_rows: list[tuple[str, str, str]] = []
+    earlier_rows: list[tuple[str, str, str]] = []
+    for index, booking in enumerate(page_bookings):
         venue = db.get(Venue, booking.venue_id)
         venue_name = venue.name if venue is not None else "Venue"
-        rows.append(
+        row = (
+            f"PASS:{booking.booking_code}",
+            f"{booking.booking_code} • {venue_name}",
+            _pass_row_description(booking),
+        )
+        if index < 4:
+            upcoming_rows.append(row)
+        else:
+            earlier_rows.append(row)
+    more_rows: list[tuple[str, str, str]] = []
+    if (page + 1) * 8 < len(bookings):
+        more_rows.append(
             (
-                f"PASS:{booking.booking_code}",
-                f"{booking.booking_code} • {venue_name}",
-                _pass_row_description(booking),
+                f"PASSES_PAGE:{page + 1}",
+                f"Older Passes ({len(bookings) - (page + 1) * 8}) →",
+                "View earlier bookings & refunds",
             )
         )
-    rows.append(("MY_BOOKINGS", "My Bookings", "All upcoming & past passes"))
-    # Meta allows five rows per section, ten rows in total: split into two.
+    elif page > 0:
+        more_rows.append(
+            ("PASSES_PAGE:0", "← Latest Passes", "Back to most recent")
+        )
+    more_rows.append(("MY_BOOKINGS", "My Bookings", "All upcoming & past passes"))
     sections = [
-        ("Upcoming & Recent", rows[:_MAX_LIST_ROWS]),
-        ("Earlier Passes", rows[_MAX_LIST_ROWS : _MAX_LIST_ROWS * 2]),
+        ("Upcoming & Recent", upcoming_rows),
+        ("Earlier Passes", earlier_rows),
+        ("More", more_rows),
     ]
     body_text = (
         f"You have {len(bookings)} recent passes. Tap a pass or My Bookings for the full history."
@@ -1109,10 +1151,14 @@ def _send_past_venues_menu(db: Session, phone: str) -> str:
     return body_text
 
 
-def _send_venue_menu(phone: str, venue: Venue, categories: list[str]) -> str:
+def _send_venue_menu(
+    phone: str, venue: Venue, categories: list[str], page: int = 0
+) -> str:
     """Send exactly ONE venue menu bubble, never a stacked burst.
 
     Two categories fit as reply buttons; three or more become one native list.
+    More than eight categories paginate into two four-row sections so Meta's
+    five-per-section / ten-total list caps never drop rows.
     The raw numbered ``SELECT_CATEGORY`` text is only a fallback for an offline
     dev box or a rejected Cloud API interactive send.
     """
@@ -1140,23 +1186,52 @@ def _send_venue_menu(phone: str, venue: Venue, categories: list[str]) -> str:
         )
     else:
         body_text = f"{greeting} Tap below to choose a category 👇"
+        page_items = categories[page * 8 : (page + 1) * 8]
         category_rows: list[tuple[str, str, str]] = [
             (f"CAT:{venue.id}:{category}", f"Book {category}", venue.name)
-            for category in categories[: _MAX_LIST_ROWS * 2 - 1]
+            for category in page_items[:4]
         ]
-        manage_rows: list[tuple[str, str, str]] = [
+        more_rows: list[tuple[str, str, str]] = [
+            (f"CAT:{venue.id}:{category}", f"Book {category}", venue.name)
+            for category in page_items[4:8]
+        ]
+        manage_rows: list[tuple[str, str, str]] = []
+        if len(categories) > 8:
+            if (page + 1) * 8 < len(categories):
+                manage_rows.append(
+                    (
+                        f"CAT_PAGE:{venue.id}:{page + 1}",
+                        f"Next Categories ({len(categories) - (page + 1) * 8}) →",
+                        "See more categories",
+                    )
+                )
+            elif page > 0:
+                manage_rows.append(
+                    (
+                        f"CAT_PAGE:{venue.id}:0",
+                        "← First Categories",
+                        "Back to start of list",
+                    )
+                )
+        manage_rows.append(
             ("MENU_PASSES", "My Passes & Refunds", "Your passes & refunds")
-        ]
+        )
+        footer = (
+            f"Page {page + 1}/{(len(categories) + 7) // 8} · Or type category name"
+            if len(categories) > 8
+            else f"Only {venue.name} categories are shown"
+        )
         result = _send_interactive_payload(
             build_multi_list_payload(
                 phone,
                 body_text,
                 [
                     ("Choose Category", category_rows),
+                    ("More Categories", more_rows),
                     ("Manage Bookings", manage_rows),
                 ],
                 button_title="Choose Category",
-                footer=f"Only {venue.name} categories are shown",
+                footer=footer,
             )
         )
     if _interactive_failed(result):
@@ -1274,6 +1349,12 @@ def _handle_callback(
         if booking is None or not _owns_booking(db, phone, booking):
             return _send_passes_menu(db, phone)
         return _send_ticket_cta(db, phone, booking)
+    if callback_id.startswith("PASSES_PAGE:"):
+        try:
+            page = int(callback_id.split(":", 1)[1])
+        except ValueError:
+            page = 0
+        return _send_passes_menu(db, phone, page=page)
     if callback_id.startswith("VENUE:"):
         try:
             venue_id = int(callback_id.split(":", 1)[1])
@@ -1298,6 +1379,18 @@ def _handle_callback(
                 return _handle_category_selection(
                     db=db, phone=phone, venue=venue, raw_category=raw_category
                 )
+    if callback_id.startswith("CAT_PAGE:"):
+        parts = callback_id.split(":", 2)
+        if len(parts) == 3:
+            try:
+                venue_id = int(parts[1])
+                page = int(parts[2])
+            except ValueError:
+                return _send_returning_menu(phone)
+            venue = _active_venue_by_id(db, venue_id)
+            if venue is not None:
+                categories = active_categories(db=db, venue=venue)
+                return _send_venue_menu(phone, venue, categories, page=page)
     return _send_returning_menu(phone)
 
 

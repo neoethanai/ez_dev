@@ -25,6 +25,8 @@ from app.schemas.booking import (
     AdminRefundDisputeOut,
     AdminRefundDisputeResolveRequest,
     BookingCreateRequest,
+    BookingFollowUpOut,
+    BookingFollowUpUpdate,
     BookingOut,
     CancelBookingOut,
     CheckInResponse,
@@ -2349,6 +2351,30 @@ def check_in_booking(db: Session, owner: User, booking_code: str) -> CheckInResp
     )
 
 
+def set_booking_followup(
+    db: Session, user: User, booking_id: int, payload: BookingFollowUpUpdate
+) -> BookingFollowUpOut:
+    """Set or clear a per-booking scheduled follow-up date (owner or assigned staff)."""
+    staff_service.require_counter_access(db, user)
+    booking = db.execute(
+        select(Booking)
+        .join(Venue, Booking.venue_id == Venue.id)
+        .where(Booking.id == booking_id, staff_service.venue_access_clause(db, user))
+        .with_for_update(of=Booking)
+    ).scalars().first()
+    if booking is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
+    if payload.followup_days is None:
+        booking.followup_date = None
+    else:
+        today_ist = datetime.now(IST_TIMEZONE).date()
+        booking.followup_date = (today_ist + timedelta(days=payload.followup_days)).isoformat()
+    db.add(booking)
+    db.commit()
+    db.refresh(booking)
+    return BookingFollowUpOut(booking_id=booking.id, followup_date=booking.followup_date)
+
+
 def list_my_bookings(
     db: Session, user: User, limit: int = 10, offset: int = 0
 ) -> list[BookingOut]:
@@ -2492,6 +2518,7 @@ def _owner_booking_out(row: tuple[Booking, Slot, Facility, Venue, User]) -> Owne
         refund_escalated_at=getattr(booking, "refund_escalated_at", None),
         refund_escalation_note=getattr(booking, "refund_escalation_note", None),
         checked_in_at=booking.checked_in_at,
+        followup_date=getattr(booking, "followup_date", None),
         cancellation_reason=getattr(booking, "cancellation_reason", None),
         cancelled_by=getattr(booking, "cancelled_by", None),
     )

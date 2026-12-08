@@ -53,6 +53,9 @@ class Booking(Base):
     # Whether the owner confirmation WhatsApp alert has been sent for this
     # booking (or its shared cart group), so a confirmed booking never double-sends.
     owner_alert_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Whether the automated pre-booking WhatsApp reminder has been sent, so each
+    # confirmed booking receives at most one reminder.
+    reminder_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     is_open_game: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false", nullable=False, index=True
     )
@@ -69,6 +72,9 @@ class Booking(Base):
     refunded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     refund_escalated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     refund_escalation_note: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    # Owner-staff scheduled follow-up date (YYYY-MM-DD); cleared when the
+    # follow-up is dismissed. Due when <= today (IST).
+    followup_date: Mapped[str | None] = mapped_column(String(10), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 

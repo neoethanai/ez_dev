@@ -15,6 +15,8 @@ from app.schemas.payment import (
 )
 from app.schemas.booking import (
     BookingCreateRequest,
+    BookingFollowUpOut,
+    BookingFollowUpUpdate,
     BookingOut,
     CancelBookingOut,
     CheckInResponse,
@@ -300,4 +302,17 @@ def check_in_booking(
         db=db,
         owner=current_user,
         booking_code=booking_code,
+    )
+
+
+@router.patch("/bookings/{booking_id}/followup", response_model=BookingFollowUpOut)
+def set_booking_followup(
+    booking_id: int,
+    payload: BookingFollowUpUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> BookingFollowUpOut:
+    """Set or clear the per-booking scheduled follow-up date (owner or staff)."""
+    return booking_service.set_booking_followup(
+        db=db, user=current_user, booking_id=booking_id, payload=payload
     )

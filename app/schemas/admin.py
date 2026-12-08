@@ -97,3 +97,13 @@ class AdminOverviewOut(BaseModel):
     page: int = 1
     page_size: int = 20
     total_pages: int = 1
+
+
+class ReminderSettingsOut(BaseModel):
+    reminder_lead_minutes: int = 180
+    reminder_template_name: str = "booking_reminder_3h"
+
+
+class ReminderSettingsUpdate(BaseModel):
+    reminder_lead_minutes: int | None = Field(default=None, ge=0)
+    reminder_template_name: str | None = Field(default=None, min_length=1, max_length=100)

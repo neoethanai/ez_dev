@@ -11,6 +11,8 @@ from app.schemas.admin import (
     ModerationOut,
     OwnerMaxVenuesUpdate,
     OwnerStatusUpdate,
+    ReminderSettingsOut,
+    ReminderSettingsUpdate,
     VenueStatusUpdate,
 )
 from app.schemas.booking import AdminRefundDisputeOut, AdminRefundDisputeResolveRequest
@@ -185,3 +187,20 @@ def resolve_refund_dispute(
     return booking_service.admin_resolve_refund_dispute(
         db=db, admin=current_user, booking_code=booking_code, payload=payload
     )
+
+
+@router.get("/api/v1/admin/settings", response_model=ReminderSettingsOut)
+def get_settings(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ReminderSettingsOut:
+    return admin_service.get_reminder_settings(db=db, admin=current_user)
+
+
+@router.patch("/api/v1/admin/settings", response_model=ReminderSettingsOut)
+def update_settings(
+    payload: ReminderSettingsUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ReminderSettingsOut:
+    return admin_service.update_reminder_settings(db=db, admin=current_user, payload=payload)
