@@ -34,7 +34,7 @@
     #facility-select { width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; }
     #slot-grid { width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; }
     #time-select { width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; }
-    #court-options > label { min-width: 0; }
+    #unit-select { width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; }
     #court-add { transition: background-color 150ms ease; }
     .venue-carousel-track { display: flex; height: 100%; transition: transform 500ms cubic-bezier(0.22, 0.61, 0.36, 1); }
     .venue-photo-card { flex: 0 0 100%; display: block; width: 100%; height: 100%; cursor: zoom-in; }
@@ -113,6 +113,17 @@
             </div>
           </div>
 
+          <div id="unit-step" class="hidden grid grid-cols-[6.5rem_1fr] items-center gap-3">
+            <label id="unit-label" class="text-sm font-bold text-slate-900">Unit</label>
+            <div class="relative min-w-0" style="position: relative; width: 100%;">
+              <button id="unit-select" type="button" aria-haspopup="true" aria-expanded="false" class="flex w-full items-center justify-between gap-2 rounded-xl border border-slate-300 bg-white px-4 py-3 text-left text-sm font-semibold text-slate-900 hover:border-emerald-500 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-100">
+                <span id="unit-select-label" class="min-w-0 truncate">All</span>
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
+              </button>
+              <div id="unit-menu" class="max-h-60 overflow-y-auto p-2.5" style="display: none; position: absolute; top: calc(100% + 6px); left: 0; right: 0; z-index: 50; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; box-shadow: 0 12px 28px rgba(15, 23, 42, 0.14);"></div>
+            </div>
+          </div>
+
           <div id="date-step" class="grid grid-cols-[6.5rem_1fr] items-center gap-3">
             <label class="text-sm font-bold text-slate-900">Date</label>
             <div class="min-w-0">
@@ -136,6 +147,7 @@
                 <span id="time-select-label">Select time</span>
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>
               </button>
+              <p id="time-empty-note" class="mt-2 hidden text-xs font-semibold text-amber-600"></p>
               <div id="slot-toolbar" class="hidden mt-2 flex flex-wrap items-center justify-end gap-x-4 gap-y-2 text-xs text-slate-500">
                 <label class="flex cursor-pointer items-center gap-1 text-xs text-slate-500">
                   <input id="show-passed-slots" type="checkbox" class="accent-indigo-600"> Show passed slots
@@ -146,22 +158,9 @@
           </div>
           <div id="slot-empty-state" class="hidden"></div>
 
-          <div id="court-panel" class="hidden grid grid-cols-[6.5rem_1fr] gap-3">
-            <div class="col-span-2 grid grid-cols-[6.5rem_1fr] items-center gap-3">
-              <p id="unit-label" class="text-sm font-bold text-slate-900">Unit</p>
-              <div class="relative min-w-0">
-                <button id="court-trigger" type="button" aria-haspopup="listbox" aria-expanded="false" class="flex w-full items-center justify-between gap-2 rounded-xl border border-slate-300 bg-white px-4 py-3 text-left text-sm font-semibold text-slate-500 hover:border-emerald-500 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-100">
-                  <span id="unit-placeholder">-- Select Unit --</span>
-                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
-                </button>
-                <div id="court-dropdown" class="mt-2 hidden max-h-56 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl">
-                  <button id="court-done" type="button" class="mb-1.5 w-full rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100">Done ✓</button>
-                  <div id="court-options" class="space-y-1"></div>
-                </div>
-                <div id="court-pills" class="mt-2 flex flex-wrap gap-2"></div>
-              </div>
-            </div>
-            <button id="court-add" type="button" disabled class="col-span-2 mt-4 w-full rounded-xl bg-emerald-600 px-4 py-3 text-sm font-bold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400">Add To Cart</button>
+          <div id="court-panel" class="hidden">
+            <div id="court-pills" class="hidden"></div>
+            <button id="court-add" type="button" disabled class="mt-4 w-full rounded-xl bg-emerald-600 px-4 py-3 text-sm font-bold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400">Add To Cart</button>
           </div>
         </div>
       </section>
@@ -241,7 +240,7 @@
           <input id="cart-customer-name" maxlength="100" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
         </label>
         <label class="mt-2 block text-xs font-semibold text-slate-600">Mobile number
-          <input id="cart-customer-phone" maxlength="20" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
+          <input id="cart-customer-phone" maxlength="20" inputmode="tel" autocomplete="tel" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
         </label>
         <p id="cart-rules" class="mt-3 hidden rounded-lg bg-amber-50 p-2 text-[11px] text-amber-900"></p>
         <a href="/terms" target="_blank" rel="noopener" class="mt-2 inline-block text-[11px] font-semibold text-indigo-700 underline">Terms &amp; Cancellation Policy</a>
@@ -262,6 +261,7 @@
           <p id="cart-safety-tip" class="mt-2 rounded-lg bg-slate-100 px-2.5 py-2 text-[10px] leading-snug text-slate-500">Safety tip: Pay only inside EzziBook or at the venue counter — never transfer money via external links.</p>
         </div>
         <div class="mt-3 flex items-center justify-between text-sm"><span class="text-slate-500">Total</span><strong id="cart-total" class="text-lg text-indigo-700">₹0</strong></div>
+        <p id="cart-policy-notice" class="mt-3 hidden rounded-lg border border-indigo-100 bg-indigo-50 px-3 py-2 text-[11px] font-semibold leading-snug text-indigo-800"></p>
         <button id="cart-checkout" type="button" disabled class="mt-3 w-full rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:bg-slate-300">Confirm &amp; get ENTRY PASS</button>
       </div>
     </aside>
@@ -379,16 +379,19 @@
       var slotEmptyState = document.getElementById('slot-empty-state');
       var categoryTabs = document.getElementById('category-tabs');
       var categoryHint = document.getElementById('category-hint');
+      var unitStep = document.getElementById('unit-step');
+      var unitSelect = document.getElementById('unit-select');
+      var unitSelectLabel = document.getElementById('unit-select-label');
+      var unitMenu = document.getElementById('unit-menu');
+      var unitMenuOptions = [];
+      var selectedUnitIds = Object.create(null);
       var facilityModal = document.getElementById('facility-modal');
       var facilityModalSummary = document.getElementById('facility-modal-summary');
       var facilityModalOptions = document.getElementById('facility-modal-options');
       var facilityModalHint = document.getElementById('facility-modal-hint');
       var facilityModalTotal = document.getElementById('facility-modal-total');
       var courtPanel = document.getElementById('court-panel');
-      var courtOptions = document.getElementById('court-options');
       var courtAdd = document.getElementById('court-add');
-      var courtTrigger = document.getElementById('court-trigger');
-      var courtDropdown = document.getElementById('court-dropdown');
       var courtPills = document.getElementById('court-pills');
       var cartBadge = document.getElementById('cart-badge');
       var cartBadgeCount = document.getElementById('cart-badge-count');
@@ -487,6 +490,108 @@
         return labels.sort(function (a, b) { return a.localeCompare(b); });
       }
 
+      function unitHasOpenSlots(facility) {
+        return (facility._allSlots || facility.slots || []).some(function (slot) {
+          return slot.available && !slot.is_passed;
+        });
+      }
+
+      function renderUnitMenu() {
+        if (!unitMenu) return;
+        unitMenu.innerHTML = unitMenuOptions.map(function (facility) {
+          var id = String(facility.id);
+          return '<label class="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">' +
+            '<input type="checkbox" data-unit-check="' + EZB.esc(id) + '"' + (selectedUnitIds[id] ? ' checked' : '') + ' class="h-4 w-4 shrink-0 accent-emerald-600">' +
+            '<span class="min-w-0 truncate">' + EZB.esc(facility.name) + '</span></label>';
+        }).join('');
+      }
+
+      function updateUnitSummary() {
+        if (!unitSelectLabel) return;
+        var selected = unitMenuOptions.filter(function (facility) { return selectedUnitIds[String(facility.id)]; });
+        unitSelectLabel.textContent = unitMenuOptions.length && selected.length === unitMenuOptions.length
+          ? 'All (' + unitMenuOptions.length + ')'
+          : selected.map(function (facility) { return facility.name; }).join(', ');
+      }
+
+      function applyUnitSlotFilter() {
+        if (!gridData) return;
+        (gridData.categories || []).forEach(function (category) {
+          if (activeCategory && category.name !== activeCategory) return;
+          (category.facilities || []).forEach(function (facility) {
+            if (!facility._allSlots) facility._allSlots = (facility.slots || []).slice();
+            facility.slots = selectedUnitIds[String(facility.id)] ? facility._allSlots.slice() : [];
+          });
+        });
+      }
+
+      function syncUnitSelect() {
+        var units = [];
+        var seen = Object.create(null);
+        var liveIds = Object.create(null);
+        venueFacilities().forEach(function (facility) { liveIds[String(facility.id)] = true; });
+        var hasLive = Object.keys(liveIds).length > 0;
+        (gridData ? gridData.categories : []).forEach(function (category) {
+          if (activeCategory && category.name !== activeCategory) return;
+          (category.facilities || []).forEach(function (facility) {
+            var key = String(facility.id);
+            if (seen[key] || facility.is_active === false || (hasLive && !liveIds[key])) return;
+            seen[key] = true;
+            units.push(facility);
+          });
+        });
+        unitMenuOptions = units;
+        unitMenu.style.display = 'none';
+        unitSelect.setAttribute('aria-expanded', 'false');
+        selectedUnitIds = Object.create(null);
+        units.forEach(function (facility) { selectedUnitIds[String(facility.id)] = true; });
+        if (!syncUnitSelect._outsideBound) {
+          syncUnitSelect._outsideBound = true;
+          document.addEventListener('click', function (event) {
+            if (!unitMenu || unitMenu.style.display === 'none') return;
+            if (unitMenu.contains(event.target) || unitSelect.contains(event.target)) return;
+            unitMenu.style.display = 'none';
+            unitSelect.setAttribute('aria-expanded', 'false');
+          });
+          document.addEventListener('keydown', function (event) {
+            if (event.key !== 'Escape' || !unitMenu || unitMenu.style.display === 'none') return;
+            unitMenu.style.display = 'none';
+            unitSelect.setAttribute('aria-expanded', 'false');
+          });
+        }
+        if (units.length <= 1) {
+          unitStep.classList.add('hidden');
+          unitMenu.style.display = 'none';
+          unitSelect.setAttribute('aria-expanded', 'false');
+          if (!units.length) selectedUnitIds = Object.create(null);
+          facilityFilterId = '';
+          return;
+        }
+        if (units.length === 1) {
+          unitStep.classList.add('hidden');
+          unitMenu.style.display = 'none';
+          unitSelect.setAttribute('aria-expanded', 'false');
+          selectedUnitIds = Object.create(null);
+          selectedUnitIds[String(units[0].id)] = true;
+          facilityFilterId = String(units[0].id);
+          return;
+        }
+        var keep = Object.create(null);
+        units.forEach(function (facility) {
+          var key = String(facility.id);
+          if (selectedUnitIds[key]) keep[key] = true;
+        });
+        if (!Object.keys(keep).length) {
+          units.forEach(function (facility) { keep[String(facility.id)] = true; });
+        }
+        selectedUnitIds = keep;
+        facilityFilterId = '';
+        unitStep.classList.remove('hidden');
+        renderUnitMenu();
+        updateUnitSummary();
+        applyUnitSlotFilter();
+      }
+
       async function applyEarliestDate() {
         // Never leave a valid category on a dead day: jump to its first open date.
         if (!activeCategory) return;
@@ -504,7 +609,7 @@
       }
 
       function renderVenueEmptyState() {
-        ['category-step', 'date-step', 'quick-dates-row', 'slot-toolbar', 'time-step-label', 'time-select', 'court-panel'].forEach(function (id) {
+        ['unit-step', 'category-step', 'date-step', 'quick-dates-row', 'slot-toolbar', 'time-step-label', 'time-select', 'court-panel'].forEach(function (id) {
           var element = document.getElementById(id);
           if (element) element.classList.add('hidden');
         });
@@ -563,6 +668,64 @@
         return cartItems.some(function (existing) { return cartKey(existing) === probeKey; });
       }
 
+      function isSlotSelectable(slot) {
+        return !!slot && slot.available && !slot.is_passed && !isSlotInCart(slot);
+      }
+
+      function groupHasSelectableSlots(group) {
+        return !!group && group.slots.some(isSlotSelectable);
+      }
+
+      function remainingSelectableSlots() {
+        return timeGroups.reduce(function (sum, group) {
+          return sum + group.slots.filter(isSlotSelectable).length;
+        }, 0);
+      }
+
+      function nextGroupWithSelectableSlots(afterKey) {
+        var open = timeGroups.filter(groupHasSelectableSlots);
+        if (!open.length) return null;
+        var next = open.find(function (group) { return String(group.key) > String(afterKey || ''); });
+        return next || open[0];
+      }
+
+      function autoSelectCurrentGroup() {
+        var group = timeGroups.find(function (item) { return item.key === openTimeSlot; });
+        if (!group) return false;
+        if (!selectedByTime[openTimeSlot]) selectedByTime[openTimeSlot] = Object.create(null);
+        var picked = selectedByTime[openTimeSlot];
+        var changed = false;
+        group.slots.forEach(function (slot) {
+          if (!isSlotSelectable(slot)) return;
+          if (facilityFilterId && String(slot.facility_id) !== facilityFilterId) return;
+          if (!picked[String(slot.slot_id)]) {
+            picked[String(slot.slot_id)] = true;
+            changed = true;
+          }
+        });
+        return changed;
+      }
+
+      function resumeSelection() {
+        if (!openTimeSlot) {
+          renderFacilityModal();
+          updateSelection();
+          return;
+        }
+        if (autoSelectCurrentGroup()) {
+          renderFacilityModal();
+          updateSelection();
+          return;
+        }
+        var next = nextGroupWithSelectableSlots(openTimeSlot);
+        if (next && next.key !== openTimeSlot) {
+          openTimeGroup(next.key);
+          return;
+        }
+        renderFacilityModal();
+        updateSelection();
+      }
+
       function cartTotalPaise() {
         return cartItems.reduce(function (sum, item) { return sum + (Number(item.price_paise) || 0); }, 0);
       }
@@ -613,6 +776,17 @@
         renderGrid();
       }
 
+      function removeCartItem(index) {
+        if (!cartItems[index]) return;
+        cartItems.splice(index, 1);
+        if (!cartItems.length) cartCategory = '';
+        renderCart();
+        // Re-sync Start Time and the unit picker so the freed slot is
+        // immediately bookable again and the Add To Cart state stays accurate.
+        renderGrid();
+        resumeSelection();
+      }
+
       function renderCart() {
         cartItemsEl.innerHTML = cartItems.length ? cartItems.map(function (item, index) {
           return '<div class="flex items-center justify-between gap-2 rounded-xl border border-slate-200 p-3">' +
@@ -623,12 +797,12 @@
         }).join('') : '<p class="rounded-xl border border-dashed border-slate-300 p-5 text-center text-sm text-slate-500">Add units from the time grid. You can mix dates, times and units within one category.</p>';
         var cartItemsAside = document.getElementById('cart-items-aside');
         if (cartItemsAside) {
-          cartItemsAside.innerHTML = cartItems.length ? cartItems.map(function (item) {
+          cartItemsAside.innerHTML = cartItems.length ? cartItems.map(function (item, index) {
             return '<div class="flex items-center justify-between gap-2 rounded-xl border border-slate-200 p-3">' +
               '<div class="min-w-0"><p class="truncate text-sm font-semibold">' + EZB.esc(item.facility_name) + '</p>' +
               '<p class="text-xs text-slate-500">' + EZB.esc(item.booking_date) + ' · ' + EZB.timeShort(item.start_time) + ' – ' + EZB.timeShort(item.end_time) + '</p>' +
               '<p class="text-xs font-bold text-indigo-700">' + (item.price_paise === 0 ? 'Free' : EZB.money(item.price_paise)) + '</p></div>' +
-              '</div>';
+              '<button type="button" data-remove-cart="' + index + '" class="rounded-lg px-2 py-1 text-xs font-semibold text-rose-600 hover:bg-rose-50">Remove</button></div>';
           }).join('') : '';
         }
         var total = cartTotalPaise();
@@ -642,8 +816,15 @@
         var nameInput = document.getElementById('cart-customer-name');
         var phoneInput = document.getElementById('cart-customer-phone');
         var session = EZB.session();
-        if (!nameInput.value && session.full_name) nameInput.value = session.full_name;
-        if (!phoneInput.value && session.phone) phoneInput.value = session.phone;
+        var signedIn = Boolean(session.token);
+        if (session.full_name && (signedIn || !nameInput.value)) nameInput.value = session.full_name;
+        if (session.phone && (signedIn || !phoneInput.value)) phoneInput.value = String(session.phone).trim();
+        // Signed-in customers book with their verified number; guests can edit it.
+        phoneInput.readOnly = signedIn && Boolean(session.phone);
+        phoneInput.classList.toggle('bg-slate-100', phoneInput.readOnly);
+        phoneInput.classList.toggle('text-slate-500', phoneInput.readOnly);
+        phoneInput.classList.toggle('cursor-not-allowed', phoneInput.readOnly);
+        phoneInput.title = phoneInput.readOnly ? 'Mobile number from your signed-in account' : '';
       }
 
       function openCart() {
@@ -659,13 +840,18 @@
         if (!group) return [];
         var picked = selectedByTime[key] || Object.create(null);
         return group.slots.filter(function (slot) {
-          return !!picked[String(slot.slot_id)] && slot.available && !slot.is_passed;
+          return !!picked[String(slot.slot_id)] && slot.available && !slot.is_passed && !isSlotInCart(slot);
         });
       }
 
       function addSelectedToCart() {
         if (!activeCategory) { EZB.toast('Choose a category first.'); return false; }
         if (!openTimeSlot) { EZB.toast('Choose a time first.'); return false; }
+        if (!selectedItemsForTime(openTimeSlot).length) {
+          var fallbackGroup = nextGroupWithSelectableSlots(openTimeSlot);
+          if (fallbackGroup && fallbackGroup.key !== openTimeSlot) openTimeGroup(fallbackGroup.key);
+          else autoSelectCurrentGroup();
+        }
         var additions = selectedItemsForTime(openTimeSlot);
         if (!additions.length) { EZB.toast('Select at least one unit.'); return false; }
         if (cartItems.length && cartCategory && cartCategory !== activeCategory) {
@@ -697,8 +883,19 @@
         added.forEach(function (item) { delete picked[String(item.slot_id)]; });
         selectedByTime[openTimeSlot] = picked;
         renderCart();
-        renderFacilityModal();
-        updateSelection();
+        var currentGroup = timeGroups.find(function (group) { return group.key === openTimeSlot; });
+        if (!groupHasSelectableSlots(currentGroup)) {
+          var nextOpen = nextGroupWithSelectableSlots(openTimeSlot);
+          if (nextOpen) {
+            openTimeGroup(nextOpen.key);
+          } else {
+            renderFacilityModal();
+            updateSelection();
+          }
+        } else {
+          renderFacilityModal();
+          updateSelection();
+        }
         var first = added[0];
         var suffix = added.length > 1 ? ' +' + (added.length - 1) + ' more' : '';
         showCartToast('Added ' + first.facility_name + ' (' + EZB.timeShort(first.start_time) + '–' + EZB.timeShort(first.end_time) + ') to cart' + suffix);
@@ -756,6 +953,17 @@
       function syncCartPaymentUi() {
         var total = cartTotalPaise();
         var free = total === 0;
+        var policyEl = document.getElementById('cart-policy-notice');
+        if (policyEl) {
+          var cutoff = venue && venue.cancellation_cutoff_hours != null ? Number(venue.cancellation_cutoff_hours) : 12;
+          if (!isFinite(cutoff)) cutoff = 12;
+          policyEl.textContent = cutoff < 0
+            ? 'Paid bookings are non-cancellable. Free bookings can be cancelled or rescheduled any time before the slot.'
+            : cutoff === 0
+              ? 'Free cancellation & reschedule any time before the slot starts.'
+              : 'Free cancellation & reschedule up to ' + cutoff + ' hrs before slot time.';
+          policyEl.classList.toggle('hidden', !venue);
+        }
         var venueOption = document.querySelector('input[name="cart-payment-method"][value="PAY_AT_VENUE"]');
         var onlineOption = document.querySelector('input[name="cart-payment-method"][value="ONLINE"]');
         var venueLabel = document.getElementById('pay-venue-option');
@@ -822,7 +1030,7 @@
             EZB.openAuthModal({
               roleLocked: 'user',
               initialPhone: waPhone || whatsappPhone,
-              onSuccess: function () { renderAuthNav(); checkoutCart(); },
+              onSuccess: function () { renderAuthNav(); renderCart(); checkoutCart(); },
             });
             return;
           }
@@ -1011,7 +1219,11 @@
         }
         // While the WhatsApp link is being exchanged, never flash the OTP box.
         document.getElementById('inline-login').classList.toggle('hidden', !!current.token || !!waToken);
-        EZB.syncIdentity();
+        EZB.syncIdentity().then(function (current) {
+          // A 401 on /book clears the stale token instead of redirecting; drop
+          // the Logout state and continue as a guest.
+          if (!current.token && authButton.textContent === 'Logout') renderAuthNav();
+        });
       }
 
       async function ensureWhatsAppSession() {
@@ -1355,13 +1567,28 @@
 
       function renderTimeSelect() {
         var openGroup = timeGroups.find(function (group) { return group.key === openTimeSlot; });
+        var openRemaining = openGroup ? openGroup.slots.filter(isSlotSelectable).length : 0;
         timeSelectLabel.textContent = openGroup
-          ? EZB.timeShort(openGroup.start_time) + ' – ' + EZB.timeShort(openGroup.end_time)
+          ? EZB.timeShort(openGroup.start_time) + ' – ' + EZB.timeShort(openGroup.end_time) + (openRemaining ? ' · ' + openRemaining + ' unit' + (openRemaining === 1 ? '' : 's') + ' left' : ' · all added')
           : 'Select time';
         timeSelect.classList.toggle('hidden', !timeGroups.length);
-        timeSelect.disabled = !timeGroups.some(function (group) {
-          return group.slots.some(function (slot) { return slot.available && !slot.is_passed; });
-        });
+        var hasSelectable = timeGroups.some(groupHasSelectableSlots);
+        timeSelect.disabled = !hasSelectable;
+        var emptyNote = document.getElementById('time-empty-note');
+        var noSlotsForUnit = false;
+        if (emptyNote) {
+          var selectedNames = unitMenuOptions.filter(function (facility) {
+            return selectedUnitIds[String(facility.id)];
+          }).map(function (facility) { return facility.name; });
+          noSlotsForUnit = !hasSelectable && selectedNames.length > 0;
+          if (noSlotsForUnit) {
+            emptyNote.textContent = 'No slots available for ' + selectedNames.join(', ') + ' on this date — please select another date.';
+            emptyNote.classList.remove('hidden');
+          } else {
+            emptyNote.classList.add('hidden');
+          }
+        }
+        if (noSlotsForUnit) setCourtAddDisabled(true);
         setSlotPopover(slotPopoverOpen);
       }
 
@@ -1385,8 +1612,7 @@
           return;
         }
         var bookableGroups = timeGroups.filter(function (group) {
-          var open = group.slots.some(function (slot) { return slot.available && !slot.is_passed; });
-          return open && (!selectedFromTime || group.key >= selectedFromTime);
+          return groupHasSelectableSlots(group) && (!selectedFromTime || group.key >= selectedFromTime);
         });
         if (!bookableGroups.length) {
           slotGrid.innerHTML = '<p class="col-span-2 text-sm text-slate-500">No available slots. Try another date.</p>';
@@ -1394,10 +1620,13 @@
         }
         slotGrid.innerHTML = bookableGroups.map(function (group) {
           var active = group.key === openTimeSlot;
+          var selectable = group.slots.filter(isSlotSelectable);
+          var unitNames = selectable.map(function (slot) { return slot.facility_name; }).join(', ');
           return '<button type="button" data-time-slot="' + EZB.esc(group.key) + '"' +
-            ' aria-pressed="' + (active ? 'true' : 'false') + '" class="rounded-xl border px-3 py-2.5 text-center text-sm font-semibold transition ' +
+            ' aria-pressed="' + (active ? 'true' : 'false') + '" class="rounded-xl border px-3 py-2.5 text-left text-sm font-semibold transition ' +
             (active ? 'border-emerald-600 bg-emerald-600 text-white shadow-sm' : 'border-slate-300 bg-white text-slate-900 hover:border-emerald-500 hover:bg-emerald-50') + '">' +
-            EZB.esc(EZB.timeShort(group.start_time) + ' – ' + EZB.timeShort(group.end_time)) + '</button>';
+            '<span class="block">' + EZB.esc(EZB.timeShort(group.start_time) + ' – ' + EZB.timeShort(group.end_time)) + '</span>' +
+            '<span class="mt-0.5 block truncate text-[10px] font-medium ' + (active ? 'text-emerald-50' : 'text-slate-500') + '">' + EZB.esc(unitNames) + ' · ' + selectable.length + ' left</span></button>';
         }).join('');
       }
 
@@ -1414,7 +1643,7 @@
       function selectedFacilitySlots(group) {
         var picked = selectedByTime[openTimeSlot] || Object.create(null);
         return group.slots.filter(function (slot) {
-          return !!picked[String(slot.slot_id)] && slot.available && !slot.is_passed;
+          return !!picked[String(slot.slot_id)] && slot.available && !slot.is_passed && !isSlotInCart(slot);
         });
       }
 
@@ -1425,6 +1654,12 @@
           ? chosen.length + ' unit' + (chosen.length === 1 ? '' : 's') + ' selected'
           : 'Select one or more units to continue.';
         facilityModalTotal.textContent = total === 0 ? 'Free' : EZB.money(total);
+      }
+
+      function setCourtAddDisabled(disabled) {
+        if (!courtAdd) return;
+        courtAdd.disabled = !!disabled;
+        courtAdd.classList.toggle('opacity-50', !!disabled);
       }
 
       function renderFacilityModal() {
@@ -1450,41 +1685,13 @@
             '<span class="min-w-0 truncate">' + EZB.esc(slot.facility_name) + ' · until ' + EZB.timeShort(slot.end_time) + '</span>' +
             '<span class="flex shrink-0 items-center gap-2 text-xs ' + (checked ? 'text-emerald-50' : 'text-slate-500') + '">' + (allowed ? EZB.esc(price) : EZB.esc(status)) + (checked && allowed ? ' <span class="text-sm">✓</span>' : '') + '</span></label>';
         }).join('');
-        var bookable = group.slots.filter(function (slot) { return slot.available && !slot.is_passed; });
-        var addable = bookable.filter(function (slot) { return !isSlotInCart(slot); });
-        var allChecked = addable.length > 0 && addable.every(function (slot) { return !!picked[String(slot.slot_id)]; });
-        // List every unit for this time in court order (Court 1, Court 2, Court 3); booked or
-        // otherwise unavailable ones stay visible as disabled rows instead of silently vanishing.
-        var orderedUnits = group.slots.slice().sort(function (a, b) {
-          return String(a.facility_name).localeCompare(String(b.facility_name), undefined, { numeric: true });
-        });
-        courtOptions.innerHTML = '<label class="flex cursor-pointer items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-sm font-bold ' +
-          (allChecked ? 'bg-emerald-600 text-white' : 'text-slate-900 hover:bg-slate-50') + '">' +
-          '<input type="checkbox" data-court-all' + (allChecked ? ' checked' : '') + ' class="sr-only">' +
-          '<span>Select All Available</span>' + (allChecked ? '<span class="text-sm">✓</span>' : '') + '</label>' +
-          orderedUnits.map(function (slot) {
-            if (!slot.available || slot.is_passed) {
-              return '<label class="flex items-center justify-between gap-3 rounded-lg bg-slate-50 px-3 py-2.5 text-sm font-semibold text-slate-500 opacity-50 cursor-not-allowed">' +
-                '<input type="checkbox" disabled class="sr-only">' +
-                '<span class="min-w-0 truncate">' + EZB.esc(slot.facility_name) + '</span>' +
-                '<span class="shrink-0 rounded-full bg-slate-200 px-2 py-0.5 text-[11px] font-bold text-slate-500">' + (slot.is_passed ? 'Passed' : 'Booked') + '</span></label>';
-            }
-            var inCart = isSlotInCart(slot);
-            var checked = !!picked[String(slot.slot_id)] || inCart;
-            return '<label class="flex ' + (inCart ? 'cursor-not-allowed opacity-70' : 'cursor-pointer') + ' items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-sm font-semibold transition ' +
-              (checked ? 'bg-emerald-600 text-white' : 'text-slate-900' + (inCart ? '' : ' hover:bg-emerald-50')) + '">' +
-              '<input type="checkbox" data-facility-check="' + EZB.esc(slot.slot_id) + '"' + (checked ? ' checked' : '') + (inCart ? ' disabled' : '') + ' class="sr-only">' +
-              '<span class="min-w-0 truncate">' + EZB.esc(slot.facility_name) + '</span>' +
-              '<span class="flex shrink-0 items-center gap-2 text-xs ' + (checked ? 'text-emerald-50' : 'text-indigo-700') + '">' +
-              (inCart ? 'In Cart ✓' : (slot.price_paise === 0 ? 'Free' : EZB.esc(EZB.money(slot.price_paise))) + (checked ? ' <span class="text-sm">✓</span>' : '')) + '</span></label>';
-          }).join('');
         courtPills.innerHTML = selectedFacilitySlots(group).map(function (slot) {
           return '<span class="inline-flex max-w-full items-center gap-1.5 rounded-full bg-emerald-600 py-1 pl-3 pr-1.5 text-xs font-bold text-white">' +
             '<span class="truncate">' + EZB.esc(slot.facility_name) + '</span>' +
             '<button type="button" data-court-remove="' + EZB.esc(slot.slot_id) + '" aria-label="Remove ' + EZB.esc(slot.facility_name) + '" class="grid h-4 w-4 shrink-0 place-items-center rounded-full leading-none hover:bg-white/20">×</button></span>';
         }).join('');
         updateFacilityModalTotals(group);
-        courtAdd.disabled = selectedFacilitySlots(group).length === 0;
+        setCourtAddDisabled(remainingSelectableSlots() === 0);
         courtPanel.classList.remove('hidden');
       }
 
@@ -1499,11 +1706,17 @@
       function openTimeGroup(key) {
         if (!categorySwitchAllowed(activeCategory)) return;
         var group = timeGroups.find(function (item) { return item.key === key; });
-        if (!group || !group.slots.some(function (slot) { return slot.available && !slot.is_passed; })) return;
+        if (!group || !groupHasSelectableSlots(group)) return;
         openTimeSlot = key;
         selectedSlot = group;
         setSlotPopover(false);
         if (!selectedByTime[key]) selectedByTime[key] = Object.create(null);
+        var picked = selectedByTime[key];
+        group.slots.forEach(function (slot) {
+          if (!slot.available || slot.is_passed || isSlotInCart(slot)) return;
+          if (facilityFilterId && String(slot.facility_id) !== facilityFilterId) return;
+          picked[String(slot.slot_id)] = true;
+        });
         renderGrid();
         updateSelection();
         renderFacilityModal();
@@ -1512,9 +1725,13 @@
       async function loadGrid() {
         gridData = null;
         timeGroups = [];
+        openTimeSlot = '';
+        selectedByTime = Object.create(null);
         selectedSlot = null;
+        unitMenuOptions = [];
+        selectedUnitIds = Object.create(null);
         if (!activeCategory) {
-          openTimeSlot = '';
+          unitStep.classList.add('hidden');
           renderGrid();
           closeFacilityModal();
           updateSelection();
@@ -1535,9 +1752,10 @@
               });
             });
           });
+          syncUnitSelect();
           buildTimeGroups();
           var firstOpen = timeGroups.find(function (group) {
-            return group.slots.some(function (slot) { return slot.available && !slot.is_passed; });
+            return groupHasSelectableSlots(group);
           });
           if (!openTimeSlot && firstOpen) openTimeGroup(firstOpen.key);
           renderGrid();
@@ -1555,11 +1773,10 @@
       }
 
       function applyUnitLabels() {
-        var noun = EZB.unitNounForVenue(venue || activeCategory);
         var label = document.getElementById('unit-label');
-        var placeholder = document.getElementById('unit-placeholder');
-        if (label) label.textContent = noun.singular;
-        if (placeholder) placeholder.textContent = '-- Select ' + noun.singular + ' --';
+        var name = activeCategory || 'Unit';
+        if (label) label.textContent = name;
+        if (unitSelect) unitSelect.setAttribute('aria-label', name);
       }
 
       async function loadVenue() {
@@ -2195,11 +2412,16 @@
       cartItemsEl.addEventListener('click', function (event) {
         var remove = event.target.closest('[data-remove-cart]');
         if (!remove) return;
-        cartItems.splice(Number(remove.dataset.removeCart), 1);
-        if (!cartItems.length) cartCategory = '';
-        renderCart();
-        renderFacilityModal();
+        removeCartItem(Number(remove.dataset.removeCart));
       });
+      var cartItemsAsideEl = document.getElementById('cart-items-aside');
+      if (cartItemsAsideEl) {
+        cartItemsAsideEl.addEventListener('click', function (event) {
+          var remove = event.target.closest('[data-remove-cart]');
+          if (!remove) return;
+          removeCartItem(Number(remove.dataset.removeCart));
+        });
+      }
       categoryTabs.addEventListener('click', function (event) {
         var tab = event.target.closest('[data-category]');
         if (!tab || tab.disabled || categoryLocked) return;
@@ -2212,6 +2434,50 @@
         renderCategoryTabs();
         applyUnitLabels();
         applyEarliestDate().then(loadGrid);
+      });
+
+      unitSelect.addEventListener('click', function () {
+        var opening = unitMenu.style.display !== 'block';
+        unitMenu.style.display = opening ? 'block' : 'none';
+        unitSelect.setAttribute('aria-expanded', opening ? 'true' : 'false');
+      });
+
+      unitMenu.addEventListener('change', function (event) {
+        var input = event.target.closest('[data-unit-check]');
+        if (!input) return;
+        var id = input.getAttribute('data-unit-check');
+        if (input.checked) {
+          selectedUnitIds[id] = true;
+        } else {
+          var remaining = Object.keys(selectedUnitIds).filter(function (key) { return selectedUnitIds[key] && key !== id; });
+          if (!remaining.length) {
+            input.checked = true;
+            return;
+          }
+          delete selectedUnitIds[id];
+        }
+        updateUnitSummary();
+        applyUnitSlotFilter();
+        selectedByTime = Object.create(null);
+        openTimeSlot = '';
+        selectedSlot = null;
+        buildTimeGroups();
+        var firstOpen = timeGroups.find(function (group) {
+          return groupHasSelectableSlots(group);
+        });
+        if (firstOpen) {
+          openTimeGroup(firstOpen.key);
+        } else {
+          renderGrid();
+          updateSelection();
+        }
+      });
+
+      document.addEventListener('click', function (event) {
+        if (!unitSelect.parentElement.contains(event.target)) {
+          unitMenu.style.display = 'none';
+          unitSelect.setAttribute('aria-expanded', 'false');
+        }
       });
 
       slotDate.addEventListener('change', function () {
@@ -2294,20 +2560,6 @@
         updateSelection();
       }
       facilityModalOptions.addEventListener('change', handleCourtCheck);
-      courtOptions.addEventListener('change', handleCourtCheck);
-      courtTrigger.addEventListener('click', function () {
-        var open = courtDropdown.classList.toggle('hidden') === false;
-        courtTrigger.setAttribute('aria-expanded', open ? 'true' : 'false');
-      });
-      document.addEventListener('click', function (event) {
-        if (event.target.closest('#court-trigger') || event.target.closest('#court-dropdown')) return;
-        courtDropdown.classList.add('hidden');
-        courtTrigger.setAttribute('aria-expanded', 'false');
-      });
-      document.getElementById('court-done').addEventListener('click', function () {
-        courtDropdown.classList.add('hidden');
-        courtTrigger.setAttribute('aria-expanded', 'false');
-      });
       courtPills.addEventListener('click', function (event) {
         var remove = event.target.closest('[data-court-remove]');
         if (!remove) return;
@@ -2395,6 +2647,15 @@
           ? '<button type="button" data-pay-order="' + EZB.esc(booking.gateway_order_id) + '" class="rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white">Pay Now</button>'
           : '';
         var manage = !cancelled && !pendingPayment && isUpcomingBooking(booking) && (booking.can_reschedule || booking.can_cancel);
+        var cutoffBlocked = confirmed && isUpcomingBooking(booking) && !booking.checked_in_at && !booking.can_reschedule && !booking.can_cancel;
+        var cutoffNotice = '';
+        if (cutoffBlocked) {
+          var waPhone = String(booking.venue_contact_phone || '').replace(/[^0-9]/g, '');
+          var cutoffLabel = 'Cutoff passed — Contact Venue';
+          cutoffNotice = waPhone
+            ? '<a href="https://wa.me/' + waPhone + '?text=' + encodeURIComponent('Hi, I need help with booking ' + code) + '" target="_blank" rel="noopener" class="mt-2 inline-block text-[11px] font-bold text-amber-700 underline">' + cutoffLabel + '</a>'
+            : '<p class="mt-2 text-[11px] font-bold text-amber-700">' + cutoffLabel + '</p>';
+        }
         var bookAgainLink = cancelled || pendingPayment
           ? ''
           : '<a href="' + (venueCode ? '/book/' + encodeURIComponent(venueCode) : '/') + '" class="' + compact + ' border-slate-300 text-slate-700 hover:bg-slate-50">Book Again</a>';
@@ -2424,6 +2685,7 @@
           '    <span class="shrink-0 rounded px-2 py-0.5 text-[10px] font-bold ' + statusClass + '">' + EZB.esc(bookingStatusLabel(booking)) + '</span>',
           '  </div>',
           '  <p class="mt-1.5 truncate text-sm font-bold text-slate-800">' + detailLine + '</p>',
+          cutoffNotice ? '  ' + cutoffNotice : '',
           refundStripHtml ? '  ' + refundStripHtml : '',
           '  <div class="mt-2 flex flex-wrap items-center justify-between gap-1.5">',
           '    <span class="text-sm font-black text-indigo-700">' + amountLabel + '</span>',

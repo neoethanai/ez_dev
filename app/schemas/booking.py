@@ -54,6 +54,8 @@ class BookingOut(PublicPaymentOptionsOut):
     refund_amount_paise: int = 0
     can_cancel: bool = False
     can_reschedule: bool = False
+    reschedule_cutoff_at: datetime | None = None
+    venue_contact_phone: str | None = None
     is_open_game: bool = False
     players_needed: int = 0
     skill_level: SkillLevel | None = None

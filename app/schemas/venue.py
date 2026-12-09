@@ -114,6 +114,8 @@ class VenueCreate(BaseModel):
     payment_gateway: PaymentGateway = "razorpay"
     gateway_merchant_id: str | None = Field(default=None, max_length=120)
     gateway_secret_key: str | None = Field(default=None, max_length=200)
+    cancellation_cutoff_hours: int = Field(default=12, ge=-1, le=168)
+    max_free_bookings_per_day: int = Field(default=1, ge=0, le=50)
 
     @field_validator("google_maps_url")
     def validate_maps_url(cls, value: str | None) -> str | None:
@@ -167,6 +169,8 @@ class VenueUpdate(BaseModel):
     payment_gateway: PaymentGateway | None = None
     gateway_merchant_id: str | None = Field(default=None, max_length=120)
     gateway_secret_key: str | None = Field(default=None, max_length=200)
+    cancellation_cutoff_hours: int | None = Field(default=None, ge=-1, le=168)
+    max_free_bookings_per_day: int | None = Field(default=None, ge=0, le=50)
 
     @field_validator("google_maps_url")
     def validate_maps_url(cls, value: str | None) -> str | None:
@@ -224,6 +228,8 @@ class VenueOut(BaseModel):
     payment_mode: str = "BOTH"
     pass_style: str = "standard"
     owner_cancellation_count: int = 0
+    cancellation_cutoff_hours: int = 12
+    max_free_bookings_per_day: int = 1
 
 
 class VenuePaymentSettingsUpdate(BaseModel):
@@ -666,3 +672,5 @@ class PublicVenueOut(PublicPaymentOptionsOut):
     facilities: list[FacilityOut]
     whatsapp_deep_link: str | None
     pass_style: str = "standard"
+    cancellation_cutoff_hours: int = 12
+    max_free_bookings_per_day: int = 1

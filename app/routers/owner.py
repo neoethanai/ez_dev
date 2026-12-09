@@ -125,6 +125,7 @@ def list_owner_bookings(
     status_filter: str = Query(
         "all", pattern="^(all|pending_checkin|checked_in|pay_at_venue_due|payment_claimed)$"
     ),
+    sort: str = Query("newest", pattern="^(newest|oldest|slot_time)$"),
     start_date: date | None = Query(None),
     end_date: date | None = Query(None),
     limit: int = Query(15, ge=1, le=100),
@@ -139,6 +140,7 @@ def list_owner_bookings(
         search=search,
         facility_id=facility_id,
         status_filter=status_filter,
+        sort=sort,
         start_date=start_date,
         end_date=end_date,
         limit=limit,
@@ -165,6 +167,15 @@ def check_in_owner_booking(
     db: Session = Depends(get_db),
 ) -> OwnerBookingOut:
     return booking_service.owner_check_in_booking(db=db, owner=current_user, booking_id=booking_id)
+
+
+@router.post("/bookings/{booking_id}/undo-check-in", response_model=OwnerBookingOut)
+def undo_check_in_owner_booking(
+    booking_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> OwnerBookingOut:
+    return booking_service.owner_undo_check_in(db=db, owner=current_user, booking_id=booking_id)
 
 
 @router.post("/bookings/{booking_id}/mark-paid", response_model=OwnerBookingOut)

@@ -102,6 +102,12 @@ def get_venue_by_code(venue_code: str, db: Session = Depends(get_db)) -> PublicV
         venue_type=getattr(venue, "venue_type", None),
         photos_json=getattr(venue, "photos_json", None),
         house_rules=getattr(venue, "house_rules", None),
+        cancellation_cutoff_hours=int(getattr(venue, "cancellation_cutoff_hours", 12) or 0)
+        if getattr(venue, "cancellation_cutoff_hours", 12) is not None
+        else 12,
+        max_free_bookings_per_day=int(getattr(venue, "max_free_bookings_per_day", 1) or 0)
+        if getattr(venue, "max_free_bookings_per_day", 1) is not None
+        else 1,
         whatsapp_deep_link=venue_service.build_whatsapp_booking_link_for_venue(db=db, venue=venue),
         facilities=[
             FacilityOut(

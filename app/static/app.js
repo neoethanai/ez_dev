@@ -111,7 +111,9 @@
         renderIdentityPill();
       }
     } catch (error) {
-      // Keep any cached identity when the token is no longer valid.
+      // api() clears an expired token; drop the stale identity with it.
+      // Keep the cached identity on network errors, where the token survives.
+      if (!getToken()) renderIdentityPill();
     }
     return session();
   }
@@ -163,8 +165,8 @@
         console.error('[EZB.api] 404 Not Found:', method, path, data);
       }
       /* An authenticated request with an expired token must not leave a stale
-       * shell behind. Clear the cached identity and restart at /login with a
-       * safe return path so the user resumes where they left off. */
+       * shell behind. Clear the cached identity; only protected pages bounce
+       * to /login. Public booking pages stay put and continue in guest mode. */
       if (
         response.status === 401 &&
         token &&
@@ -172,8 +174,10 @@
         opts.authRedirect !== false
       ) {
         clearSession();
-        if (window.location.pathname !== '/login') {
-          var returnTo = window.location.pathname + window.location.search;
+        var pathname = window.location.pathname;
+        var onPublicBookingPage = pathname === '/book' || pathname.indexOf('/book/') === 0;
+        if (!onPublicBookingPage && pathname !== '/login') {
+          var returnTo = pathname + window.location.search;
           window.location.replace('/login?next=' + encodeURIComponent(returnTo));
         }
       }
@@ -1144,18 +1148,24 @@
     var overlay = document.createElement('div');
     overlay.className = 'fixed inset-0 z-[75] hidden items-center justify-center bg-slate-900/50 p-4';
     overlay.innerHTML =
-      '<div class="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl space-y-3 text-slate-900">' +
-        '<h3 class="text-lg font-bold">Reschedule Booking</h3>' +
-        '<p class="text-xs text-slate-500">Choose another available slot at the same facility. Changes close 2 hours before the slot.</p>' +
-        '<label class="block text-xs font-semibold uppercase tracking-wide text-slate-500" for="ezb-reschedule-date">Date</label>' +
-        '<input id="ezb-reschedule-date" type="date" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">' +
-        '<div id="ezb-reschedule-slots" class="grid grid-cols-3 gap-2"></div>' +
-        '<div id="ezb-reschedule-pay" class="hidden rounded-xl bg-amber-50 p-3 space-y-2">' +
+      '<div class="flex max-h-[85vh] w-full max-w-md flex-col overflow-hidden rounded-2xl bg-white text-slate-900 shadow-xl">' +
+        '<div class="shrink-0 border-b border-slate-200 bg-slate-50 px-5 py-4">' +
+          '<div class="flex items-start justify-between gap-3">' +
+            '<div>' +
+              '<h3 class="text-lg font-bold">Reschedule Booking</h3>' +
+              '<p class="mt-0.5 text-xs text-slate-500">Same facility. We reuse the mobile number from this booking.</p>' +
+            '</div>' +
+            '<button data-reschedule-cancel type="button" aria-label="Close reschedule" class="rounded-full p-1.5 text-xl leading-none text-slate-400 hover:bg-slate-200 hover:text-slate-700">&times;</button>' +
+          '</div>' +
+          '<label class="mt-3 block text-xs font-semibold uppercase tracking-wide text-slate-500" for="ezb-reschedule-date">Date</label>' +
+          '<input id="ezb-reschedule-date" type="date" class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">' +
+        '</div>' +
+        '<div class="px-5 pt-4">' +
+          '<div id="ezb-reschedule-slots" class="grid grid-cols-2 gap-2" style="max-height: 52vh; overflow-y: auto;"></div>' +
+        '</div>' +
+        '<div id="ezb-reschedule-pay" class="mx-5 mb-4 mt-3 hidden space-y-2 rounded-xl bg-amber-50 p-3">' +
           '<p class="text-xs text-amber-800">Pay the price difference to confirm the new slot.</p>' +
           '<button data-topup-pay type="button" class="w-full rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white">Pay Difference (Mock Confirm)</button>' +
-        '</div>' +
-        '<div class="flex justify-end gap-2 pt-1">' +
-          '<button data-reschedule-cancel type="button" class="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-600">Close</button>' +
         '</div>' +
       '</div>';
     document.body.appendChild(overlay);
@@ -1180,7 +1190,9 @@
         var optionsHtml = (slots || []).filter(function (slot) {
           return slot.id !== booking.slot_id && slot.status === 'available' && !slot.is_passed;
         }).map(function (slot) {
-          return '<button data-slot-id="' + slot.id + '" type="button" class="rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100">' + esc(timeShort(slot.start_time)) + '</button>';
+          var unitName = slot.facility_name || booking.facility_name || 'Unit';
+          var label = timeShort(slot.start_time) + ' • ' + unitName;
+          return '<button data-slot-id="' + slot.id + '" type="button" class="rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-2 text-left text-[11px] font-semibold leading-tight text-indigo-700 hover:bg-indigo-100">' + esc(label) + '</button>';
         }).join('');
         slotsBox.innerHTML = optionsHtml || '<p class="col-span-full text-xs text-slate-500">No available slots on this date.</p>';
       } catch (error) {

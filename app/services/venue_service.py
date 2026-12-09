@@ -1258,6 +1258,12 @@ def create_venue(db: Session, owner: User, payload: VenueCreate) -> Venue:
         payment_gateway=getattr(payload, "payment_gateway", "razorpay") or "razorpay",
         gateway_merchant_id=_clean_optional(getattr(payload, "gateway_merchant_id", None)),
         gateway_secret_key=_clean_optional(getattr(payload, "gateway_secret_key", None)),
+        cancellation_cutoff_hours=int(getattr(payload, "cancellation_cutoff_hours", 12) or 0)
+        if getattr(payload, "cancellation_cutoff_hours", 12) is not None
+        else 12,
+        max_free_bookings_per_day=int(getattr(payload, "max_free_bookings_per_day", 1) or 0)
+        if getattr(payload, "max_free_bookings_per_day", 1) is not None
+        else 1,
         is_paid_active=False,
         included_facilities_quota=included_quota,
         paid_extra_facilities=0,
@@ -1305,6 +1311,10 @@ def update_venue(db: Session, owner: User, venue_id: int, payload: VenueUpdate) 
     ):
         if field_name in data:
             data[field_name] = _clean_optional(data[field_name])
+
+    for policy_field in ("cancellation_cutoff_hours", "max_free_bookings_per_day"):
+        if policy_field in data and data[policy_field] is None:
+            data.pop(policy_field)
 
     if "payment_gateway" in data and data["payment_gateway"] is None:
         data.pop("payment_gateway")

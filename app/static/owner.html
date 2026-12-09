@@ -124,6 +124,9 @@
       font-weight: 700; color: #0f172a;
     }
     .ezb-owner-summary strong { color: #4338ca; }
+    /* KPI strip: never clip card tops/borders inside the tab panel. */
+    .ezb-kpi-strip { overflow: visible; padding-top: 2px; }
+    .ezb-kpi-strip > div { min-width: 0; overflow: visible; }
     .ezb-owner-tabs {
       display: flex; align-items: center; gap: .5rem; min-width: 0;
       overflow-x: auto; scrollbar-width: none; -ms-overflow-style: none;
@@ -362,7 +365,12 @@
         <button id="needs-action-pill" type="button" class="filter-pill rounded-full bg-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700">Needs Action</button>
         <button data-filter="upcoming" class="filter-pill rounded-full bg-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700">Upcoming</button>
         <button data-filter="all" class="filter-pill rounded-full bg-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700">All</button>
-        <button id="more-filters-btn" type="button" aria-expanded="false" aria-controls="more-filters" class="ml-auto mr-0 self-end shrink-0 rounded-full border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">More Filters ▾</button>
+        <select id="booking-sort" aria-label="Sort bookings" class="ml-auto shrink-0 rounded-full border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600">
+          <option value="newest">Newest First</option>
+          <option value="oldest">Oldest First</option>
+          <option value="slot_time">Slot Time ↑</option>
+        </select>
+        <button id="more-filters-btn" type="button" aria-expanded="false" aria-controls="more-filters" class="shrink-0 rounded-full border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">More Filters ▾</button>
       </div>
       <div id="more-filters" class="hidden space-y-2 rounded-xl border border-slate-200 bg-white p-3">
         <div class="flex flex-wrap items-center gap-2 text-xs text-slate-600">
@@ -378,8 +386,8 @@
           <button id="ledger-range-btn" type="button" class="rounded-lg bg-indigo-600 px-3 py-1.5 font-semibold text-white">Apply</button>
         </div>
         <div class="flex flex-wrap items-center gap-2">
-          <label for="booking-facility" class="text-xs font-semibold uppercase tracking-wide text-slate-500">Facility</label>
-          <select id="booking-facility" class="rounded-lg border border-slate-300 px-2 py-1.5 text-xs"><option value="">All facilities</option></select>
+          <label for="booking-facility" class="text-xs font-semibold uppercase tracking-wide text-slate-500">Unit</label>
+          <select id="booking-facility" class="rounded-lg border border-slate-300 px-2 py-1.5 text-xs"><option value="">All units</option></select>
           <span class="mx-1 h-4 w-px bg-slate-300"></span>
           <button data-status-filter="all" class="status-pill rounded-full bg-indigo-600 px-2.5 py-1.5 text-[11px] font-semibold text-white">All</button>
           <button data-status-filter="pending_checkin" class="status-pill rounded-full bg-slate-200 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700">Pending Check-In</button>
@@ -624,6 +632,26 @@
           </label>
           <label class="flex items-center gap-2 text-sm text-slate-700"><input id="venue-form-allow-pay-at-venue" name="allow_pay_at_venue" type="checkbox" class="rounded border-slate-300"> Allow Pay at Venue</label>
           <label class="flex items-center gap-2 text-sm text-slate-700"><input id="venue-form-allow-online" name="allow_online_payment" type="checkbox" checked class="rounded border-slate-300"> Allow Online Payment / Cashfree</label>
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label class="block text-xs font-semibold uppercase tracking-wide text-slate-500">Cancellation cutoff
+              <select id="venue-form-cancel-cutoff" name="cancellation_cutoff_hours" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal normal-case tracking-normal text-slate-900">
+                <option value="0">0 hrs · any time before slot</option>
+                <option value="2">2 hrs</option>
+                <option value="6">6 hrs</option>
+                <option value="12" selected>12 hrs (default)</option>
+                <option value="24">24 hrs</option>
+                <option value="-1">-1 · non-cancellable (paid)</option>
+              </select>
+            </label>
+            <label class="block text-xs font-semibold uppercase tracking-wide text-slate-500">Max free bookings / day
+              <select id="venue-form-max-free" name="max_free_bookings_per_day" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal normal-case tracking-normal text-slate-900">
+                <option value="1" selected>1 (default)</option>
+                <option value="2">2</option>
+                <option value="3">3</option>
+                <option value="0">0 · unlimited</option>
+              </select>
+            </label>
+          </div>
           <select id="venue-form-category" name="business_category" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
             <option value="">Business Category (optional)</option>
             <option value="Clinic">Clinic</option>
@@ -859,6 +887,26 @@
       </label>
       <label class="flex items-center gap-2 text-sm text-slate-700"><input id="venue-edit-allow-pay-at-venue" type="checkbox" class="rounded border-slate-300"> Allow Pay at Venue</label>
       <label class="flex items-center gap-2 text-sm text-slate-700"><input id="venue-edit-allow-online" type="checkbox" class="rounded border-slate-300"> Allow Online Payment / Cashfree</label>
+      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <label class="block text-xs font-semibold uppercase tracking-wide text-slate-500">Cancellation cutoff
+          <select id="venue-edit-cancel-cutoff" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal normal-case tracking-normal text-slate-900">
+            <option value="0">0 hrs · any time before slot</option>
+            <option value="2">2 hrs</option>
+            <option value="6">6 hrs</option>
+            <option value="12">12 hrs (default)</option>
+            <option value="24">24 hrs</option>
+            <option value="-1">-1 · non-cancellable (paid)</option>
+          </select>
+        </label>
+        <label class="block text-xs font-semibold uppercase tracking-wide text-slate-500">Max free bookings / day
+          <select id="venue-edit-max-free" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal normal-case tracking-normal text-slate-900">
+            <option value="1">1 (default)</option>
+            <option value="2">2</option>
+            <option value="3">3</option>
+            <option value="0">0 · unlimited</option>
+          </select>
+        </label>
+      </div>
       <select id="venue-edit-category" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm">
         <option value="">Business Category (optional)</option>
         <option value="Clinic">Clinic</option>
@@ -1038,7 +1086,7 @@
 
   <script>
   (function () {
-    var state = { venues: [], facilities: [], presets: [], selectedFacilityId: null, slotCategoryKey: '', slotAllCategory: false, bookings: [], bookingOffset: 0, bookingFilter: 'today', needsActionOnly: false, bookingSearch: '', bookingFacilityId: '', bookingStatusFilter: 'all', bookingTotal: 0, bookingsRequestSeq: 0, ledgerStartDate: '', ledgerEndDate: '', slotModal: null, isStaff: false, staffRole: null, pricingInfo: null, staffByVenue: {}, extraFacilityFeePaise: null, gstEnabled: false, gstRatePercent: 0, gstInclusive: false, assistedSetupFeePaise: null, assistedSetupFeeInr: null, supportWhatsappNumber: '', platformNotice: '', followupVenueId: null, followups: null, seenBookingIds: Object.create(null), syncInFlight: false, quotaError: null, scheduleAlerts: [], scheduleAlertsHidden: false, scheduleAlertsShowAll: false, scheduleOverview: null, scheduleHistoryLogs: [], scheduleHistoryShowAll: false, scheduleHistoryFilter: 'all', quotaUnlockOrder: null, supportTickets: [], selectedVenueId: null, activeVenueCategory: '', quickSlotIds: [], quickShowPast: false, showPastSlots: false, scheduleView: 'list', matrixSlots: [], matrixBookings: [], dailyRows: [] };
+    var state = { venues: [], facilities: [], presets: [], selectedFacilityId: null, slotCategoryKey: '', slotAllCategory: false, bookings: [], bookingOffset: 0, bookingFilter: 'today', needsActionOnly: false, bookingSearch: '', bookingFacilityId: '', bookingStatusFilter: 'all', bookingSort: 'newest', bookingTotal: 0, bookingsRequestSeq: 0, ledgerStartDate: '', ledgerEndDate: '', slotModal: null, isStaff: false, staffRole: null, pricingInfo: null, staffByVenue: {}, extraFacilityFeePaise: null, gstEnabled: false, gstRatePercent: 0, gstInclusive: false, assistedSetupFeePaise: null, assistedSetupFeeInr: null, supportWhatsappNumber: '', platformNotice: '', followupVenueId: null, followups: null, seenBookingIds: Object.create(null), syncInFlight: false, quotaError: null, scheduleAlerts: [], scheduleAlertsHidden: false, scheduleAlertsShowAll: false, scheduleOverview: null, scheduleHistoryLogs: [], scheduleHistoryShowAll: false, scheduleHistoryFilter: 'all', quotaUnlockOrder: null, supportTickets: [], selectedVenueId: null, activeVenueCategory: '', quickSlotIds: [], quickShowPast: false, showPastSlots: false, scheduleView: 'list', matrixSlots: [], matrixBookings: [], dailyRows: [] };
     var NOTICE_DISMISS_KEY = 'ezzibook_platform_notice_dismissed';
     var QUOTA_UTR_PATTERN = /^[A-Za-z0-9]{12,35}$/;
     // Keep this identical to WALK_IN_ROUTE in app/routers/owner.py (plus the router prefix).
@@ -1993,9 +2041,8 @@
           return (Number.isFinite(start) && start <= now + 2 * 60 * 60 * 1000) ? 0 : 1;
         };
         list.sort(function(a, b){ return rank(a) - rank(b) || startMs(a) - startMs(b); });
-      } else {
-        list.sort(function(a, b){ return startMs(a) - startMs(b); });
       }
+      // Other tabs keep the server order (Newest / Oldest / Slot Time).
       return list;
     }
 
@@ -2015,6 +2062,56 @@
     /* Compact 2-line expandable row: time+unit / status pill, then customer+code /
      * single primary action. Tap the card to reveal [data-card-details] (phone,
      * cancellation reason, secondary actions — kept in the DOM for Playwright). */
+    function maskedPhoneSuffix(phone) {
+      var digits = String(phone || '').replace(/\D/g, '');
+      return digits.length >= 4 ? ' • ••••' + digits.slice(-4) : '';
+    }
+
+    function deskVenue(booking) {
+      return state.venues.find(function(v){ return String(v.id) === String(booking.venue_id); }) || null;
+    }
+
+    function customerWhatsappLink(phone, message) {
+      var digits = withIndiaCode(whatsappDigits(phone));
+      if (!digits) return '';
+      return 'https://wa.me/' + digits + '?text=' + encodeURIComponent(message || '');
+    }
+
+    function venueBookingLink(venue) {
+      if (!venue) return '';
+      var session = EZB.session() || {};
+      var digits = withIndiaCode(whatsappDigits(venue.whatsapp_number || venue.contact_phone));
+      if (!digits) digits = withIndiaCode(whatsappDigits(session.phone));
+      if (digits) {
+        return 'https://wa.me/' + digits + '?text=' +
+          encodeURIComponent('Hi ' + venue.name + ' (' + venue.venue_code + ')');
+      }
+      return venue.venue_code ? window.location.origin + '/book/' + venue.venue_code : '';
+    }
+
+    function deskBookingWhatsappMessage(b, venue) {
+      var name = b.customer_name || 'Guest';
+      var venueLabel = venue ? venue.name : venueName(b.venue_id);
+      var statusU = String(b.status || '').toUpperCase();
+      var completed = Boolean(b.checked_in_at) || statusU === 'CHECKED_IN' || statusU === 'COMPLETED';
+      if (completed) {
+        return 'Hi ' + name + ', thanks for visiting ' + venueLabel +
+          '! Book your next visit anytime here: ' + venueBookingLink(venue);
+      }
+      var code = b.cart_group_code || b.booking_code || '';
+      var time = EZB.timeShort(b.start_time) + ' - ' + EZB.timeShort(b.end_time);
+      var unit = b.facility_name || ('Facility #' + b.facility_id);
+      return 'Hi ' + name + ', reminder for your booking (' + code + ') at ' + venueLabel +
+        ' on ' + (b.slot_date || '') + ' (' + time + ' \u2014 ' + unit + ').';
+    }
+
+    function deskFollowupWhatsappMessage(b, venue) {
+      var name = b.customer_name || 'Guest';
+      var venueLabel = venue ? venue.name : venueName(b.venue_id);
+      return 'Hi ' + name + ', thanks for visiting ' + venueLabel +
+        '! This is your scheduled follow-up. Book your next slot here: ' + venueBookingLink(venue);
+    }
+
     function bookingRow(b) {
       var ps = String(b.payment_status || '').toUpperCase();
       var statusU = String(b.status || '').toUpperCase();
@@ -2024,6 +2121,7 @@
       var primaryCls = 'shrink-0 whitespace-nowrap rounded-lg px-3 py-2 text-xs font-bold';
       var secondaryCls = 'rounded-lg border px-2.5 py-1.5 text-[11px] font-bold';
       var payLabel = EZB.paymentLabel(b);
+      var isFree = Number(b.amount_paise || 0) === 0;
       var paid = ps === 'PAID' || b.payment_method === 'FREE';
       var pendingAtVenue = b.payment_method === 'PAY_AT_VENUE' && !paid;
       var checkInNeeded = (b.status === 'confirmed' || (b.status === 'pending_payment' && b.payment_method === 'PAY_AT_VENUE')) && !b.checked_in_at && !claimed;
@@ -2041,15 +2139,24 @@
           (statusU === 'NO_SHOW' ? 'NO-SHOW' : 'CANCELLED') + '</span>';
       else if (checkedIn) statusPill = '<span class="shrink-0 whitespace-nowrap rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-black text-emerald-700">CHECKED IN ✓</span>';
       else if (pendingAtVenue) statusPill = '<span class="shrink-0 whitespace-nowrap rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-800">COLLECT ' + money(b.amount_paise || 0) + '</span>';
-      else if (paid) statusPill = '<span class="shrink-0 whitespace-nowrap rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-black text-emerald-700">PAID</span>';
+      else if (paid) statusPill = isFree
+        ? '<span class="shrink-0 whitespace-nowrap rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-black text-indigo-700">FREE</span>'
+        : '<span class="shrink-0 whitespace-nowrap rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-black text-emerald-700">PAID</span>';
       else statusPill = '<span class="shrink-0 whitespace-nowrap rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-black text-amber-700">' + esc(payLabel) + '</span>';
+      var undoCheckIn = checkedIn && !closed
+        ? '<button type="button" data-action="undo-checkin" data-id="' + b.id + '" aria-label="Undo check-in" class="shrink-0 whitespace-nowrap rounded-full border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-bold text-slate-600 hover:border-rose-300 hover:text-rose-700">Undo</button>'
+        : '';
       // 1-tap per-booking follow-up, shown only on checked-in cards so the desk
       // height and layout stay exactly as before for every other state.
+      var bookingVenue = deskVenue(b);
       var followUpControl = '';
       if (checkedIn) {
         if (b.followup_date) {
+          var followupHref = customerWhatsappLink(b.customer_phone, deskFollowupWhatsappMessage(b, bookingVenue));
           followUpControl = '<span class="inline-flex items-center gap-1 whitespace-nowrap">' +
-            '<span class="text-[10px] font-semibold text-indigo-700">Follow-up: ' + esc(b.followup_date) + '</span>' +
+            (followupHref
+              ? '<a href="' + esc(followupHref) + '" target="_blank" rel="noopener" class="rounded-full bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 hover:bg-indigo-100">Follow-up: ' + esc(b.followup_date) + '</a>'
+              : '<span class="text-[10px] font-semibold text-indigo-700">Follow-up: ' + esc(b.followup_date) + '</span>') +
             '<button type="button" data-action="followup-clear" data-id="' + b.id + '" aria-label="Clear follow-up" class="grid h-4 w-4 place-items-center rounded-full bg-slate-100 text-[10px] font-black leading-none text-slate-500 hover:bg-rose-100 hover:text-rose-700">×</button>' +
           '</span>';
         } else {
@@ -2078,7 +2185,14 @@
       }
       var phone = String(b.customer_phone || '').trim();
       var detailLines = '';
-      if (phone) detailLines += '<p class="min-w-0 break-all text-xs font-semibold text-slate-600">Phone: <a href="tel:' + esc(phone) + '" class="font-mono text-indigo-700 underline">' + esc(phone) + '</a></p>';
+      if (phone) {
+        var phoneHref = customerWhatsappLink(phone, deskBookingWhatsappMessage(b, bookingVenue));
+        detailLines += '<p class="min-w-0 break-all text-xs font-semibold text-slate-600">Phone: ' +
+          (phoneHref
+            ? '<a href="' + esc(phoneHref) + '" target="_blank" rel="noopener" class="inline-flex items-center gap-1 font-mono text-emerald-700 underline hover:text-emerald-900"><span class="rounded-full bg-emerald-100 px-1.5 py-0.5 font-sans text-[9px] font-black uppercase tracking-wide text-emerald-700">WhatsApp</span>' + esc(phone) + '</a>'
+            : '<span class="font-mono text-slate-600">' + esc(phone) + '</span>') +
+          '</p>';
+      }
       detailLines += '<p class="min-w-0 text-[11px] font-semibold text-slate-500">' + esc(b.status) + (b.amount_paise === 0 ? ' · Free' : ' · ' + money(b.amount_paise || 0)) + '</p>';
       if (b.cancellation_reason) detailLines += '<p class="min-w-0 break-words text-xs text-rose-600">Reason: ' + esc(b.cancellation_reason) + '</p>';
       var claimDetails = claimed
@@ -2107,10 +2221,10 @@
       return '<div data-booking-card="' + b.id + '" class="min-w-0 cursor-pointer rounded-xl border px-3 py-2.5 ' + (claimed ? 'border-emerald-300 bg-emerald-50/60 ring-2 ring-emerald-200' : 'border-slate-100 bg-white') + '">' +
         '<div class="flex items-center justify-between gap-2">' +
           '<p class="min-w-0 flex-1 truncate text-[13px] font-extrabold leading-tight text-slate-900">' + esc(timeLine) + '</p>' +
-          '<span class="flex shrink-0 items-center gap-1">' + statusPill + followUpControl + '</span>' +
+          '<span class="flex shrink-0 items-center gap-1">' + statusPill + undoCheckIn + followUpControl + '</span>' +
         '</div>' +
         '<div class="mt-1.5 flex items-center justify-between gap-2">' +
-          '<p class="min-w-0 flex-1 truncate text-[13px] font-semibold leading-tight text-slate-600">' + esc(b.customer_name || 'Guest') +
+          '<p class="min-w-0 flex-1 truncate text-[13px] font-semibold leading-tight text-slate-600">' + esc(b.customer_name || 'Guest') + esc(maskedPhoneSuffix(b.customer_phone)) +
             ' <span class="font-mono text-[11px] font-bold text-slate-400">' + esc(b.booking_code) + '</span></p>' +
           primaryAction +
         '</div>' +
@@ -2204,7 +2318,6 @@
     function renderNoBookings() {
       state.bookings = [];
       state.bookingTotal = 0;
-      state.bookingVisibleLimit = 10;
       $('sum-online').textContent = money(0);
       $('sum-venue-paid').textContent = money(0);
       $('sum-refunds-due').textContent = money(0);
@@ -2215,37 +2328,28 @@
       $('bookings-load-more').classList.add('hidden');
     }
 
-    // Lightweight 10-per-page pagination over the already-loaded rows.
+    // Server-paged list (20 per page): every loaded row stays visible.
     function renderOwnerBookings() {
       var filtered = deskSortedRows(deskVisibleBookings(visibleBookings()));
-      var limit = state.bookingVisibleLimit || 10;
-      var shown = filtered.slice(0, limit);
-      var pendingServer = Math.max(0, (Number(state.bookingTotal) || 0) - state.bookings.length);
-      var total = filtered.length + pendingServer;
-      $('owner-bookings').innerHTML = shown.length
-        ? renderBookingGroups(shown)
+      var serverTotal = Number(state.bookingTotal) || 0;
+      var total = Math.max(serverTotal, filtered.length);
+      $('owner-bookings').innerHTML = filtered.length
+        ? renderBookingGroups(filtered)
         : '<div class="rounded-xl border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">No bookings found.</div>';
       var btn = $('bookings-load-more');
-      var more = shown.length < filtered.length || pendingServer > 0;
+      var more = state.bookings.length < serverTotal;
       btn.classList.toggle('hidden', !more);
-      btn.textContent = more ? 'Show 10 more (showing ' + shown.length + ' of ' + total + ')' : 'Load more';
+      btn.textContent = more ? 'Load More (' + state.bookings.length + ' of ' + total + ')' : 'Load more';
     }
 
     async function loadBookings(reset, options) {
       var opts = options || {};
-      // "Load more" reveals the next 10 client-side before fetching deeper pages.
-      if (!reset && (state.bookingVisibleLimit || 10) < deskVisibleBookings(visibleBookings()).length) {
-        state.bookingVisibleLimit = (state.bookingVisibleLimit || 10) + 10;
-        renderOwnerBookings();
-        return;
-      }
       var requestSeq = ++state.bookingsRequestSeq;
       if (reset) { state.bookingOffset = 0; state.bookings = []; }
-      state.bookingVisibleLimit = reset ? 10 : (state.bookingVisibleLimit || 10) + 10;
       var dateFilter = state.needsActionOnly ? 'all' : state.bookingFilter;
       var statusFilter = state.needsActionOnly ? 'all' : state.bookingStatusFilter;
-      var pageSize = '100';
-      var qs = new URLSearchParams({ date_filter: dateFilter, status_filter: statusFilter, limit: pageSize, offset: String(state.bookingOffset) });
+      var pageSize = '20';
+      var qs = new URLSearchParams({ date_filter: dateFilter, status_filter: statusFilter, sort: state.bookingSort || 'newest', limit: pageSize, offset: String(state.bookingOffset) });
       if (state.bookingSearch) qs.set('search', state.bookingSearch);
       if (state.bookingFacilityId) qs.set('facility_id', String(state.bookingFacilityId));
       if (state.ledgerStartDate && state.ledgerEndDate) {
@@ -2258,7 +2362,7 @@
         var items = (res.items || []).filter(function (b) {
           return !state.needsActionOnly || isNeedsAction(b);
         });
-        state.bookingTotal = state.needsActionOnly ? items.length : res.total;
+        state.bookingTotal = res.total;
         state.bookings = state.bookings.concat(items);
         state.bookingOffset = state.bookings.length;
         var fresh = observeBookings(items, !!(opts.checkNew && reset));
@@ -2323,6 +2427,7 @@
       });
     });
     $('booking-facility').addEventListener('change', function(){ state.bookingFacilityId = $('booking-facility').value; loadBookings(true); });
+    $('booking-sort').addEventListener('change', function(){ state.bookingSort = $('booking-sort').value; loadBookings(true); });
     $('booking-search-btn').addEventListener('click', function(){ state.bookingSearch = $('booking-search').value.trim(); loadBookings(true); });
     $('bookings-load-more').addEventListener('click', function(){ loadBookings(false); });
 
@@ -2379,6 +2484,7 @@
           });
         }
         else if (action === 'checkin') await EZB.api('/api/v1/owner/bookings/' + id + '/check-in', { method:'POST' });
+        else if (action === 'undo-checkin') await EZB.api('/api/v1/owner/bookings/' + id + '/undo-check-in', { method:'POST' });
         else if (action === 'markpaid') await EZB.api('/api/v1/owner/bookings/' + id + '/mark-paid', { method:'POST' });
         else if (action === 'noshow') {
           var booking = state.bookings.find(function(item){ return String(item.id) === String(id); });
@@ -2412,27 +2518,82 @@
     });
 
     var adjustTarget = null;
-    async function openAdjustTimePicker(bookingId, facilityId) {
-      adjustTarget = { bookingId: bookingId };
-      $('slot-modal-title').textContent = 'Adjust Time';
-      $('slot-modal-info').textContent = 'Move this booking to another open slot today (same price).';
-      $('slot-modal-body').innerHTML = '<p class="text-sm text-slate-500">Loading open slots…</p>';
-      $('slot-modal-confirm').classList.add('hidden');
-      showDialog('slot-modal');
+    async function loadAdjustSlots(bookingDate) {
+      if (!adjustTarget) return;
+      var box = $('slot-modal-slots');
+      if (!box) return;
+      box.innerHTML = '<p class="col-span-full text-sm text-slate-500">Loading open slots…</p>';
       try {
-        var slots = await EZB.api('/facilities/' + facilityId + '/slots?slot_date=' + encodeURIComponent(istToday()));
-        var open = slots.filter(function(s){ return s.status === 'available'; });
-        $('slot-modal-body').innerHTML = open.length
-          ? '<div class="grid grid-cols-2 gap-2">' + open.map(function(s){
-              return '<button type="button" data-adjust-slot="' + s.id + '" class="rounded-xl border border-slate-300 bg-white p-2 text-left text-sm font-bold text-slate-900 hover:border-emerald-400 hover:bg-emerald-50">' +
-                EZB.timeShort(s.start_time) + ' – ' + EZB.timeShort(s.end_time) +
-                (s.is_passed ? '<span class="block text-[10px] font-semibold text-amber-700">Late · already started</span>' : '') + '</button>';
-            }).join('') + '</div>'
-          : '<p class="text-sm text-slate-500">No open slots left today for this unit.</p>';
+        var slots = await EZB.api('/facilities/' + adjustTarget.facilityId + '/slots?slot_date=' + encodeURIComponent(bookingDate));
+        var open = slots.filter(function(s){ return s.status === 'available' && !s.is_passed; });
+        var slotBtn = function(s){
+          return '<button type="button" data-adjust-slot="' + s.id + '" class="rounded-xl border border-slate-300 bg-white p-2 text-left text-sm font-bold text-slate-900 hover:border-emerald-400 hover:bg-emerald-50">' +
+            EZB.timeShort(s.start_time) + ' – ' + EZB.timeShort(s.end_time) + '</button>';
+        };
+        var slotHour = function(s){
+          var m = String(s.start_time).match(/(\d{1,2}):(\d{2})/);
+          var h = m ? Number(m[1]) : 0;
+          if (/pm/i.test(String(s.start_time)) && h < 12) h += 12;
+          if (/am/i.test(String(s.start_time)) && h === 12) h = 0;
+          return h;
+        };
+        if (!open.length) {
+          box.innerHTML = '<p class="col-span-full text-sm text-slate-500">No open future slots on this date for this unit.</p>';
+        } else if (open.length > 12) {
+          var groups = [{ label: 'Morning', from: 0, to: 11 }, { label: 'Afternoon', from: 12, to: 16 }, { label: 'Evening', from: 17, to: 23 }];
+          box.innerHTML = groups.map(function(g){
+            var items = open.filter(function(s){ var h = slotHour(s); return h >= g.from && h <= g.to; });
+            return items.length
+              ? '<p class="col-span-full pt-1 text-[11px] font-bold uppercase tracking-wide text-slate-400">' + g.label + '</p>' + items.map(slotBtn).join('')
+              : '';
+          }).join('');
+        } else {
+          box.innerHTML = open.map(slotBtn).join('');
+        }
       } catch (err) {
-        $('slot-modal-body').innerHTML = '<p class="text-sm text-rose-700">' + esc(err.message) + '</p>';
+        box.innerHTML = '<p class="col-span-full text-sm text-rose-700">' + esc(err.message) + '</p>';
       }
     }
+    async function openAdjustTimePicker(bookingId, facilityId) {
+      adjustTarget = { bookingId: bookingId, facilityId: facilityId };
+      var today = istToday();
+      $('slot-modal-title').textContent = 'Adjust Time';
+      $('slot-modal-info').textContent = 'Move this booking to another open slot (same price).';
+      $('slot-modal-body').innerHTML =
+        '<style>#slot-modal-slots{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.5rem}@media(min-width:640px){#slot-modal-slots{grid-template-columns:repeat(3,minmax(0,1fr))}}</style>' +
+        '<label class="block shrink-0 text-xs font-semibold uppercase tracking-wide text-slate-500">Date' +
+          '<input type="date" data-adjust-date min="' + today + '" value="' + today + '" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal normal-case tracking-normal text-slate-900">' +
+        '</label>' +
+        '<div id="slot-modal-scroll" class="mt-3" style="flex:1;overflow-y:auto;max-height:52vh;padding-right:4px;">' +
+          '<div id="slot-modal-slots"></div>' +
+        '</div>';
+      var modalCard = $('slot-modal-title');
+      var modalBody = $('slot-modal-body');
+      while (modalCard && modalCard.parentElement && !modalCard.contains(modalBody)) modalCard = modalCard.parentElement;
+      if (modalCard) {
+        modalCard.style.maxHeight = '85vh';
+        modalCard.style.display = 'flex';
+        modalCard.style.flexDirection = 'column';
+        modalCard.style.overflow = 'hidden';
+      }
+      ['slot-modal-title', 'slot-modal-info', 'slot-modal-confirm'].forEach(function(id){
+        var el = $(id);
+        if (el && el.parentElement) el.parentElement.style.flexShrink = '0';
+      });
+      var closeBtn = modalCard && modalCard.querySelector('[onclick*="closeSlotModal"]');
+      if (closeBtn && closeBtn.parentElement) closeBtn.parentElement.style.flexShrink = '0';
+      modalBody.style.flex = '1';
+      modalBody.style.minHeight = '0';
+      modalBody.style.display = 'flex';
+      modalBody.style.flexDirection = 'column';
+      modalBody.style.overflow = 'hidden';
+      $('slot-modal-confirm').classList.add('hidden');
+      showDialog('slot-modal');
+      await loadAdjustSlots(today);
+    }
+    $('slot-modal-body').addEventListener('change', function(e){
+      if (e.target.matches('[data-adjust-date]')) loadAdjustSlots(e.target.value);
+    });
     $('slot-modal-body').addEventListener('click', async function(e){
       var pick = e.target.closest('[data-adjust-slot]');
       if (!pick || !adjustTarget) return;
@@ -2853,7 +3014,7 @@
     function renderBookingFacilityFilter() {
       var sel = $('booking-facility');
       var current = state.bookingFacilityId;
-      sel.innerHTML = '<option value="">All facilities</option>' + state.facilities.map(function(f){
+      sel.innerHTML = '<option value="">All units</option>' + state.facilities.map(function(f){
         return '<option value="'+f.id+'">' + esc(f._venue.name) + ' — ' + esc(f.name) + '</option>';
       }).join('');
       sel.value = current && state.facilities.some(function(f){ return String(f.id) === String(current); }) ? String(current) : '';
@@ -3803,6 +3964,8 @@
       $('venue-edit-gst-rate').value = String(v.gst_rate_bps == null ? 0 : v.gst_rate_bps);
       $('venue-edit-allow-pay-at-venue').checked = !!v.allow_pay_at_venue;
       $('venue-edit-allow-online').checked = v.allow_online_payment !== false;
+      $('venue-edit-cancel-cutoff').value = String(v.cancellation_cutoff_hours == null ? 12 : v.cancellation_cutoff_hours);
+      $('venue-edit-max-free').value = String(v.max_free_bookings_per_day == null ? 1 : v.max_free_bookings_per_day);
       $('venue-contact-otp').value = '';
       $('venue-dev-otp').classList.add('hidden');
       $('venue-otp-section').classList.add('hidden');
@@ -3876,7 +4039,9 @@
         legal_name: $('venue-edit-legal-name').value.trim() || null,
         gst_rate_bps: Number($('venue-edit-gst-rate').value || 0),
         allow_pay_at_venue: $('venue-edit-allow-pay-at-venue').checked,
-        allow_online_payment: $('venue-edit-allow-online').checked
+        allow_online_payment: $('venue-edit-allow-online').checked,
+        cancellation_cutoff_hours: Number($('venue-edit-cancel-cutoff').value),
+        max_free_bookings_per_day: Number($('venue-edit-max-free').value)
       };
       if (changed) {
         if (!venueEditState.otpSent) { await sendVenueContactOtp(); return; }
@@ -3936,7 +4101,9 @@
           legal_name: fd.get('legal_name') || null,
           gst_rate_bps: Number(fd.get('gst_rate_bps') || 0),
           allow_pay_at_venue: !!fd.get('allow_pay_at_venue'),
-          allow_online_payment: !!fd.get('allow_online_payment')
+          allow_online_payment: !!fd.get('allow_online_payment'),
+          cancellation_cutoff_hours: Number(fd.get('cancellation_cutoff_hours') || 12),
+          max_free_bookings_per_day: Number(fd.get('max_free_bookings_per_day') || 1)
         })});
         EZB.toast('Venue created. Code: ' + res.venue_code, 'success');
         e.target.reset();

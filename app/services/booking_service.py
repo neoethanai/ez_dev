@@ -90,6 +90,97 @@ def _same_phone(left: str | None, right: str | None) -> bool:
         return str(left).strip() == str(right).strip()
 
 
+ACTIVE_FREE_BOOKING_STATUSES = ("confirmed", "checked_in", "pending", "pending_payment")
+FREE_BOOKING_LIMIT_DETAIL = (
+    "You already have an active free booking for this date. "
+    "Cancel or complete it before booking another free slot."
+)
+
+
+def _active_free_booking_count(
+    db: Session, *, phone: str | None, venue_id: int, slot_date: date
+) -> int:
+    """Count this mobile's active free bookings at a venue on one date."""
+    if not phone:
+        return 0
+    rows = db.execute(
+        select(Booking.customer_phone, User.phone)
+        .outerjoin(User, Booking.user_id == User.id)
+        .where(
+            Booking.venue_id == venue_id,
+            Booking.slot_date == slot_date,
+            Booking.amount_paise == 0,
+            Booking.status.in_(ACTIVE_FREE_BOOKING_STATUSES),
+        )
+    ).all()
+    return sum(
+        1
+        for customer_phone, account_phone in rows
+        if _same_phone(phone, customer_phone) or _same_phone(phone, account_phone)
+    )
+
+
+def _assert_free_booking_daily_limit(
+    db: Session,
+    *,
+    phone: str | None,
+    venue: Venue,
+    slot_date: date,
+    requested_count: int = 1,
+) -> None:
+    """Enforce the venue's per-day free booking cap (0 means unlimited)."""
+    if not phone:
+        return
+    raw_limit = getattr(venue, "max_free_bookings_per_day", 1)
+    try:
+        max_free = int(raw_limit) if raw_limit is not None else 1
+    except (TypeError, ValueError):
+        max_free = 1
+    if max_free <= 0:
+        return
+    existing = _active_free_booking_count(
+        db, phone=phone, venue_id=venue.id, slot_date=slot_date
+    )
+    if existing + requested_count > max_free:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"Free booking limit reached ({max_free} per day per mobile number at this venue). "
+                "Cancel or reschedule your existing free booking in My Bookings and try again."
+            ),
+        )
+
+
+def _assert_no_active_free_booking(
+    db: Session,
+    *,
+    phone: str | None,
+    venue_id: int,
+    facility_id: int,
+    slot_date: date,
+    detail: str = FREE_BOOKING_LIMIT_DETAIL,
+) -> None:
+    """Anti-hoarding: one active free booking per mobile number, unit and date."""
+    if not phone:
+        return
+    rows = db.execute(
+        select(Booking.customer_phone, User.phone)
+        .outerjoin(User, Booking.user_id == User.id)
+        .where(
+            Booking.venue_id == venue_id,
+            Booking.facility_id == facility_id,
+            Booking.slot_date == slot_date,
+            Booking.amount_paise == 0,
+            Booking.status.in_(ACTIVE_FREE_BOOKING_STATUSES),
+        )
+    ).all()
+    if any(
+        _same_phone(phone, customer_phone) or _same_phone(phone, account_phone)
+        for customer_phone, account_phone in rows
+    ):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=detail)
+
+
 def _active_participants(db: Session, booking_id: int) -> list[BookingParticipant]:
     """Return the players who currently hold a JOINED seat in an open game."""
     return db.execute(
@@ -139,22 +230,72 @@ def _slot_start_ist(slot: Slot) -> datetime:
     return datetime.combine(slot.slot_date, slot.start_time, tzinfo=IST_TIMEZONE)
 
 
-def _customer_action_cutoff(slot: Slot) -> datetime:
-    return _slot_start_ist(slot) - timedelta(hours=CUSTOMER_ACTION_CUTOFF_HOURS)
-
-
-def _customer_can_manage_slot(slot: Slot) -> bool:
+def _venue_cancellation_cutoff_hours(venue: Venue | None) -> int:
+    """Read a venue's paid-booking cutoff with a safe fallback for old rows."""
+    raw = getattr(venue, "cancellation_cutoff_hours", CUSTOMER_ACTION_CUTOFF_HOURS)
     try:
-        return _customer_action_cutoff(slot) > datetime.now(IST_TIMEZONE)
+        return int(raw) if raw is not None else CUSTOMER_ACTION_CUTOFF_HOURS
+    except (TypeError, ValueError):
+        return CUSTOMER_ACTION_CUTOFF_HOURS
+
+
+def _customer_action_cutoff(
+    slot: Slot, venue: Venue | None = None, *, is_free: bool = False
+) -> datetime:
+    start = _slot_start_ist(slot)
+    if is_free:
+        return start
+    hours = _venue_cancellation_cutoff_hours(venue)
+    return start if hours < 0 else start - timedelta(hours=hours)
+
+
+def _customer_can_manage_slot(
+    slot: Slot, venue: Venue | None = None, *, is_free: bool = False
+) -> bool:
+    try:
+        start = _slot_start_ist(slot)
+        now = datetime.now(IST_TIMEZONE)
+        if start <= now:
+            return False
+        if is_free:
+            return True
+        hours = _venue_cancellation_cutoff_hours(venue)
+        return hours >= 0 and now <= start - timedelta(hours=hours)
     except HTTPException:
         return False
 
 
-def _require_customer_cutoff(slot: Slot, action: str) -> None:
-    if not _customer_can_manage_slot(slot):
+def _require_customer_action(
+    db: Session,
+    booking: Booking,
+    slot: Slot,
+    action: str,
+    *,
+    venue: Venue | None = None,
+    is_free: bool | None = None,
+) -> None:
+    if venue is None:
+        venue = db.get(Venue, booking.venue_id)
+    free = int(booking.amount_paise or 0) == 0 if is_free is None else is_free
+    start = _slot_start_ist(slot)
+    now = datetime.now(IST_TIMEZONE)
+    if start <= now:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"{action} closes 2 hours before the slot starts",
+            detail=f"{action} is closed once the slot has started",
+        )
+    if free:
+        return
+    hours = _venue_cancellation_cutoff_hours(venue)
+    if hours < 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"{action} is not available for paid bookings at this venue. Contact the venue.",
+        )
+    if now > start - timedelta(hours=hours):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"{action} closed {hours} hours before the slot. Contact the venue.",
         )
 
 
@@ -329,11 +470,17 @@ def _to_out(db: Session, booking: Booking) -> BookingOut:
         if latest_refund is not None and latest_refund.status != "RESOLVED"
         else 0
     )
+    booking_is_free = int(booking.amount_paise or 0) == 0
     can_manage = (
         slot is not None
         and booking.status == "confirmed"
         and booking.checked_in_at is None
-        and _customer_can_manage_slot(slot)
+        and _customer_can_manage_slot(slot, venue, is_free=booking_is_free)
+    )
+    reschedule_cutoff_at = (
+        _customer_action_cutoff(slot, venue, is_free=booking_is_free)
+        if slot is not None
+        else None
     )
 
     return BookingOut(
@@ -374,6 +521,8 @@ def _to_out(db: Session, booking: Booking) -> BookingOut:
         refund_amount_paise=refund_amount_paise,
         can_cancel=can_manage,
         can_reschedule=can_manage,
+        reschedule_cutoff_at=reschedule_cutoff_at,
+        venue_contact_phone=_venue_support_phone(db, venue),
         is_open_game=bool(getattr(booking, "is_open_game", False)),
         players_needed=int(getattr(booking, "players_needed", 0) or 0),
         skill_level=getattr(booking, "skill_level", None),
@@ -575,6 +724,21 @@ def create_booking(db: Session, user: User, payload: BookingCreateRequest) -> Bo
     )
     is_free_booking = not facility.is_paid_booking or effective_price == 0
     facility_payment_mode = _facility_payment_mode(facility)
+
+    if is_free_booking:
+        _assert_no_active_free_booking(
+            db,
+            phone=user.phone,
+            venue_id=venue.id,
+            facility_id=facility.id,
+            slot_date=slot.slot_date,
+        )
+        _assert_free_booking_daily_limit(
+            db,
+            phone=user.phone,
+            venue=venue,
+            slot_date=slot.slot_date,
+        )
 
     requested_method = payload.payment_method
     if is_free_booking:
@@ -786,6 +950,45 @@ def create_cart_booking(
     except HTTPException:
         db.rollback()
         raise
+
+    free_items = [
+        (facility.id, item.booking_date)
+        for item, _slot, facility, price in locked
+        if price == 0
+    ]
+    if free_items:
+        holder_phone = payload.customer_phone.strip() or user.phone
+        if len(free_items) != len(set(free_items)):
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    "Only one free slot per unit per date is allowed. "
+                    "Remove the extra free slot and try again."
+                ),
+            )
+        try:
+            for facility_id, booking_date in set(free_items):
+                _assert_no_active_free_booking(
+                    db,
+                    phone=holder_phone,
+                    venue_id=venue.id,
+                    facility_id=facility_id,
+                    slot_date=booking_date,
+                )
+            for booking_date in {booking_date for _, booking_date in free_items}:
+                _assert_free_booking_daily_limit(
+                    db,
+                    phone=holder_phone,
+                    venue=venue,
+                    slot_date=booking_date,
+                    requested_count=sum(
+                        1 for _, item_date in free_items if item_date == booking_date
+                    ),
+                )
+        except HTTPException:
+            db.rollback()
+            raise
 
     modes = {_facility_payment_mode(facility) for _, _, facility, _ in locked}
     any_paid = any(price > 0 for _, _, _, price in locked)
@@ -1546,15 +1749,16 @@ def get_booking_ticket(
         )
     can_view_pass, viewer_is_joined = _entry_pass_access(db, booking, viewer)
     allow_player_joins = _allow_player_joins(facility)
+    ticket_is_free = int(booking.amount_paise or 0) == 0
     can_manage = (
         can_view_pass
         and booking.status == "confirmed"
         and booking.checked_in_at is None
-        and _customer_can_manage_slot(slot)
+        and _customer_can_manage_slot(slot, venue, is_free=ticket_is_free)
     )
     cutoff_at = None
     if can_view_pass and slot.slot_date is not None and slot.start_time is not None:
-        cutoff_at = _customer_action_cutoff(slot)
+        cutoff_at = _customer_action_cutoff(slot, venue, is_free=ticket_is_free)
     latest_refund = db.execute(
         select(RefundDispute)
         .where(RefundDispute.booking_id == booking.id)
@@ -1949,7 +2153,7 @@ def cancel_booking(
     slot = db.query(Slot).filter(Slot.id == booking.slot_id).with_for_update().first()
     if slot is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Slot not found")
-    _require_customer_cutoff(slot, "Cancellation")
+    _require_customer_action(db, booking, slot, "Cancellation")
 
     reason = (payload.reason or "").strip() or "Cancelled by customer"
     refund_upi = _normalize_refund_upi(getattr(payload, "customer_refund_upi", None))
@@ -2020,7 +2224,7 @@ def reschedule_booking(
     old_slot = db.query(Slot).filter(Slot.id == booking.slot_id).with_for_update().first()
     if old_slot is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Slot not found")
-    _require_customer_cutoff(old_slot, "Rescheduling")
+    _require_customer_action(db, booking, old_slot, "Rescheduling")
 
     target_slot = db.query(Slot).filter(Slot.id == payload.slot_id).with_for_update().first()
     if target_slot is None:
@@ -2029,9 +2233,16 @@ def reschedule_booking(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Choose a different slot")
     if target_slot.status != "available":
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Target slot is not available")
-    _require_customer_cutoff(target_slot, "Rescheduling")
 
     facility, venue, new_amount = _slot_amount(db, target_slot)
+    _require_customer_action(
+        db,
+        booking,
+        target_slot,
+        "Rescheduling",
+        venue=venue,
+        is_free=new_amount == 0,
+    )
     if venue.id != booking.venue_id:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -2531,6 +2742,7 @@ def list_owner_bookings(
     search: str | None = None,
     facility_id: int | None = None,
     status_filter: str = "all",
+    sort: str = "newest",
     start_date: date | None = None,
     end_date: date | None = None,
     limit: int = 15,
@@ -2587,7 +2799,12 @@ def list_owner_bookings(
     total = db.execute(select(func.count()).select_from(base.subquery())).scalar() or 0
 
     time_column = func.coalesce(Booking.start_time, Slot.start_time)
-    if date_filter in {"today", "this_week", "this_month", "upcoming"} or start_date is not None:
+    if sort == "oldest":
+        ordering = (booking_date.asc(), time_column.asc(), Booking.id.asc())
+    elif sort == "slot_time":
+        ordering = (time_column.asc(), booking_date.asc(), Booking.id.asc())
+    elif date_filter in {"today", "upcoming"}:
+        # The live desk reads chronologically; other tabs default to newest first.
         ordering = (booking_date.asc(), time_column.asc(), Booking.id.asc())
     else:
         ordering = (booking_date.desc(), time_column.desc(), Booking.id.desc())
@@ -2875,6 +3092,23 @@ def owner_check_in_booking(db: Session, owner: User, booking_id: int) -> OwnerBo
     booking.checked_in_at = utc_now()
     if unpaid_at_venue:
         booking.payment_status = "PAID"
+    db.add(booking)
+    db.commit()
+    db.refresh(booking)
+    facility = db.get(Facility, booking.facility_id)
+    return _owner_booking_out((booking, slot, facility, venue, user))
+
+
+def owner_undo_check_in(db: Session, owner: User, booking_id: int) -> OwnerBookingOut:
+    """Revert an accidental check-in so the booking returns to Pending Check-In."""
+    booking, slot, user, venue = _get_owner_booking(db, owner, booking_id)
+    if booking.status in {"CANCELLED", "NO_SHOW"}:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Booking is closed")
+    if booking.checked_in_at is None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Booking is not checked in")
+    booking.checked_in_at = None
+    if booking.status == "checked_in":
+        booking.status = "confirmed"
     db.add(booking)
     db.commit()
     db.refresh(booking)

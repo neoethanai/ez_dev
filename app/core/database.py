@@ -133,6 +133,10 @@ def _ensure_onboarding_columns(bind: Engine) -> None:
         "ALTER TABLE venues ADD COLUMN IF NOT EXISTS pass_style VARCHAR(20) DEFAULT 'standard'",
         "ALTER TABLE facilities ADD COLUMN IF NOT EXISTS category VARCHAR(80)",
         "ALTER TABLE bookings ADD COLUMN IF NOT EXISTS cart_group_code VARCHAR(24)",
+        "ALTER TABLE venues ADD COLUMN IF NOT EXISTS cancellation_cutoff_hours INTEGER DEFAULT 12",
+        "ALTER TABLE venues ADD COLUMN IF NOT EXISTS max_free_bookings_per_day INTEGER DEFAULT 1",
+        "UPDATE venues SET cancellation_cutoff_hours = 12 WHERE cancellation_cutoff_hours IS NULL",
+        "UPDATE venues SET max_free_bookings_per_day = 1 WHERE max_free_bookings_per_day IS NULL",
     )
     with bind.begin() as connection:
         for statement in statements:

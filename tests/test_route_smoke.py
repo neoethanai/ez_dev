@@ -414,6 +414,8 @@ def test_player_join_defaults_and_ticket_fields(client: TestClient) -> None:
             "city": "Pune",
             "address": "1 Smoke Road",
             "contact_phone": "+919900000201",
+            # This test books two free units on the same day for one player.
+            "max_free_bookings_per_day": 0,
         },
         headers=owner_headers,
     )

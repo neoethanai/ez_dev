@@ -84,6 +84,15 @@ class Venue(Base):
     owner_cancellation_count: Mapped[int] = mapped_column(
         Integer, default=0, server_default="0", nullable=False
     )
+    # Customer-facing booking policy. -1 means paid bookings are non-cancellable;
+    # 0 means any time before the slot. Free bookings ignore the cutoff.
+    cancellation_cutoff_hours: Mapped[int] = mapped_column(
+        Integer, default=12, server_default="12", nullable=False
+    )
+    # 0 means unlimited. Only free bookings from /book are counted.
+    max_free_bookings_per_day: Mapped[int] = mapped_column(
+        Integer, default=1, server_default="1", nullable=False
+    )
     followup_recall_days: Mapped[int] = mapped_column(
         Integer, default=15, server_default="15", nullable=False
     )
