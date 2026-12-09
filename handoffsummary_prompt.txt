@@ -1,0 +1,14 @@
+I am building an app with the help of a Google AI chat, but the current chat has become very slow due to its length. I want to:
+
+Start a new chat session without losing progress.
+Carry over the key context from this current chat (app goals, decisions made, code written, and the current task) into the new chat.
+Resume exactly where I left off.
+
+Please provide:
+
+A step-by-step guide to do this in Google AI chat (e.g., Gemini).
+A recommended way to summarize the current chat into a concise context block I can paste into the new chat, including what to include (project overview, tech stack, completed features, pending tasks, latest code snippets, and open issues).
+A short template for that summary and an example of how to open the new chat with it.
+Tips to keep future chats shorter and faster (e.g., starting a new chat per feature, keeping code in files, using a project/Gem feature if available).
+
+Format the answer with clear headings, numbered steps, and a copy-ready template.

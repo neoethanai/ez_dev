@@ -1,0 +1,58 @@
+The main app is at ezzibook/dev_eb/app. Let me size the relevant files and search for issue/dispute/support code.
+
+Noted the AGENTS.md conventions (read-once, paise, ensure_schema, docs pointer). Continuing with the billing/subscription service layer and routers.
+
+Now the owner/admin/venues routers and a search for AutoPay/consent and support-ticket logic.
+
+Now let me locate the exact JS blocks in the HTML files and check for AutoPay references anywhere (docs/tests/UI).
+
+No AutoPay/mandate/price-change-consent UI exists in the HTML — let me confirm against the domain spec and read the key service blocks.
+
+Backend is fully mapped. Now the UI: reading ticket.html in full, the remaining admin.html dispute/support JS, and the venues router billing endpoints.
+
+Last check — how the owner UI resolves disputes / marks refunds, and the schema fields around them.
+
+Exploration complete — no files were modified. Everything lives in ezzibook/dev_eb/app (FastAPI, 3-layer: routers → services → models/schemas). Here's the report.
+
+1. Owner subscription payments, GST invoices, AutoPay/price-change consent
+The "subscription" model (what it actually is)
+There is no recurring subscription product. app/services/subscription_service.py reports effective_plan="Pay-per-Venue", price_paise=0; the "plan" is really a Super-Admin-managed venue cap (User.max_venues, plan_code defaults to STANDARD), enforced by assert_can_add_venue() (L85–98) and create_venue() in venue_service.py (pending-venue lock at L1210–1216). Expired trials are lazily cleared in effective_plan_code(). MRR is computed for admin dashboards (monthly_saas_mrr_paise, L101–122) from is_paid_active venues × live plan rates — it's never charged.
+All owner billing flows through one table: PaymentTransaction (app/models/venue.py L242–257) with purpose ∈ {owner_venue_registration, category_quota_unlock, extra_facility, slot_booking, reschedule_topup}, status (default "created"), amount_paise, manual_utr, and a per-FY-linked PlatformInvoice (platform_invoice.py).
+Completed / failed / pending handling
+State	How it's recorded
+Pending	status="created" row. For quota unlocks, create_quota_unlock_order() (venue_service.py L1751–1806) reuses the latest pending order; verify_quota_unlock() rejects an "expired" order with 409 (L1906–1910). A new venue is blocked until its payment completes (create_venue 409, L1212–1216).
+Completed	status="paid" set only inside verify_quota_unlock() (L1912–1928) after HMAC-SHA256 Razorpay signature verification (gateway path) or a validated 12–35 char UTR stored in manual_utr (manual UPI path), and in confirm_mock_payment() (L1477–1527). Paying activates: venue.is_paid_active=True + quota (mock/registration) or max_facilities += 1 (quota unlock, idempotent via "already_unlocked" L1900–1905).
+Failed	Never persisted. There is no "failed" write anywhere and no payment webhook (app/routers/webhooks.py is WhatsApp-only). A declined Razorpay checkout surfaces only as checkout.on('payment.failed') → toast "Payment failed. Please try again." (owner.html L2822); the row silently stays "created".
+⚠️ Gap	Venue registration has no live payment path. pay_registration (venues.py L159–169) creates a local-only order (no Razorpay API call), and owner.html's "Pay Registration" button (L4068–4076) immediately calls /payments/mock-confirm/..., which is hard-blocked outside dev/test (venue_service.py L1478–1482). In production a venue can only be activated manually by Super Admin via /admin/venues/{id}/status (admin_service.py L267–294, audited in AdminAuditLog) — with no PlatformInvoice issued for it.
+GST invoices (invoice_service.py, PlatformInvoice)
+Rule-46 compliant, integer paise, per-FY sequential numbers EZB/26-27/0001 allocated atomically via PG upsert RETURNING (fallback SELECT … FOR UPDATE) on PlatformInvoiceSequence (L138–168).
+All tax config is live from PlatformPricingPlan (venue.py L213–239): gst_enabled, gst_rate_percent, gst_inclusive, supplier name/GSTIN/address/state, sac_code, invoice_prefix — edited only in /admin pricing form (admin.html L111–146). calculate_tax() (L77–135): GST off → BILL_OF_SUPPLY @0%; same state → CGST+SGST split; different → IGST; inclusive → back-calculated taxable. A supplier_snapshot_json is stored for audit, but print/CSV deliberately re-render from the live plan.
+Issue points (only two):
+auto_invoice_for_quota_unlock() (L452–471) — one invoice per verified quota-unlock payment, in the same transaction as the unlock (verify_quota_unlock L1925); idempotent by payment_id (L207–212). GSTIN is sniffed from Venue.registration_number.
+record_manual_invoice() (L301–330) — admin-only "Record Assisted Setup / SaaS Invoice" (POST /api/v1/admin/invoices/manual), used to invoice offline/manual payments.
+Access is Super-Admin only (/api/v1/admin/invoices, /export-csv GSTR-1, /{id}/print — invoices.py, all guarded by _require_admin). Owners never see their invoices — the /owner Billing tab only shows a client-computed GST breakdown from /api/v1/public/pricing (owner.html L1122–1144, L1776–1808).
+AutoPay / price-change consent
+AutoPay does not exist anywhere — no autopay/auto_pay/mandate/recurring-token code in models, services, routers, schemas, or the three HTML pages. Every owner payment is a one-shot order.
+Price changes are notice-only, consent is never collected:
+Super Admin publishes a new PlatformPricingPlan (admin_service.create_pricing_plan L78–137) with effective_mode=immediate|scheduled (future effective_from enforced; only one future plan allowed) plus a notice_message (≤300 chars, entered in admin.html L92–93).
+On publish, every active owner gets a one-way WhatsApp broadcast (build_pricing_notice, pricing_service.py L178–188); /owner shows a dismissible platform-notice banner (owner.html L1113–1119, L1861–1864, localStorage dismissal).
+Old plans are simply deactivated; the next order always prices from the live plan (_quota_unlock_price_paise, venue_fee_and_quota), so owners "accept" implicitly by paying.
+The only consent machinery in the app is unrelated privacy-policy consent (POST /users/consent → User.consent_accepted_at/privacy_policy_version, venue_service.py L1178–1184).
+docs/DOMAIN_SPECS.md confirms the design intent (L39 manual quota unlock, L54 GST rules, L58 admin layout) — AutoPay/consent is not specced either.
+2. Issue reporting: Customer → Venue Owner, and Venue Owner → EzziBook
+Owner → EzziBook ("platform issues") — SupportTicket, a real ticket system
+Model (venue.py L164–182): SupportTicket(venue_id, owner_id, subject≤150, message Text, status OPEN|RESOLVED, admin_reply Text, created_at). "Portal-only owner grievance; no personal support channel is exposed." Table comes from create_all inside ensure_schema() (core/database.py L107).
+Raised from /owner: an accordion "Raise Platform Issue / Help" on the Venues tab (owner.html L694–710) — pick a venue, subject (e.g. "Payment not reflecting"), message ≤5000 → POST /api/v1/owner/support-tickets (routers/owner.py L59–69 → venue_service.create_support_ticket L2185–2200, validates venue ownership). Hidden from staff (L2474). Below the form, loadSupportTickets() (L2463–2468) lists the owner's own history with "N open" badge, status pill, and the admin's reply ("EzziBook reply:", L2450–2460).
+Tracked in /admin: <details id="support-section"> "Owner Support Issues" with open-count badge (admin.html L276–280, JS L711–747). admin_service.list_support_tickets (L559–572) is a super-admin-only inbox sorted OPEN-first; update_support_ticket (L575–601) accepts {status, admin_reply} → buttons "Save Reply" / "Reply & Resolve" / "Reopen" (PATCH /api/v1/admin/support-tickets/{id}).
+Limitations: one-shot and single-thread — no owner follow-up reply, no categories/priority/SLA/attachments, no notification on reply (owner must poll the portal), and no link between a ticket and a PaymentTransaction/invoice even though billing disputes are the main use case.
+Customer → Venue Owner — refund-only, built on RefundDispute
+There is no generic customer complaint/issue channel. The only stored "Customer → Venue Owner" problem flow is a refund dispute, and it's a state machine on Booking.payment_status plus a RefundDispute row (PENDING → DISPUTED → RESOLVED):
+
+Creation (automatic): a paid booking cancelled by the customer inserts a PENDING refund obligation (booking_service.cancel_booking → _create_refund L1906–1919, L1956–1976) and sets REFUND_DUE; reschedules that lose value do the same (RescheduleOut.refund_dispute_id).
+Raised by the customer from /ticket/{code}: the "Report Refund Issue" button (ticket.html L152, shown for REFUND_DUE / PARTIAL_REFUND_DUE / REFUNDED / REFUND_DISPUTED on non-combined passes, L520–556; label switches to "Update Refund Follow-up" when already disputed). EZB.raiseRefundDispute (app.js L1348–1360, a window.prompt for the note) → POST /api/v1/public/bookings/{code}/raise-refund-dispute → raise_refund_dispute (L2130–2166): marks the dispute DISPUTED, the booking REFUND_DISPUTED, stamps refund_escalated_at/refund_escalation_note, and clears the owner's resolution — customers can re-dispute even after "refunded" (L2149–2151).
+Direct-contact fallback: the ticket exposes the venue phone/WhatsApp link only while a refund is due/disputed (_venue_contact_visible_for_refund, L278–298; ticket.html L537–540) — per the privacy rule in DOMAIN_SPECS.md L48. Anything reported there is untracked (calls/WhatsApp, no record).
+Owner tracking (/owner): disputes ride on the bookings list, not the dispute endpoints — REFUND DUE/REFUND DISPUTED chips and a refund card with copyable customer_refund_upi (L2017, L2070–2074); KPI "Open Disputes" + red "⚠️ Refund dispute needs action — Resolve Now" banner fed by summary.open_disputes_count from GET /api/v1/owner/bookings (L338, L307–308, L1598–1600, L2247–2248; banner click jumps to the "Needs action" filter, L2432–2435). Resolution is the mark-refunded flow: POST /api/v1/owner/bookings/{id}/mark-refunded with a UTR/rfnd_… reference or auto_razorpay_refund (L2379; service validates at booking_service.py L2742+). Owner-facing GET /api/v1/owner/refund-disputes + POST …/resolve exist (owner.py L200–217, service L2178–2217) but no static page calls them — same for the customer's GET /refund-disputes/mine (L287–292).
+EzziBook oversight (/admin): <details id="refund-section"> "Venue Refund Disputes (Oversight)" (admin.html L284–300, JS L675–709) — GET /api/v1/admin/refund-disputes lists every booking in REFUND_DUE/PARTIAL_REFUND_DUE/REFUND_DISPUTED with venue, customer, UTR, escalation note; per-row "Save Note" or "Mark Refunded" → POST /api/v1/admin/refund-disputes/{booking_code}/resolve (admin_resolve_refund_dispute L2261–2308, can force-settle with a refund reference). Open PENDING/DISPUTED count appears in the admin overview (admin_service.py L183–189).
+Net picture
+Owner→platform issues are a proper (if minimal) ticket inbox: stored, status-tracked, private-replied, both ends of the portal wired.
+Customer→owner issues exist only for money already owed (refunds): there is no way to report service problems from /ticket — and the escalation ladder (customer disputes → admin mediates) is fully wired, while the middle rung (owner resolving via the dedicated disputes endpoints) is API-only in the current UI.
