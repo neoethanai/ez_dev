@@ -106,7 +106,7 @@
         var status = String(booking.status || '').toUpperCase();
         if (status === 'CANCELLED') return 'CANCELLED';
         if (booking.checked_in_at) return 'CHECKED IN';
-        if (status === 'CONFIRMED') return 'CONFIRMED';
+        if (status === 'CONFIRMED') return booking.is_upcoming === false ? 'COMPLETED' : 'CONFIRMED';
         return status ? status.replace(/_/g, ' ') : 'PASS';
       }
 
@@ -114,9 +114,12 @@
         var status = String(booking.status || '').toUpperCase();
         if (status === 'CANCELLED') return 'bg-slate-200 text-slate-700';
         if (booking.checked_in_at) return 'bg-amber-100 text-amber-800';
-        return status === 'CONFIRMED'
-          ? 'bg-emerald-100 text-emerald-800'
-          : 'bg-slate-200 text-slate-700';
+        if (status === 'CONFIRMED') {
+          return booking.is_upcoming === false
+            ? 'bg-slate-200 text-slate-600'
+            : 'bg-emerald-100 text-emerald-800';
+        }
+        return 'bg-slate-200 text-slate-700';
       }
 
       function isCancelledBooking(booking) {
@@ -150,6 +153,8 @@
       ];
       var allBookings = [];
       var activeTab = '';
+      var PAGE_SIZE = 10;
+      var visibleCount = PAGE_SIZE;
 
       function visibleBookings(tab) {
         if (tab === 'upcoming') return sortSlots(allBookings.filter(isUpcomingBooking), true);
@@ -177,7 +182,7 @@
           list.innerHTML = '<p class="rounded-2xl border border-slate-200 bg-white p-5 text-center text-sm text-slate-500">No bookings in this tab.</p>';
           return;
         }
-        renderCards(rows);
+        renderCards(rows.slice(0, visibleCount), rows.length);
       }
 
       function render(bookings) {
@@ -207,8 +212,8 @@
         return '⏳ Refund Initiated';
       }
 
-      function renderCards(bookings) {
-        list.innerHTML = bookings.map(function (booking) {
+      function renderCards(bookings, total) {
+        var html = bookings.map(function (booking) {
           var code = String(booking.cart_group_code || booking.booking_code || '');
           var when = booking.slot_date
             ? prettyDate(booking.slot_date) + (booking.start_time ? ' · ' + EZB.timeShort(booking.start_time) : '')
@@ -229,13 +234,17 @@
               : '<button type="button" data-refund-issue class="mt-2 text-xs font-semibold text-rose-700 underline">Report Refund Issue</button>' +
                 '<div class="hidden">' + supportHtml + '</div>';
           }
+          var bookAgainHref = EZB.esc(booking.venue_code ? '/book/' + encodeURIComponent(booking.venue_code) : '/');
           var actionHtml = isCancelled
             ? '<div class="sm:max-w-[16rem]">' +
                 '<p class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-600">' + EZB.esc(refundStrip(booking)) + '</p>' +
                 refundIssueHtml +
-                '<a href="' + EZB.esc(booking.venue_code ? '/book/' + encodeURIComponent(booking.venue_code) : '/') + '" class="mt-2 inline-block text-sm font-semibold text-emerald-700 underline">Book Again</a>' +
+                '<a href="' + bookAgainHref + '" class="mt-2 inline-block text-sm font-semibold text-emerald-700 underline">Book Again</a>' +
               '</div>'
-            : '<a href="' + EZB.esc(ticketHref(code)) + '" class="ezb-btn ezb-btn-primary shrink-0 !min-h-[40px] !py-2 text-xs">Open ENTRY PASS →</a>';
+            : '<div class="flex flex-wrap items-center gap-3">' +
+                '<a href="' + EZB.esc(ticketHref(code)) + '" class="ezb-btn ezb-btn-primary shrink-0 !min-h-[40px] !py-2 text-xs">Open ENTRY PASS →</a>' +
+                (upcoming === false ? '<a href="' + bookAgainHref + '" class="text-sm font-semibold text-emerald-700 underline">Book Again</a>' : '') +
+              '</div>';
           return [
             '<article class="ezb-card flex min-w-0 flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">',
             '  <div class="min-w-0">',
@@ -252,6 +261,15 @@
             '</article>'
           ].join('');
         }).join('');
+        if (total > bookings.length) {
+          html += [
+            '<div class="flex flex-col items-center gap-1.5 rounded-2xl border border-slate-200 bg-white p-4">',
+            '  <button type="button" data-load-more class="rounded-xl border border-emerald-600 px-5 py-2 text-sm font-semibold text-emerald-700 hover:bg-emerald-50">Load More (' + Math.min(PAGE_SIZE, total - bookings.length) + ')</button>',
+            '  <p class="text-[11px] font-semibold text-slate-500">Showing ' + bookings.length + ' of ' + total + '</p>',
+            '</div>'
+          ].join('');
+        }
+        list.innerHTML = html;
       }
 
       function showError(message) {
@@ -305,9 +323,16 @@
         var button = event.target.closest('[data-tab]');
         if (!button) return;
         activeTab = button.getAttribute('data-tab');
+        visibleCount = PAGE_SIZE;
         renderList();
       });
       list.addEventListener('click', function (event) {
+        var more = event.target.closest('[data-load-more]');
+        if (more) {
+          visibleCount += PAGE_SIZE;
+          renderList();
+          return;
+        }
         var button = event.target.closest('[data-refund-issue]');
         if (!button) return;
         button.classList.add('hidden');
