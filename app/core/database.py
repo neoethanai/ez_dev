@@ -49,6 +49,7 @@ def ensure_schema(bind: Engine) -> None:
                 )
     _ensure_onboarding_columns(bind)
     _ensure_modular_billing_columns(bind)
+    _ensure_subscription_columns(bind)
     _ensure_quota_unlock_columns(bind)
     _ensure_direct_payment_columns(bind)
     _ensure_gateway_columns(bind)
@@ -111,6 +112,7 @@ def _ensure_verification_columns(bind: Engine) -> None:
         "ALTER TABLE venues ADD COLUMN IF NOT EXISTS about_text TEXT",
         "ALTER TABLE venues ADD COLUMN IF NOT EXISTS google_maps_url VARCHAR(500)",
         "ALTER TABLE venues ADD COLUMN IF NOT EXISTS gstin VARCHAR(20)",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS gstin VARCHAR(15)",
         "ALTER TABLE platform_pricing_plans ADD COLUMN IF NOT EXISTS platform_upi_id VARCHAR(120)",
     )
     with bind.begin() as connection:
@@ -163,6 +165,29 @@ def _ensure_modular_billing_columns(bind: Engine) -> None:
         "UPDATE platform_pricing_plans SET first_venue_price = 129900 WHERE first_venue_price IS NULL",
         "UPDATE platform_pricing_plans SET additional_venue_price = 109900 WHERE additional_venue_price IS NULL",
         "UPDATE platform_pricing_plans SET additional_category_price = 69900 WHERE additional_category_price IS NULL",
+    )
+    with bind.begin() as connection:
+        for statement in statements:
+            connection.execute(text(statement))
+
+
+def _ensure_subscription_columns(bind: Engine) -> None:
+    """Add renewal-reminder and AutoPay consent columns with safe defaults.
+
+    Every statement is idempotent (``IF NOT EXISTS``) and nothing is dropped, so
+    older databases keep working while ``getattr(owner, ..., default)`` in the
+    service layer still handles rows written before the upgrade.
+    """
+    statements: tuple[str, ...] = (
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS subscription_ends_at TIMESTAMPTZ",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS accepted_pricing_plan_id INTEGER",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS autopay_enabled BOOLEAN DEFAULT FALSE",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS last_reminder_stage VARCHAR(8)",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS last_reminder_sent_at TIMESTAMPTZ",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS last_reminder_period_end TIMESTAMPTZ",
+        "UPDATE users SET autopay_enabled = FALSE WHERE autopay_enabled IS NULL",
+        "ALTER TABLE payment_transactions ADD COLUMN IF NOT EXISTS plan_id INTEGER",
+        "ALTER TABLE payment_transactions ADD COLUMN IF NOT EXISTS failure_reason VARCHAR(300)",
     )
     with bind.begin() as connection:
         for statement in statements:

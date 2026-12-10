@@ -804,8 +804,47 @@
     <section id="tab-billing" class="tab-panel mt-6 hidden space-y-4">
       <div id="billing-breakdown"></div>
       <div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h3 class="font-bold">Billing &amp; GST</h3>
-        <p class="mt-1 text-sm text-slate-500">GST details and online payment configuration per venue. Edit a venue under Venues &amp; Setup.</p>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="font-bold">Subscription &amp; AutoPay</h3>
+            <p id="subscription-summary" class="mt-1 text-sm text-slate-500">Loading subscription…</p>
+          </div>
+          <span id="subscription-status-badge" class="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-slate-600">…</span>
+        </div>
+        <div class="mt-3 grid gap-2 text-sm text-slate-700 sm:grid-cols-2">
+          <p>Plan: <strong id="subscription-plan">Pay-per-Venue</strong></p>
+          <p>Renews on: <strong id="subscription-expiry">—</strong></p>
+          <p>Amount due: <strong id="subscription-amount">₹0</strong></p>
+          <div class="flex flex-wrap items-center gap-2">
+            <label class="flex items-center gap-2 font-semibold"><input id="subscription-autopay" type="checkbox" class="h-4 w-4 rounded border-slate-300"> Enable AutoPay</label>
+            <span id="autopay-mandate-badge" class="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">…</span>
+          </div>
+          <div class="sm:col-span-2">
+            <label for="subscription-gstin" class="block text-xs font-semibold uppercase tracking-wide text-slate-500">Your Business GSTIN (for B2B Input Tax Credit)</label>
+            <div class="mt-1 flex flex-wrap gap-2">
+              <input id="subscription-gstin" maxlength="15" placeholder="e.g. 27ABCDE1234F1Z5" class="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal normal-case tracking-normal text-slate-900">
+              <button id="subscription-gstin-save" type="button" class="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-700 hover:bg-emerald-100">Save GSTIN</button>
+            </div>
+            <p id="subscription-gstin-status" class="mt-1 text-[11px] text-slate-500">Shown on EzziBook GST invoices for input tax credit.</p>
+          </div>
+        </div>
+        <label id="subscription-consent-wrap" class="mt-3 flex items-start gap-2 rounded-xl bg-amber-50 p-3 text-xs text-amber-900">
+          <input id="subscription-consent" type="checkbox" class="mt-0.5 h-4 w-4 rounded border-amber-300">
+          <span>I accept the current plan price of <strong id="subscription-consent-price">—</strong>. I will be asked again if EzziBook changes the price.</span>
+        </label>
+        <div class="mt-3 flex flex-wrap gap-2">
+          <button id="subscription-pay-now" type="button" class="rounded-xl bg-emerald-600 px-4 py-2 text-sm font-bold text-white hover:bg-emerald-700">Pay Now</button>
+          <a href="/owner?tab=billing" class="rounded-xl border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700">Refresh</a>
+        </div>
+      </div>
+      <div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <h3 class="font-bold">Payment &amp; GST Invoice History</h3>
+        <p class="mt-1 text-sm text-slate-500">Every paid invoice with its CGST / SGST / IGST split, plus failed renewal attempts.</p>
+        <div id="invoice-history-list" class="mt-3 overflow-x-auto"></div>
+      </div>
+      <div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <h3 class="font-bold">Venue Tax &amp; Customer Payment Config</h3>
+        <p class="mt-1 text-sm text-slate-500">Per-venue GST details and customer payment options. Edit a venue under Venues &amp; Setup.</p>
         <div id="billing-gst-list" class="mt-3 space-y-3"></div>
       </div>
     </section>
@@ -1011,6 +1050,20 @@
     </div>
   </div>
 
+  <!-- Subscription renewal / Pay Now checkout -->
+  <div id="subscription-pay-modal" class="fixed inset-0 z-[55] hidden items-center justify-center bg-slate-900/50 p-4">
+    <div class="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl space-y-3">
+      <h3 class="font-bold text-slate-900">Pay Subscription</h3>
+      <p id="subscription-pay-intro" class="text-sm text-slate-700"></p>
+      <div id="subscription-pay-breakdown" class="rounded-xl bg-slate-50 p-3 text-sm text-slate-700"></div>
+      <p id="subscription-pay-error" class="hidden text-xs font-semibold text-rose-700"></p>
+      <div class="flex justify-end gap-2 pt-1">
+        <button id="subscription-pay-cancel" type="button" class="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold">Cancel</button>
+        <button id="subscription-pay-confirm" type="button" class="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-700">Confirm Payment</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Venue photo lightbox -->
   <div id="photo-lightbox" class="fixed inset-0 z-[60] hidden items-center justify-center bg-slate-950/85 p-4">
     <button id="photo-lightbox-close" type="button" aria-label="Close photo preview" class="absolute right-4 top-4 grid h-10 w-10 place-items-center rounded-full bg-white/90 text-xl font-black text-slate-900">×</button>
@@ -1086,7 +1139,7 @@
 
   <script>
   (function () {
-    var state = { venues: [], facilities: [], presets: [], selectedFacilityId: null, slotCategoryKey: '', slotAllCategory: false, bookings: [], bookingOffset: 0, bookingFilter: 'today', needsActionOnly: false, bookingSearch: '', bookingFacilityId: '', bookingStatusFilter: 'all', bookingSort: 'newest', bookingTotal: 0, bookingsRequestSeq: 0, ledgerStartDate: '', ledgerEndDate: '', slotModal: null, isStaff: false, staffRole: null, pricingInfo: null, staffByVenue: {}, extraFacilityFeePaise: null, gstEnabled: false, gstRatePercent: 0, gstInclusive: false, assistedSetupFeePaise: null, assistedSetupFeeInr: null, supportWhatsappNumber: '', platformNotice: '', followupVenueId: null, followups: null, seenBookingIds: Object.create(null), syncInFlight: false, quotaError: null, scheduleAlerts: [], scheduleAlertsHidden: false, scheduleAlertsShowAll: false, scheduleOverview: null, scheduleHistoryLogs: [], scheduleHistoryShowAll: false, scheduleHistoryFilter: 'all', quotaUnlockOrder: null, supportTickets: [], selectedVenueId: null, activeVenueCategory: '', quickSlotIds: [], quickShowPast: false, showPastSlots: false, scheduleView: 'list', matrixSlots: [], matrixBookings: [], dailyRows: [] };
+    var state = { venues: [], facilities: [], presets: [], selectedFacilityId: null, slotCategoryKey: '', slotAllCategory: false, bookings: [], bookingOffset: 0, bookingFilter: 'today', needsActionOnly: false, bookingSearch: '', bookingFacilityId: '', bookingStatusFilter: 'all', bookingSort: 'newest', bookingTotal: 0, bookingsRequestSeq: 0, ledgerStartDate: '', ledgerEndDate: '', slotModal: null, isStaff: false, staffRole: null, pricingInfo: null, staffByVenue: {}, extraFacilityFeePaise: null, gstEnabled: false, gstRatePercent: 0, gstInclusive: false, assistedSetupFeePaise: null, assistedSetupFeeInr: null, supportWhatsappNumber: '', platformNotice: '', followupVenueId: null, followups: null, seenBookingIds: Object.create(null), syncInFlight: false, quotaError: null, scheduleAlerts: [], scheduleAlertsHidden: false, scheduleAlertsShowAll: false, scheduleOverview: null, scheduleHistoryLogs: [], scheduleHistoryShowAll: false, scheduleHistoryFilter: 'all', quotaUnlockOrder: null, supportTickets: [], selectedVenueId: null, activeVenueCategory: '', quickSlotIds: [], quickShowPast: false, showPastSlots: false, scheduleView: 'list', matrixSlots: [], matrixBookings: [], dailyRows: [], subscription: null, invoices: [] };
     var NOTICE_DISMISS_KEY = 'ezzibook_platform_notice_dismissed';
     var QUOTA_UTR_PATTERN = /^[A-Za-z0-9]{12,35}$/;
     // Keep this identical to WALK_IN_ROUTE in app/routers/owner.py (plus the router prefix).
@@ -1384,6 +1437,15 @@
     function renderScheduleAlerts() {
       var box = $('schedule-alerts-banner');
       var reopen = $('schedule-alerts-reopen');
+      var activeBtn = document.querySelector('.tab-btn.is-active');
+      var activeTab = activeBtn ? activeBtn.dataset.tab : 'bookings';
+      // Slot-expiry warnings belong to Today's Desk and Schedule & Slots only.
+      if (activeTab !== 'bookings' && activeTab !== 'slots') {
+        box.classList.add('hidden');
+        box.innerHTML = '';
+        reopen.classList.add('hidden');
+        return;
+      }
       var alerts = state.scheduleAlerts || [];
       var groups = groupedScheduleAlerts(alerts);
       if (!groups.length || state.scheduleAlertsHidden) {
@@ -1815,9 +1877,210 @@
       return state.bookings.filter(function(b){ return String(b.venue_id) === String(venueId); });
     }
 
+    function shortDate(value) {
+      if (!value) return '—';
+      var d = new Date(value);
+      if (isNaN(d.getTime())) return '—';
+      return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
+    }
+
+    async function loadSubscription() {
+      if (state.isStaff) return;
+      try {
+        var results = await Promise.all([
+          EZB.api('/api/v1/owner/subscription'),
+          EZB.api('/api/v1/owner/invoices'),
+        ]);
+        state.subscription = results[0];
+        state.invoices = results[1] || [];
+      } catch (err) {
+        state.subscription = null;
+        state.invoices = [];
+      }
+      renderSubscriptionCard();
+      renderInvoiceHistory();
+    }
+
+    function renderSubscriptionCard() {
+      var sub = state.subscription;
+      var badge = $('subscription-status-badge');
+      var summary = $('subscription-summary');
+      if (!sub) {
+        if (summary) summary.textContent = 'Subscription details unavailable.';
+        if (badge) { badge.textContent = 'Unavailable'; badge.className = 'rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-slate-600'; }
+        return;
+      }
+      $('subscription-plan').textContent = sub.plan_name || 'Pay-per-Venue';
+      $('subscription-expiry').textContent = shortDate(sub.period_end);
+      $('subscription-consent-price').textContent = inrWhole(sub.amount_due_paise) + '/mo';
+      $('subscription-autopay').checked = !!sub.autopay_enabled;
+      $('subscription-gstin').value = sub.gstin || '';
+      $('subscription-gstin-status').textContent = sub.gstin
+        ? 'Saved for GST invoices: ' + sub.gstin + '.'
+        : 'Shown on EzziBook GST invoices for input tax credit.';
+      var mandate = $('autopay-mandate-badge');
+      mandate.textContent = sub.autopay_enabled ? 'Mandate Active' : 'Will activate on next renewal';
+      mandate.className = 'rounded-full px-2 py-0.5 text-[10px] font-bold ' + (sub.autopay_enabled ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600');
+      $('subscription-consent').checked = !sub.needs_pricing_consent;
+      $('subscription-consent-wrap').classList.toggle('bg-amber-50', !!sub.needs_pricing_consent);
+      $('subscription-consent-wrap').classList.toggle('bg-emerald-50', !sub.needs_pricing_consent);
+      var days = sub.days_remaining;
+      var hasAddon = Number(sub.addon_due_paise || 0) > 0;
+      // A paid cycle stays locked until the T-10d window so owners cannot pay twice.
+      var active = sub.status === 'Active' && days !== null && days !== undefined && days > 10 && !hasAddon;
+      if (days === null || days === undefined) {
+        summary.textContent = 'No renewal date on file yet. Pay now to start a billing cycle.';
+      } else if (active) {
+        summary.textContent = 'Current cycle is paid. Renews on ' + shortDate(sub.period_end) + '.';
+      } else if (days <= 1) {
+        summary.textContent = 'Renewal is due ' + (days === 0 ? 'today' : 'tomorrow') + '. Pay now to avoid a lapse.';
+      } else {
+        summary.textContent = 'Renews in ' + days + ' day' + (days === 1 ? '' : 's') + '.';
+      }
+      var urgent = days !== null && days !== undefined && days <= 3;
+      badge.textContent = urgent ? 'Renewal Due' : (sub.status || 'Active');
+      badge.className = 'rounded-full px-2.5 py-1 text-[11px] font-bold ' + (urgent ? 'bg-rose-50 text-rose-700' : (active ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'));
+      var payBtn = $('subscription-pay-now');
+      if (active) {
+        $('subscription-amount').textContent = '₹0';
+        payBtn.textContent = 'Paid through ' + shortDate(sub.period_end);
+        payBtn.disabled = true;
+        payBtn.className = 'cursor-not-allowed rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm font-bold text-emerald-700';
+      } else {
+        $('subscription-amount').textContent = inrWhole(sub.amount_due_paise);
+        payBtn.textContent = 'Pay Now';
+        payBtn.disabled = false;
+        payBtn.className = 'rounded-xl bg-emerald-600 px-4 py-2 text-sm font-bold text-white hover:bg-emerald-700';
+      }
+    }
+
+    function renderInvoiceHistory() {
+      var box = $('invoice-history-list');
+      if (!box) return;
+      if (!state.invoices.length) {
+        box.innerHTML = '<p class="text-xs text-slate-400">No paid invoices or failed payments yet.</p>';
+        return;
+      }
+      function money(paise) {
+        return '₹' + (Number(paise || 0) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      }
+      var rows = state.invoices.map(function(item){
+        var cgst = Number(item.cgst_amount_paise || 0);
+        var sgst = Number(item.sgst_amount_paise || 0);
+        var igst = Number(item.igst_amount_paise || 0);
+        var gstTotal = cgst + sgst + igst;
+        var gstText = '—';
+        if (igst) {
+          gstText = 'IGST ' + money(igst);
+        } else if (gstTotal) {
+          gstText = money(gstTotal) + ' (CGST ' + money(cgst) + ' + SGST ' + money(sgst) + ')';
+        }
+        var paid = item.status === 'PAID';
+        var action = paid && item.invoice_id
+          ? '<button type="button" data-print-invoice="' + item.invoice_id + '" class="rounded-lg border border-emerald-300 px-2 py-1 text-xs font-semibold text-emerald-700">Print GST Invoice</button>'
+          : '<span class="text-xs text-rose-600">' + esc(item.failure_reason || 'Payment failed') + '</span>';
+        return '<tr class="border-t border-slate-100 align-top">' +
+          '<td class="whitespace-nowrap px-2 py-2">' + esc(shortDate(item.invoice_date)) + '</td>' +
+          '<td class="px-2 py-2">' + esc(item.plan) + '<div class="font-mono text-[10px] text-slate-400">' + esc(item.reference) + '</div></td>' +
+          '<td class="whitespace-nowrap px-2 py-2 text-right">' + inrWhole(item.amount_paise) + '</td>' +
+          '<td class="px-2 py-2 text-xs">' + gstText + '</td>' +
+          '<td class="px-2 py-2"><span class="rounded-full px-2 py-0.5 text-[10px] font-bold ' + (paid ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700') + '">' + esc(item.status) + '</span></td>' +
+          '<td class="px-2 py-2 text-right">' + action + '</td></tr>';
+      }).join('');
+      box.innerHTML = '<table class="w-full min-w-[640px] text-left text-sm"><thead class="text-[11px] uppercase tracking-wide text-slate-500"><tr>' +
+        '<th class="px-2 py-2">Date</th><th class="px-2 py-2">Plan</th><th class="px-2 py-2 text-right">Amount</th><th class="px-2 py-2">GST</th><th class="px-2 py-2">Status</th><th class="px-2 py-2 text-right">Invoice</th>' +
+        '</tr></thead><tbody>' + rows + '</tbody></table>';
+    }
+
+    function openSubscriptionPayModal() {
+      var sub = state.subscription;
+      if (!sub) { EZB.toast('Subscription details are still loading.'); return; }
+      if (sub.needs_pricing_consent) { EZB.toast('Please accept the current plan price first.'); return; }
+      if (!sub.amount_due_paise) { EZB.toast('No active venues to renew yet.'); return; }
+      var days = sub.days_remaining;
+      if (sub.status === 'Active' && days !== null && days !== undefined && days > 10 && !(Number(sub.addon_due_paise || 0) > 0)) {
+        EZB.toast('Already paid through ' + shortDate(sub.period_end) + '.');
+        return;
+      }
+      $('subscription-pay-error').classList.add('hidden');
+      $('subscription-pay-intro').textContent = (sub.plan_name || 'Pay-per-Venue') + ' renewal' +
+        (sub.period_end ? ' · current period ends ' + shortDate(sub.period_end) : '') + '.';
+      $('subscription-pay-breakdown').innerHTML =
+        '<p class="flex justify-between gap-2"><span>Amount due</span><strong>' + inrWhole(sub.amount_due_paise) + '</strong></p>' +
+        '<p class="mt-1 text-xs text-slate-500">GST is included in the platform invoice (18% CGST/SGST or IGST).</p>';
+      $('subscription-pay-modal').classList.remove('hidden');
+      $('subscription-pay-modal').classList.add('flex');
+    }
+
+    function closeSubscriptionPayModal() {
+      $('subscription-pay-modal').classList.add('hidden');
+      $('subscription-pay-modal').classList.remove('flex');
+    }
+
+    async function confirmSubscriptionPayment() {
+      var btn = $('subscription-pay-confirm');
+      btn.disabled = true;
+      btn.textContent = 'Processing…';
+      try {
+        var order = await EZB.api('/api/v1/owner/subscription/pay', { method: 'POST' });
+        var verified = await EZB.api('/api/v1/owner/subscription/verify', {
+          method: 'POST',
+          body: JSON.stringify({
+            gateway_order_id: order.gateway_order_id,
+            gateway_payment_id: 'mock_' + Date.now(),
+            status: 'paid',
+          }),
+        });
+        closeSubscriptionPayModal();
+        EZB.toast('Subscription renewed until ' + shortDate(verified.period_end) + '.', 'success');
+        await loadSubscription();
+      } catch (err) {
+        $('subscription-pay-error').textContent = err.message;
+        $('subscription-pay-error').classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Confirm Payment';
+      }
+    }
+
+    async function saveSubscriptionConsent(payload, successMessage) {
+      try {
+        state.subscription = await EZB.api('/api/v1/owner/subscription/consent', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        renderSubscriptionCard();
+        EZB.toast(successMessage || 'Billing preference saved.', 'success');
+      } catch (err) {
+        EZB.toast(err.message);
+        renderSubscriptionCard();
+      }
+    }
+
+    async function printOwnerInvoice(invoiceId) {
+      try {
+        var token = (EZB.session() || {}).token;
+        var res = await fetch('/api/v1/owner/invoices/' + invoiceId + '/print', {
+          headers: token ? { Authorization: 'Bearer ' + token } : {},
+        });
+        if (!res.ok) throw new Error('Could not open this invoice.');
+        var markup = await res.text();
+        var win = window.open('', '_blank');
+        if (!win) { EZB.toast('Allow pop-ups to print the invoice.'); return; }
+        win.document.write(markup);
+        win.document.close();
+        win.focus();
+        win.print();
+      } catch (err) {
+        EZB.toast(err.message);
+      }
+    }
+
     function renderBillingGst() {
       var box = $('billing-gst-list');
       var breakdown = $('billing-breakdown');
+      renderSubscriptionCard();
+      renderInvoiceHistory();
       if (breakdown) breakdown.innerHTML = renderBillingBreakdown(state.pricingInfo);
       if (!box) return;
       if (!state.venues.length) {
@@ -1917,8 +2180,9 @@
       if (name === 'slots') { ensureFacilitySelect(); loadSlots(); loadScheduleOverview(); }
       if (name === 'venues') { loadVenues(); }
       if (name === 'followups') { loadFollowups(); refreshFollowupBadge(); }
-      if (name === 'billing') renderBillingGst();
+      if (name === 'billing') { renderBillingGst(); loadSubscription(); }
       if (name === 'settings') renderSettings();
+      renderScheduleAlerts();
     }
 
     document.querySelectorAll('.tab-btn').forEach(function(b){ b.addEventListener('click', function(){ showTab(b.dataset.tab); }); });
@@ -2077,6 +2341,57 @@
       return 'https://wa.me/' + digits + '?text=' + encodeURIComponent(message || '');
     }
 
+    function cancellationRefundLabel(b) {
+      var ps = String((b && b.payment_status) || '').toUpperCase();
+      if (ps === 'REFUNDED' && b.refund_reference) return 'Refunded (Ref: ' + b.refund_reference + ')';
+      if (ps === 'REFUND_DUE' || ps === 'REFUND_DISPUTED' || ps === 'PARTIAL_REFUND_DUE') return 'Full refund initiated';
+      return 'No payment charged';
+    }
+
+    function cancellationDateLabel(b) {
+      if (!b || !b.slot_date) return '';
+      var parts = String(b.slot_date).split('-');
+      var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+      var month = months[(Number(parts[1]) || 1) - 1] || '';
+      return (Number(parts[2]) || parts[2]) + ' ' + month + ' ' + parts[0];
+    }
+
+    function cancellationTimeLabel(value) {
+      return String(value || '').slice(0, 5);
+    }
+
+    function cancellationMessage(b, reason) {
+      return [
+        'EzziBook booking cancelled',
+        'Venue: ' + ((b && b.venue_name) || ''),
+        'Booking: ' + ((b && b.booking_code) || ''),
+        'Unit: ' + ((b && b.facility_name) || ''),
+        'Date/Time: ' + cancellationDateLabel(b) + ' · ' + cancellationTimeLabel(b && b.start_time) + ' - ' + cancellationTimeLabel(b && b.end_time),
+        'Reason: ' + (reason || (b && b.cancellation_reason) || ''),
+        'Refund: ' + cancellationRefundLabel(b),
+      ].join('\n');
+    }
+
+    /* After an owner/staff cancellation, offer a 1-tap WhatsApp follow-up. */
+    function showCancellationBanner(b, reason) {
+      var old = document.getElementById('cancel-notify-banner');
+      if (old) old.remove();
+      b = b || {};
+      var waLink = customerWhatsappLink(b.customer_phone, cancellationMessage(b, reason));
+      var wrap = document.createElement('div');
+      wrap.id = 'cancel-notify-banner';
+      wrap.className = 'fixed inset-x-0 bottom-4 z-[60] mx-auto w-[min(96vw,32rem)] rounded-xl border border-emerald-200 bg-white p-3 shadow-xl';
+      wrap.innerHTML =
+        '<p class="text-xs font-bold text-slate-800">Booking cancelled · ' + esc(b.booking_code || '') + '</p>' +
+        '<p class="mt-0.5 text-[11px] text-slate-600">Refund: ' + esc(cancellationRefundLabel(b)) + '</p>' +
+        '<div class="mt-2 flex items-center gap-2">' +
+          (waLink ? '<a href="' + waLink + '" target="_blank" rel="noopener" class="flex-1 rounded-lg bg-emerald-600 px-3 py-2 text-center text-xs font-bold text-white hover:bg-emerald-700">Notify Customer on WhatsApp</a>' : '') +
+          '<button type="button" data-dismiss-cancel-banner class="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-600">Dismiss</button>' +
+        '</div>';
+      document.body.appendChild(wrap);
+      wrap.querySelector('[data-dismiss-cancel-banner]').addEventListener('click', function(){ wrap.remove(); });
+    }
+
     function venueBookingLink(venue) {
       if (!venue) return '';
       var session = EZB.session() || {};
@@ -2215,7 +2530,8 @@
       }
       var secondary = '';
       if (claimed) secondary += '<button data-action="reject-payment" data-venue="'+b.venue_id+'" data-code="'+esc(checkoutCode)+'" class="' + secondaryCls + ' border-rose-300 text-rose-700 hover:bg-rose-50">Reject &amp; Release</button>';
-      if (canManage && canClose && !checkedIn) secondary += '<button data-action="noshow" data-id="'+b.id+'" class="' + secondaryCls + ' border-amber-300 text-amber-700 hover:bg-amber-50">No-Show</button>';
+      var slotStarted = b.status === 'confirmed' && Number.isFinite(bookingStartMs(b)) && bookingStartMs(b) <= istNowTimestamp();
+      if (canManage && canClose && !checkedIn && slotStarted) secondary += '<button data-action="noshow" data-id="'+b.id+'" class="' + secondaryCls + ' border-amber-300 text-amber-700 hover:bg-amber-50">No-Show</button>';
       if (canManage && canClose) secondary += '<button data-action="cancel" data-id="'+b.id+'" class="' + secondaryCls + ' border-rose-300 text-rose-700 hover:bg-rose-50">Cancel</button>';
       if (canManage && canAdjust) secondary += '<button data-action="adjust-time" data-id="'+b.id+'" data-facility="'+b.facility_id+'" class="' + secondaryCls + ' border-indigo-300 text-indigo-700 hover:bg-indigo-50">Adjust Time</button>';
       return '<div data-booking-card="' + b.id + '" class="min-w-0 cursor-pointer rounded-xl border px-3 py-2.5 ' + (claimed ? 'border-emerald-300 bg-emerald-50/60 ring-2 ring-emerald-200' : 'border-slate-100 bg-white') + '">' +
@@ -2492,7 +2808,12 @@
           await EZB.api('/api/v1/owner/bookings/' + id + '/no-show', { method:'POST' });
         }
         else if (action === 'adjust-time') { await openAdjustTimePicker(id, btn.dataset.facility); return; }
-        else if (action === 'cancel') { var reason = await promptReason('Cancel booking reason'); if(!reason) return; await EZB.api('/api/v1/owner/bookings/' + id + '/cancel', { method:'POST', body: JSON.stringify({reason: reason}) }); }
+        else if (action === 'cancel') {
+          var reason = await promptReason('Cancel booking reason');
+          if (!reason) return;
+          var cancelled = await EZB.api('/api/v1/owner/bookings/' + id + '/cancel', { method:'POST', body: JSON.stringify({reason: reason}) });
+          showCancellationBanner(cancelled, reason);
+        }
         else if (action === 'markrefunded') {
           var booking = state.bookings.find(function(item){ return String(item.id) === String(id); });
           var existing = booking && booking.refund_reference ? String(booking.refund_reference) : '';
@@ -5080,7 +5401,8 @@
         else if (action === 'cancel') {
           var reason = await promptReason('Cancel booking reason');
           if (!reason) return;
-          await EZB.api('/api/v1/owner/bookings/' + id + '/cancel', { method: 'POST', body: JSON.stringify({ reason: reason }) });
+          var cancelled = await EZB.api('/api/v1/owner/bookings/' + id + '/cancel', { method: 'POST', body: JSON.stringify({ reason: reason }) });
+          showCancellationBanner(cancelled, reason);
         }
         closeSlotModal();
         EZB.toast('Updated.', 'success');
@@ -5914,6 +6236,27 @@
       var v = state.venues.find(function(x){ return String(x.id) === btn.dataset.editVenue; });
       if (v) openVenueEditModal(v);
     });
+    $('invoice-history-list').addEventListener('click', function(e){
+      var btn = e.target.closest('[data-print-invoice]');
+      if (btn) printOwnerInvoice(btn.dataset.printInvoice);
+    });
+    $('subscription-pay-now').addEventListener('click', openSubscriptionPayModal);
+    $('subscription-pay-cancel').addEventListener('click', closeSubscriptionPayModal);
+    $('subscription-pay-confirm').addEventListener('click', confirmSubscriptionPayment);
+    $('subscription-consent').addEventListener('change', function(){
+      if (!state.subscription) return;
+      if (this.checked) saveSubscriptionConsent({ accepted_pricing_plan_id: state.subscription.plan_id });
+      else this.checked = true;
+    });
+    $('subscription-autopay').addEventListener('change', function(){
+      if (!state.subscription) return;
+      saveSubscriptionConsent({ accepted_pricing_plan_id: state.subscription.plan_id, autopay_enabled: this.checked }, 'AutoPay preference saved');
+    });
+    $('subscription-gstin-save').addEventListener('click', function(){
+      if (!state.subscription) return;
+      var value = $('subscription-gstin').value.trim().toUpperCase();
+      saveSubscriptionConsent({ gstin: value }, 'Business GSTIN saved');
+    });
     $('settings-edit-name').addEventListener('click', function(){
       EZB.openEditNameModal({ onSuccess: function(me){
         $('owner-name').textContent = EZB.maskPhone(me.phone || '');
@@ -5937,6 +6280,16 @@
         return loadPlatformPricing();
       }).then(async function(){
         await loadVenues();
+        // WhatsApp reminders deep-link to /owner?tab=billing&pay=1: open the
+        // billing tab and the Pay Now checkout in one visit.
+        var deepLink = new URLSearchParams(location.search);
+        var initialTab = deepLink.get('tab');
+        if (['bookings', 'venues', 'slots', 'followups', 'billing', 'settings'].indexOf(initialTab) !== -1) showTab(initialTab);
+        if (deepLink.get('pay') === '1' && !state.isStaff) {
+          showTab('billing');
+          await loadSubscription();
+          openSubscriptionPayModal();
+        }
         await loadBookings(true);
         await refreshFollowupBadge();
         await loadScheduleAlerts();

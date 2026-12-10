@@ -1,0 +1,876 @@
+﻿
+  app\services\booking_service.py:17:
+  app\services\booking_service.py:18:from app.core.config import settings
+  app\services\booking_service.py:19:from app.core.security import normalize_phone
+> app\services\booking_service.py:20:from app.models.booking import Booking, BookingParticipant, RefundDispute
+  app\services\booking_service.py:21:from app.models.slot import Slot
+  app\services\booking_service.py:22:from app.models.user import User, utc_now
+  app\services\booking_service.py:23:from app.models.venue import Facility, PaymentTransaction, Venue
+  app\services\booking_service.py:24:from app.schemas.booking import (
+> app\services\booking_service.py:25:    AdminRefundDisputeOut,
+> app\services\booking_service.py:26:    AdminRefundDisputeResolveRequest,
+  app\services\booking_service.py:27:    BookingCreateRequest,
+  app\services\booking_service.py:28:    BookingFollowUpOut,
+  app\services\booking_service.py:29:    BookingFollowUpUpdate,
+  app\services\booking_service.py:30:    BookingOut,
+  app\services\booking_service.py:31:    CancelBookingOut,
+  app\services\booking_service.py:32:    CheckInResponse,
+  app\services\booking_service.py:33:    CustomerCancelRequest,
+> app\services\booking_service.py:34:    MarkRefundedRequest,
+  app\services\booking_service.py:35:    OpenGameActionOut,
+  app\services\booking_service.py:36:    OpenGameOut,
+  app\services\booking_service.py:37:    OpenGameUpdate,
+  app\services\booking_service.py:38:    OwnerBookingActionRequest,
+  app\services\booking_service.py:39:    OwnerBookingOut,
+  app\services\booking_service.py:40:    OwnerBookingsResponse,
+  app\services\booking_service.py:41:    OwnerBookingsSummary,
+> app\services\booking_service.py:42:    RaiseRefundDisputeRequest,
+> app\services\booking_service.py:43:    RefundDisputeCreateRequest,
+> app\services\booking_service.py:44:    RefundDisputeOut,
+> app\services\booking_service.py:45:    RefundDisputeResolveRequest,
+  app\services\booking_service.py:46:    RescheduleOut,
+  app\services\booking_service.py:47:    RescheduleRequest,
+  app\services\booking_service.py:48:    TicketItemOut,
+  app\services\booking_service.py:49:    TicketOut,
+  app\services\booking_service.py:50:    TicketParticipantOut,
+  app\services\booking_service.py:51:    TicketQrOut,
+  app\services\booking_service.py:72:PAYOUT_MODE_OWNER_UPI = "owner_upi_manual"
+  app\services\booking_service.py:73:ONLINE_PAYMENT_METHODS = ("ONLINE", "RAZORPAY", "UPI")
+  app\services\booking_service.py:74:QR_PAYLOAD_PREFIX = "EZZIBOOK"
+> app\services\booking_service.py:75:REFUND_DUE_STATUSES = ("REFUND_DUE", "PARTIAL_REFUND_DUE", "REFUND_DISPUTED")
+  app\services\booking_service.py:76:OPEN_DISPUTE_STATUSES = ("PENDING", "DISPUTED")
+> app\services\booking_service.py:77:REFUND_CONTACT_VISIBLE_STATUSES = ("REFUND_DUE", "PARTIAL_REFUND_DUE", "REFUND_DISPUTED")
+> app\services\booking_service.py:78:RAZORPAY_REFUND_REFERENCE_RE = re.compile(r"^rfnd_[A-Za-z0-9]+$")
+  app\services\booking_service.py:79:UTR_REFERENCE_RE = re.compile(r"^[A-Za-z0-9]{12}$")
+  app\services\booking_service.py:80:logger = logging.getLogger(__name__)
+  app\services\booking_service.py:81:
+  app\services\booking_service.py:82:
+  app\services\booking_service.py:83:def _same_phone(left: str | None, right: str | None) -> bool:
+  app\services\booking_service.py:84:    """Compare two phone numbers in a format-tolerant, safe way."""
+  app\services\booking_service.py:416:    return hmac.compare_digest(expected, signature)
+  app\services\booking_service.py:417:
+  app\services\booking_service.py:418:
+> app\services\booking_service.py:419:def _normalize_refund_upi(value: str | None) -> str | None:
+  app\services\booking_service.py:420:    cleaned = (value or "").strip()
+  app\services\booking_service.py:421:    return cleaned or None
+  app\services\booking_service.py:422:
+  app\services\booking_service.py:423:
+> app\services\booking_service.py:424:def _refund_status(booking: Booking) -> str:
+  app\services\booking_service.py:425:    return (getattr(booking, "payment_status", "PAID") or "PAID").upper()
+  app\services\booking_service.py:426:
+  app\services\booking_service.py:427:
+  app\services\booking_service.py:428:def _venue_support_phone(db: Session, venue: Venue | None) -> str | None:
+  app\services\booking_service.py:429:    if venue is None:
+  app\services\booking_service.py:430:        return None
+  app\services\booking_service.py:435:    return (owner.phone or "").strip() or None if owner is not None else None
+  app\services\booking_service.py:436:
+  app\services\booking_service.py:437:
+> app\services\booking_service.py:438:def _venue_contact_visible_for_refund(booking: Booking) -> bool:
+> app\services\booking_service.py:439:    return _refund_status(booking) in REFUND_CONTACT_VISIBLE_STATUSES
+  app\services\booking_service.py:440:
+  app\services\booking_service.py:441:
+  app\services\booking_service.py:442:def _to_out(db: Session, booking: Booking) -> BookingOut:
+  app\services\booking_service.py:443:    gateway_order_id: str | None = None
+  app\services\booking_service.py:444:    linked_account_id: str | None = None
+  app\services\booking_service.py:445:    if booking.payment_transaction_id is not None:
+  app\services\booking_service.py:460:    ):
+  app\services\booking_service.py:461:        upi_payment_link = build_owner_upi_link(venue, booking.amount_paise, 
+booking.booking_code)
+  app\services\booking_service.py:462:
+> app\services\booking_service.py:463:    latest_refund = db.execute(
+> app\services\booking_service.py:464:        select(RefundDispute)
+> app\services\booking_service.py:465:        .where(RefundDispute.booking_id == booking.id)
+> app\services\booking_service.py:466:        .order_by(RefundDispute.id.desc())
+  app\services\booking_service.py:467:    ).scalars().first()
+> app\services\booking_service.py:468:    refund_amount_paise = (
+> app\services\booking_service.py:469:        latest_refund.amount_paise
+> app\services\booking_service.py:470:        if latest_refund is not None and latest_refund.status != "RESOLVED"
+  app\services\booking_service.py:471:        else 0
+  app\services\booking_service.py:472:    )
+  app\services\booking_service.py:473:    booking_is_free = int(booking.amount_paise or 0) == 0
+  app\services\booking_service.py:474:    can_manage = (
+  app\services\booking_service.py:475:        slot is not None
+  app\services\booking_service.py:476:        and booking.status == "confirmed"
+  app\services\booking_service.py:503:        payment_status=getattr(booking, "payment_status", "PAID") or "PAID",
+  app\services\booking_service.py:504:        upi_utr=getattr(booking, "upi_utr", None),
+  app\services\booking_service.py:505:        payment_claimed_at=getattr(booking, "payment_claimed_at", None),
+> app\services\booking_service.py:506:        customer_refund_upi=getattr(booking, "customer_refund_upi", None),
+> app\services\booking_service.py:507:        refund_reference=getattr(booking, "refund_reference", None),
+> app\services\booking_service.py:508:        refunded_at=getattr(booking, "refunded_at", None),
+> app\services\booking_service.py:509:        refund_escalated_at=getattr(booking, "refund_escalated_at", None),
+> app\services\booking_service.py:510:        refund_escalation_note=getattr(booking, "refund_escalation_note", None),
+  app\services\booking_service.py:511:        **public_payment_options(venue),
+  app\services\booking_service.py:512:        gateway_order_id=gateway_order_id,
+  app\services\booking_service.py:513:        confirmation_sent_via=booking.confirmation_sent_via,
+  app\services\booking_service.py:514:        payout_mode=payout_mode,
+  app\services\booking_service.py:515:        gateway_linked_account_id=linked_account_id,
+  app\services\booking_service.py:516:        upi_payment_link=upi_payment_link,
+  app\services\booking_service.py:518:        checked_in_at=booking.checked_in_at,
+  app\services\booking_service.py:519:        cancellation_reason=getattr(booking, "cancellation_reason", None),
+  app\services\booking_service.py:520:        cancelled_by=getattr(booking, "cancelled_by", None),
+> app\services\booking_service.py:521:        refund_amount_paise=refund_amount_paise,
+  app\services\booking_service.py:522:        can_cancel=can_manage,
+  app\services\booking_service.py:523:        can_reschedule=can_manage,
+  app\services\booking_service.py:524:        reschedule_cutoff_at=reschedule_cutoff_at,
+  app\services\booking_service.py:525:        venue_contact_phone=_venue_support_phone(db, venue),
+  app\services\booking_service.py:526:        is_open_game=bool(getattr(booking, "is_open_game", False)),
+  app\services\booking_service.py:527:        players_needed=int(getattr(booking, "players_needed", 0) or 0),
+  app\services\booking_service.py:1368:    _checkout_payment(db, bookings)
+  app\services\booking_service.py:1369:    display_code = _checkout_display_code(bookings)
+  app\services\booking_service.py:1370:    now = utc_now()
+> app\services\booking_service.py:1371:    refund_upi = _normalize_refund_upi(getattr(payload, "customer_refund_upi", None))
+  app\services\booking_service.py:1372:    for booking in bookings:
+  app\services\booking_service.py:1373:        booking.status = PAYMENT_CLAIMED_STATUS
+  app\services\booking_service.py:1374:        booking.payment_method = "UPI"
+  app\services\booking_service.py:1375:        booking.payment_status = "PENDING"
+  app\services\booking_service.py:1376:        booking.upi_utr = payload.utr
+  app\services\booking_service.py:1377:        booking.payment_claimed_at = now
+> app\services\booking_service.py:1378:        if refund_upi:
+> app\services\booking_service.py:1379:            booking.customer_refund_upi = refund_upi
+  app\services\booking_service.py:1380:        slot = db.get(Slot, booking.slot_id)
+  app\services\booking_service.py:1381:        if slot is not None:
+  app\services\booking_service.py:1382:            slot.status = "booked"
+  app\services\booking_service.py:1383:            slot.reserved_until = now + timedelta(minutes=UPI_CLAIM_HOLD_MINUTES)
+  app\services\booking_service.py:1384:            db.add(slot)
+  app\services\booking_service.py:1385:        db.add(booking)
+  app\services\booking_service.py:1557:            )
+  app\services\booking_service.py:1558:        )
+  app\services\booking_service.py:1559:    total_paise = sum(booking.amount_paise for booking in bookings)
+> app\services\booking_service.py:1560:    statuses = [_refund_status(b) for b in bookings]
+> app\services\booking_service.py:1561:    if "REFUND_DISPUTED" in statuses:
+> app\services\booking_service.py:1562:        refund_status = "REFUND_DISPUTED"
+> app\services\booking_service.py:1563:    elif "REFUND_DUE" in statuses or "PARTIAL_REFUND_DUE" in statuses:
+> app\services\booking_service.py:1564:        refund_status = "REFUND_DUE"
+> app\services\booking_service.py:1565:    elif "REFUNDED" in statuses:
+> app\services\booking_service.py:1566:        refund_status = "REFUNDED"
+  app\services\booking_service.py:1567:    else:
+> app\services\booking_service.py:1568:        refund_status = _refund_status(first)
+> app\services\booking_service.py:1569:    support_visible = refund_status in REFUND_CONTACT_VISIBLE_STATUSES
+  app\services\booking_service.py:1570:    venue_support_phone = _venue_support_phone(db, venue) if support_visible else None
+> app\services\booking_service.py:1571:    refund_amount_paise = (
+> app\services\booking_service.py:1572:        total_paise if refund_status in {*REFUND_CONTACT_VISIBLE_STATUSES, "REFUNDED"} else 0
+  app\services\booking_service.py:1573:    )
+  app\services\booking_service.py:1574:    data: dict[str, Any] = {
+  app\services\booking_service.py:1575:        "booking_code": group_code.strip().upper(),
+  app\services\booking_service.py:1576:        "status": first.status,
+  app\services\booking_service.py:1577:        "venue_name": venue.name,
+  app\services\booking_service.py:1578:        "venue_code": venue.venue_code,
+  app\services\booking_service.py:1585:        "start_time": slot.start_time,
+  app\services\booking_service.py:1586:        "end_time": slot.end_time,
+  app\services\booking_service.py:1587:        "amount_paise": total_paise,
+> app\services\booking_service.py:1588:        "payment_status": refund_status,
+> app\services\booking_service.py:1589:        "refund_status": refund_status,
+  app\services\booking_service.py:1590:        "payment_method": getattr(first, "payment_method", "ONLINE") or "ONLINE",
+> app\services\booking_service.py:1591:        "customer_refund_upi": getattr(first, "customer_refund_upi", None),
+> app\services\booking_service.py:1592:        "refund_reference": getattr(first, "refund_reference", None),
+> app\services\booking_service.py:1593:        "refunded_at": getattr(first, "refunded_at", None),
+> app\services\booking_service.py:1594:        "refund_escalated_at": max(
+> app\services\booking_service.py:1595:            (getattr(b, "refund_escalated_at", None) for b in bookings if getattr(b, 
+"refund_escalated_at", None)),
+  app\services\booking_service.py:1596:            default=None,
+  app\services\booking_service.py:1597:        ),
+> app\services\booking_service.py:1598:        "refund_escalation_note": next(
+> app\services\booking_service.py:1599:            (getattr(b, "refund_escalation_note", None) for b in bookings if getattr(b, 
+"refund_escalation_note", None)),
+  app\services\booking_service.py:1600:            None,
+  app\services\booking_service.py:1601:        ),
+  app\services\booking_service.py:1602:        "checked_in_at": first.checked_in_at,
+  app\services\booking_service.py:1603:        "venue_id": venue.id,
+  app\services\booking_service.py:1604:        "facility_id": facility.id,
+  app\services\booking_service.py:1605:        "slot_id": slot.id,
+  app\services\booking_service.py:1611:        "cart_group_code": group_code.strip().upper(),
+  app\services\booking_service.py:1612:        "items": items,
+  app\services\booking_service.py:1613:        "total_paise": total_paise,
+> app\services\booking_service.py:1614:        "refund_amount_paise": refund_amount_paise,
+  app\services\booking_service.py:1615:        "qr_payload": build_qr_payload(group_code.strip().upper()),
+  app\services\booking_service.py:1616:        "ticket_url": build_ticket_url(group_code.strip().upper()),
+  app\services\booking_service.py:1617:        "venue_contact_phone": venue_support_phone,
+  app\services\booking_service.py:1618:        "venue_support_phone": venue_support_phone,
+  app\services\booking_service.py:1619:        "venue_latitude": getattr(venue, "latitude", None),
+  app\services\booking_service.py:1620:        "venue_longitude": getattr(venue, "longitude", None),
+  app\services\booking_service.py:1759:    cutoff_at = None
+  app\services\booking_service.py:1760:    if can_view_pass and slot.slot_date is not None and slot.start_time is not None:
+  app\services\booking_service.py:1761:        cutoff_at = _customer_action_cutoff(slot, venue, is_free=ticket_is_free)
+> app\services\booking_service.py:1762:    latest_refund = db.execute(
+> app\services\booking_service.py:1763:        select(RefundDispute)
+> app\services\booking_service.py:1764:        .where(RefundDispute.booking_id == booking.id)
+> app\services\booking_service.py:1765:        .order_by(RefundDispute.id.desc())
+  app\services\booking_service.py:1766:    ).scalars().first()
+> app\services\booking_service.py:1767:    refund_status = _refund_status(booking)
+> app\services\booking_service.py:1768:    refund_amount_paise = 0
+  app\services\booking_service.py:1769:    if can_view_pass:
+> app\services\booking_service.py:1770:        if refund_status in REFUND_CONTACT_VISIBLE_STATUSES or refund_status == "REFUNDED":
+> app\services\booking_service.py:1771:            refund_amount_paise = int(booking.amount_paise or 0)
+> app\services\booking_service.py:1772:        elif latest_refund is not None and latest_refund.status != "RESOLVED":
+> app\services\booking_service.py:1773:            refund_amount_paise = int(latest_refund.amount_paise or 0)
+  app\services\booking_service.py:1774:    host_name = (
+  app\services\booking_service.py:1775:        (booker.full_name or booker.phone or booking.customer_name)
+  app\services\booking_service.py:1776:        if booker is not None
+  app\services\booking_service.py:1777:        else (booking.customer_name or "EzziBook host")
+  app\services\booking_service.py:1778:    )
+  app\services\booking_service.py:1779:    data: dict[str, Any] = {
+  app\services\booking_service.py:1789:        "start_time": slot.start_time,
+  app\services\booking_service.py:1790:        "end_time": slot.end_time,
+  app\services\booking_service.py:1791:        "amount_paise": booking.amount_paise,
+> app\services\booking_service.py:1792:        "payment_status": refund_status,
+> app\services\booking_service.py:1793:        "refund_status": refund_status,
+  app\services\booking_service.py:1794:        "payment_method": getattr(booking, "payment_method", "ONLINE") or "ONLINE",
+> app\services\booking_service.py:1795:        "customer_refund_upi": getattr(booking, "customer_refund_upi", None) if 
+can_view_pass else None,
+> app\services\booking_service.py:1796:        "refund_reference": getattr(booking, "refund_reference", None) if can_view_pass else 
+None,
+> app\services\booking_service.py:1797:        "refunded_at": getattr(booking, "refunded_at", None) if can_view_pass else None,
+> app\services\booking_service.py:1798:        "refund_escalated_at": getattr(booking, "refund_escalated_at", None) if 
+can_view_pass else None,
+> app\services\booking_service.py:1799:        "refund_escalation_note": getattr(booking, "refund_escalation_note", None) if 
+can_view_pass else None,
+  app\services\booking_service.py:1800:        "checked_in_at": booking.checked_in_at,
+  app\services\booking_service.py:1801:        "venue_id": venue.id,
+  app\services\booking_service.py:1802:        "facility_id": facility.id,
+  app\services\booking_service.py:1803:        "slot_id": slot.id,
+  app\services\booking_service.py:1804:        "booking_id": booking.id,
+  app\services\booking_service.py:1805:        "host_name": host_name,
+  app\services\booking_service.py:1815:        "can_cancel": can_manage,
+  app\services\booking_service.py:1816:        "can_reschedule": can_manage,
+  app\services\booking_service.py:1817:        "reschedule_cutoff_at": cutoff_at,
+> app\services\booking_service.py:1818:        "refund_amount_paise": refund_amount_paise,
+  app\services\booking_service.py:1819:    }
+  app\services\booking_service.py:1820:    if can_view_pass:
+> app\services\booking_service.py:1821:        support_visible = _venue_contact_visible_for_refund(booking)
+  app\services\booking_service.py:1822:        venue_support_phone = _venue_support_phone(db, venue) if support_visible else None
+  app\services\booking_service.py:1823:        data.update(
+  app\services\booking_service.py:1824:            booking_code=booking.booking_code,
+  app\services\booking_service.py:1825:            qr_payload=build_qr_payload(booking.booking_code),
+  app\services\booking_service.py:1826:            ticket_url=build_ticket_url(booking.booking_code),
+  app\services\booking_service.py:1827:            venue_contact_phone=venue_support_phone,
+  app\services\booking_service.py:2107:    return booking
+  app\services\booking_service.py:2108:
+  app\services\booking_service.py:2109:
+> app\services\booking_service.py:2110:def _create_refund(
+  app\services\booking_service.py:2111:    db: Session, booking: Booking, amount_paise: int, reason: str | None
+> app\services\booking_service.py:2112:) -> RefundDispute:
+> app\services\booking_service.py:2113:    dispute = RefundDispute(
+  app\services\booking_service.py:2114:        booking_id=booking.id,
+  app\services\booking_service.py:2115:        user_id=booking.user_id,
+  app\services\booking_service.py:2116:        venue_id=booking.venue_id,
+  app\services\booking_service.py:2117:        amount_paise=amount_paise,
+  app\services\booking_service.py:2118:        status="PENDING",
+  app\services\booking_service.py:2119:        reason=reason,
+  app\services\booking_service.py:2123:    return dispute
+  app\services\booking_service.py:2124:
+  app\services\booking_service.py:2125:
+> app\services\booking_service.py:2126:def _refund_out(db: Session, dispute: RefundDispute) -> RefundDisputeOut:
+  app\services\booking_service.py:2127:    booking = db.get(Booking, dispute.booking_id)
+> app\services\booking_service.py:2128:    return RefundDisputeOut(
+  app\services\booking_service.py:2129:        id=dispute.id,
+  app\services\booking_service.py:2130:        booking_id=dispute.booking_id,
+  app\services\booking_service.py:2131:        booking_code=booking.booking_code if booking is not None else "",
+  app\services\booking_service.py:2132:        venue_id=dispute.venue_id,
+  app\services\booking_service.py:2133:        amount_paise=dispute.amount_paise,
+  app\services\booking_service.py:2134:        status=dispute.status,
+  app\services\booking_service.py:2139:    )
+  app\services\booking_service.py:2140:
+  app\services\booking_service.py:2141:
+> app\services\booking_service.py:2142:def cancel_booking(
+  app\services\booking_service.py:2143:    db: Session, user: User, booking_code: str, payload: CustomerCancelRequest
+  app\services\booking_service.py:2144:) -> CancelBookingOut:
+> app\services\booking_service.py:2145:    """Cancel a customer's booking, creating a refund record when payment was made."""
+  app\services\booking_service.py:2146:    booking = _get_my_booking(db, user, booking_code)
+  app\services\booking_service.py:2147:    was_open_game = bool(getattr(booking, "is_open_game", False))
+  app\services\booking_service.py:2148:    joined_participants = _active_participants(db, booking.id) if was_open_game else []
+  app\services\booking_service.py:2149:    if booking.status in {"CANCELLED", "NO_SHOW"}:
+  app\services\booking_service.py:2150:        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Booking already 
+closed")
+  app\services\booking_service.py:2151:    if booking.checked_in_at is not None:
+  app\services\booking_service.py:2156:    _require_customer_action(db, booking, slot, "Cancellation")
+  app\services\booking_service.py:2157:
+  app\services\booking_service.py:2158:    reason = (payload.reason or "").strip() or "Cancelled by customer"
+> app\services\booking_service.py:2159:    refund_upi = _normalize_refund_upi(getattr(payload, "customer_refund_upi", None))
+> app\services\booking_service.py:2160:    refund_amount_paise = booking.amount_paise if booking.payment_status == "PAID" and 
+booking.amount_paise > 0 else 0
+  app\services\booking_service.py:2161:    dispute = (
+> app\services\booking_service.py:2162:        _create_refund(db, booking, refund_amount_paise, reason)
+> app\services\booking_service.py:2163:        if refund_amount_paise
+  app\services\booking_service.py:2164:        else None
+  app\services\booking_service.py:2165:    )
+  app\services\booking_service.py:2166:
+  app\services\booking_service.py:2167:    booking.status = "CANCELLED"
+  app\services\booking_service.py:2168:    booking.cancelled_by = "CUSTOMER"
+  app\services\booking_service.py:2169:    booking.cancellation_reason = reason
+> app\services\booking_service.py:2170:    if refund_upi:
+> app\services\booking_service.py:2171:        booking.customer_refund_upi = refund_upi
+  app\services\booking_service.py:2172:    if was_open_game:
+  app\services\booking_service.py:2173:        booking.is_open_game = False
+  app\services\booking_service.py:2174:        for participant in joined_participants:
+  app\services\booking_service.py:2175:            participant.status = "CANCELLED_BY_HOST"
+  app\services\booking_service.py:2176:            db.add(participant)
+> app\services\booking_service.py:2177:    if refund_amount_paise:
+> app\services\booking_service.py:2178:        booking.payment_status = "REFUND_DUE"
+> app\services\booking_service.py:2179:        booking.refund_escalated_at = None
+> app\services\booking_service.py:2180:        booking.refund_escalation_note = None
+  app\services\booking_service.py:2181:    elif booking.payment_status == "PENDING":
+  app\services\booking_service.py:2182:        booking.payment_status = "CANCELLED"
+  app\services\booking_service.py:2183:    slot.status = "available"
+  app\services\booking_service.py:2184:    slot.reserved_until = None
+  app\services\booking_service.py:2185:    db.add(booking)
+  app\services\booking_service.py:2186:    db.add(slot)
+  app\services\booking_service.py:2201:        _notify_open_game_participants(joined_participants, text)
+  app\services\booking_service.py:2202:
+  app\services\booking_service.py:2203:    payload_data = _to_out(db, booking).model_dump()
+> app\services\booking_service.py:2204:    payload_data.pop("refund_amount_paise", None)
+  app\services\booking_service.py:2205:    return CancelBookingOut(
+  app\services\booking_service.py:2206:        **payload_data,
+> app\services\booking_service.py:2207:        refund_amount_paise=refund_amount_paise,
+> app\services\booking_service.py:2208:        refund_dispute_id=dispute.id if dispute is not None else None,
+  app\services\booking_service.py:2209:    )
+  app\services\booking_service.py:2210:
+  app\services\booking_service.py:2211:
+  app\services\booking_service.py:2212:def reschedule_booking(
+  app\services\booking_service.py:2213:    db: Session, user: User, booking_code: str, payload: RescheduleRequest
+  app\services\booking_service.py:2214:) -> RescheduleOut:
+  app\services\booking_service.py:2256:
+  app\services\booking_service.py:2257:    difference = new_amount - booking.amount_paise
+  app\services\booking_service.py:2258:    topup: PaymentTransaction | None = None
+> app\services\booking_service.py:2259:    dispute: RefundDispute | None = None
+  app\services\booking_service.py:2260:    gateway_order_id: str | None = None
+  app\services\booking_service.py:2261:
+  app\services\booking_service.py:2262:    old_slot.status = "available"
+  app\services\booking_service.py:2263:    old_slot.reserved_until = None
+  app\services\booking_service.py:2264:    target_slot.status = "booked"
+  app\services\booking_service.py:2265:    target_slot.reserved_until = None
+  app\services\booking_service.py:2296:        else:
+  app\services\booking_service.py:2297:            booking.payment_status = "PENDING"
+  app\services\booking_service.py:2298:    elif difference < 0:
+> app\services\booking_service.py:2299:        refund_amount = -difference
+> app\services\booking_service.py:2300:        if booking.payment_status == "PAID" and refund_amount > 0:
+> app\services\booking_service.py:2301:            dispute = _create_refund(db, booking, refund_amount, "Rescheduled to a 
+lower-priced slot")
+> app\services\booking_service.py:2302:            booking.payment_status = "REFUND_DUE"
+  app\services\booking_service.py:2303:
+  app\services\booking_service.py:2304:    db.add(old_slot)
+  app\services\booking_service.py:2305:    db.add(target_slot)
+  app\services\booking_service.py:2306:    db.add(booking)
+  app\services\booking_service.py:2307:    try:
+  app\services\booking_service.py:2308:        db.commit()
+  app\services\booking_service.py:2328:            _notify_open_game_participants(joined_participants, text)
+  app\services\booking_service.py:2329:
+  app\services\booking_service.py:2330:    payload_data = _to_out(db, booking).model_dump()
+> app\services\booking_service.py:2331:    payload_data.pop("refund_amount_paise", None)
+  app\services\booking_service.py:2332:    return RescheduleOut(
+  app\services\booking_service.py:2333:        **payload_data,
+> app\services\booking_service.py:2334:        refund_amount_paise=-difference if difference < 0 else 0,
+  app\services\booking_service.py:2335:        topup_amount_paise=difference if difference > 0 else 0,
+  app\services\booking_service.py:2336:        topup_gateway_order_id=gateway_order_id,
+> app\services\booking_service.py:2337:        refund_dispute_id=dispute.id if dispute is not None else None,
+  app\services\booking_service.py:2338:    )
+  app\services\booking_service.py:2339:
+  app\services\booking_service.py:2340:
+> app\services\booking_service.py:2341:def raise_refund_dispute(
+> app\services\booking_service.py:2342:    db: Session, user: User, booking_code: str, payload: RefundDisputeCreateRequest | 
+RaiseRefundDisputeRequest
+> app\services\booking_service.py:2343:) -> RefundDisputeOut:
+> app\services\booking_service.py:2344:    """Let a customer formally dispute a pending or already-marked refund."""
+  app\services\booking_service.py:2345:    booking = _get_my_booking(db, user, booking_code)
+> app\services\booking_service.py:2346:    refund_status = _refund_status(booking)
+> app\services\booking_service.py:2347:    if refund_status not in {"REFUND_DUE", "PARTIAL_REFUND_DUE", "REFUNDED", 
+"REFUND_DISPUTED"}:
+> app\services\booking_service.py:2348:        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="No refund can be 
+disputed for this booking")
+  app\services\booking_service.py:2349:
+  app\services\booking_service.py:2350:    note = (getattr(payload, "note", None) or getattr(payload, "reason", None) or 
+"").strip() or None
+  app\services\booking_service.py:2351:    dispute = db.execute(
+> app\services\booking_service.py:2352:        select(RefundDispute)
+> app\services\booking_service.py:2353:        .where(RefundDispute.booking_id == booking.id)
+> app\services\booking_service.py:2354:        .order_by(RefundDispute.id.desc())
+  app\services\booking_service.py:2355:    ).scalars().first()
+  app\services\booking_service.py:2356:    if dispute is None:
+  app\services\booking_service.py:2357:        if int(booking.amount_paise or 0) <= 0:
+> app\services\booking_service.py:2358:            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="No refund 
+amount available to dispute")
+> app\services\booking_service.py:2359:        dispute = _create_refund(db, booking, int(booking.amount_paise or 0), note)
+> app\services\booking_service.py:2360:    if dispute.status == "RESOLVED" and refund_status == "REFUNDED":
+> app\services\booking_service.py:2361:        # Customer can dispute an unreceived refund even after owner marked it refunded.
+> app\services\booking_service.py:2362:        dispute = _create_refund(db, booking, int(booking.amount_paise or 0), note)
+  app\services\booking_service.py:2363:
+  app\services\booking_service.py:2364:    dispute.status = "DISPUTED"
+  app\services\booking_service.py:2365:    if note:
+  app\services\booking_service.py:2366:        dispute.reason = note
+  app\services\booking_service.py:2367:    dispute.resolved_at = None
+  app\services\booking_service.py:2368:    dispute.resolution_note = None
+  app\services\booking_service.py:2369:    db.add(dispute)
+  app\services\booking_service.py:2370:
+> app\services\booking_service.py:2371:    booking.payment_status = "REFUND_DISPUTED"
+> app\services\booking_service.py:2372:    booking.refund_escalated_at = utc_now()
+> app\services\booking_service.py:2373:    booking.refund_escalation_note = note
+  app\services\booking_service.py:2374:    db.add(booking)
+  app\services\booking_service.py:2375:    db.commit()
+  app\services\booking_service.py:2376:    db.refresh(dispute)
+> app\services\booking_service.py:2377:    return _refund_out(db, dispute)
+  app\services\booking_service.py:2378:
+  app\services\booking_service.py:2379:
+> app\services\booking_service.py:2380:def list_my_refund_disputes(db: Session, user: User) -> list[RefundDisputeOut]:
+  app\services\booking_service.py:2381:    disputes = db.execute(
+> app\services\booking_service.py:2382:        select(RefundDispute)
+> app\services\booking_service.py:2383:        .where(RefundDispute.user_id == user.id)
+> app\services\booking_service.py:2384:        .order_by(RefundDispute.id.desc())
+  app\services\booking_service.py:2385:    ).scalars().all()
+> app\services\booking_service.py:2386:    return [_refund_out(db, dispute) for dispute in disputes]
+  app\services\booking_service.py:2387:
+  app\services\booking_service.py:2388:
+> app\services\booking_service.py:2389:def list_owner_refund_disputes(db: Session, owner: User) -> list[RefundDisputeOut]:
+  app\services\booking_service.py:2390:    staff_service.require_counter_access(db, owner)
+  app\services\booking_service.py:2391:    rows = db.execute(
+> app\services\booking_service.py:2392:        select(RefundDispute)
+> app\services\booking_service.py:2393:        .join(Venue, RefundDispute.venue_id == Venue.id)
+  app\services\booking_service.py:2394:        .where(staff_service.venue_access_clause(db, owner))
+> app\services\booking_service.py:2395:        .order_by(RefundDispute.id.desc())
+  app\services\booking_service.py:2396:    ).scalars().all()
+> app\services\booking_service.py:2397:    return [_refund_out(db, dispute) for dispute in rows]
+  app\services\booking_service.py:2398:
+  app\services\booking_service.py:2399:
+> app\services\booking_service.py:2400:def resolve_refund_dispute(
+> app\services\booking_service.py:2401:    db: Session, owner: User, dispute_id: int, payload: RefundDisputeResolveRequest
+> app\services\booking_service.py:2402:) -> RefundDisputeOut:
+  app\services\booking_service.py:2403:    staff_service.require_counter_access(db, owner)
+  app\services\booking_service.py:2404:    dispute = db.execute(
+> app\services\booking_service.py:2405:        select(RefundDispute)
+> app\services\booking_service.py:2406:        .join(Venue, RefundDispute.venue_id == Venue.id)
+  app\services\booking_service.py:2407:        .where(
+> app\services\booking_service.py:2408:            RefundDispute.id == dispute_id,
+  app\services\booking_service.py:2409:            staff_service.venue_access_clause(db, owner),
+  app\services\booking_service.py:2410:        )
+> app\services\booking_service.py:2411:        .with_for_update(of=RefundDispute)
+  app\services\booking_service.py:2412:    ).scalars().first()
+  app\services\booking_service.py:2413:    if dispute is None:
+> app\services\booking_service.py:2414:        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Refund dispute 
+not found")
+  app\services\booking_service.py:2415:    if dispute.status == "RESOLVED":
+> app\services\booking_service.py:2416:        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Refund already 
+resolved")
+  app\services\booking_service.py:2417:    dispute.status = "RESOLVED"
+  app\services\booking_service.py:2418:    dispute.resolution_note = payload.resolution_note
+  app\services\booking_service.py:2419:    dispute.resolved_at = utc_now()
+  app\services\booking_service.py:2420:    db.add(dispute)
+  app\services\booking_service.py:2421:    booking = db.get(Booking, dispute.booking_id)
+> app\services\booking_service.py:2422:    if booking is not None and _refund_status(booking) == "REFUND_DISPUTED":
+> app\services\booking_service.py:2423:        booking.refund_escalation_note = payload.resolution_note or 
+booking.refund_escalation_note
+> app\services\booking_service.py:2424:        booking.refund_escalated_at = booking.refund_escalated_at or utc_now()
+  app\services\booking_service.py:2425:        db.add(booking)
+  app\services\booking_service.py:2426:    db.commit()
+  app\services\booking_service.py:2427:    db.refresh(dispute)
+> app\services\booking_service.py:2428:    return _refund_out(db, dispute)
+  app\services\booking_service.py:2429:
+  app\services\booking_service.py:2430:
+> app\services\booking_service.py:2431:def _admin_refund_dispute_out(db: Session, booking: Booking) -> AdminRefundDisputeOut:
+  app\services\booking_service.py:2432:    venue = db.get(Venue, booking.venue_id)
+  app\services\booking_service.py:2433:    user = db.get(User, booking.user_id)
+  app\services\booking_service.py:2434:    latest = db.execute(
+> app\services\booking_service.py:2435:        select(RefundDispute)
+> app\services\booking_service.py:2436:        .where(RefundDispute.booking_id == booking.id)
+> app\services\booking_service.py:2437:        .order_by(RefundDispute.id.desc())
+  app\services\booking_service.py:2438:    ).scalars().first()
+> app\services\booking_service.py:2439:    return AdminRefundDisputeOut(
+  app\services\booking_service.py:2440:        booking_id=booking.id,
+  app\services\booking_service.py:2441:        booking_code=booking.booking_code,
+  app\services\booking_service.py:2442:        venue_id=booking.venue_id,
+  app\services\booking_service.py:2443:        venue_name=venue.name if venue is not None else None,
+  app\services\booking_service.py:2444:        customer_name=getattr(booking, "customer_name", None) or (user.full_name if user 
+else None) or (user.phone if user else None),
+  app\services\booking_service.py:2445:        customer_phone=getattr(booking, "customer_phone", None) or (user.phone if user else 
+None),
+  app\services\booking_service.py:2446:        amount_paise=int(booking.amount_paise or 0),
+  app\services\booking_service.py:2447:        payment_status=(getattr(booking, "payment_status", "PAID") or "PAID").upper(),
+> app\services\booking_service.py:2448:        refund_status=_refund_status(booking),
+  app\services\booking_service.py:2449:        upi_utr=getattr(booking, "upi_utr", None),
+> app\services\booking_service.py:2450:        customer_refund_upi=getattr(booking, "customer_refund_upi", None),
+> app\services\booking_service.py:2451:        refund_reference=getattr(booking, "refund_reference", None),
+> app\services\booking_service.py:2452:        refunded_at=getattr(booking, "refunded_at", None),
+> app\services\booking_service.py:2453:        refund_escalated_at=getattr(booking, "refund_escalated_at", None),
+> app\services\booking_service.py:2454:        refund_escalation_note=getattr(booking, "refund_escalation_note", None),
+  app\services\booking_service.py:2455:        resolution_note=latest.resolution_note if latest is not None else None,
+  app\services\booking_service.py:2456:        created_at=latest.created_at if latest is not None else booking.created_at,
+  app\services\booking_service.py:2457:        resolved_at=latest.resolved_at if latest is not None else None,
+  app\services\booking_service.py:2458:    )
+  app\services\booking_service.py:2459:
+  app\services\booking_service.py:2460:
+> app\services\booking_service.py:2461:def list_admin_refund_disputes(db: Session, admin: User) -> list[AdminRefundDisputeOut]:
+  app\services\booking_service.py:2462:    if admin.role != "admin":
+> app\services\booking_service.py:2463:        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only admins can 
+view refund disputes")
+  app\services\booking_service.py:2464:    bookings = db.execute(
+  app\services\booking_service.py:2465:        select(Booking)
+> app\services\booking_service.py:2466:        .where(Booking.payment_status.in_(("REFUND_DUE", "PARTIAL_REFUND_DUE", 
+"REFUND_DISPUTED")))
+  app\services\booking_service.py:2467:        .order_by(Booking.created_at.desc(), Booking.id.desc())
+  app\services\booking_service.py:2468:    ).scalars().all()
+> app\services\booking_service.py:2469:    return [_admin_refund_dispute_out(db, booking) for booking in bookings]
+  app\services\booking_service.py:2470:
+  app\services\booking_service.py:2471:
+> app\services\booking_service.py:2472:def admin_resolve_refund_dispute(
+> app\services\booking_service.py:2473:    db: Session, admin: User, booking_code: str, payload: AdminRefundDisputeResolveRequest
+> app\services\booking_service.py:2474:) -> AdminRefundDisputeOut:
+  app\services\booking_service.py:2475:    if admin.role != "admin":
+> app\services\booking_service.py:2476:        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only admins can 
+resolve refund disputes")
+  app\services\booking_service.py:2477:    booking = db.execute(
+  app\services\booking_service.py:2478:        select(Booking).where(Booking.booking_code == 
+booking_code.strip().upper()).with_for_update(of=Booking)
+  app\services\booking_service.py:2479:    ).scalars().first()
+  app\services\booking_service.py:2480:    if booking is None:
+  app\services\booking_service.py:2481:        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not 
+found")
+  app\services\booking_service.py:2482:
+  app\services\booking_service.py:2483:    note = (payload.resolution_note or "").strip() or None
+> app\services\booking_service.py:2484:    if payload.mark_refunded:
+> app\services\booking_service.py:2485:        ref = _validate_refund_reference(payload.refund_reference or "")
+> app\services\booking_service.py:2486:        booking.payment_status = "REFUNDED"
+> app\services\booking_service.py:2487:        booking.refund_reference = ref
+> app\services\booking_service.py:2488:        booking.refunded_at = utc_now()
+> app\services\booking_service.py:2489:        booking.refund_escalated_at = None
+> app\services\booking_service.py:2490:        booking.refund_escalation_note = note
+  app\services\booking_service.py:2491:    else:
+> app\services\booking_service.py:2492:        if _refund_status(booking) not in {"REFUND_DUE", "PARTIAL_REFUND_DUE", 
+"REFUND_DISPUTED"}:
+> app\services\booking_service.py:2493:            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Booking has no 
+open refund dispute")
+> app\services\booking_service.py:2494:        booking.refund_escalation_note = note or booking.refund_escalation_note
+> app\services\booking_service.py:2495:        booking.refund_escalated_at = booking.refund_escalated_at or utc_now()
+  app\services\booking_service.py:2496:
+  app\services\booking_service.py:2497:    disputes = db.execute(
+> app\services\booking_service.py:2498:        select(RefundDispute)
+> app\services\booking_service.py:2499:        .where(RefundDispute.booking_id == booking.id)
+> app\services\booking_service.py:2500:        .order_by(RefundDispute.id.desc())
+  app\services\booking_service.py:2501:    ).scalars().all()
+  app\services\booking_service.py:2502:    latest = disputes[0] if disputes else None
+  app\services\booking_service.py:2503:    if latest is None and int(booking.amount_paise or 0) > 0:
+> app\services\booking_service.py:2504:        latest = _create_refund(db, booking, int(booking.amount_paise or 0), note)
+  app\services\booking_service.py:2505:    if latest is not None:
+> app\services\booking_service.py:2506:        if payload.mark_refunded:
+  app\services\booking_service.py:2507:            latest.status = "RESOLVED"
+  app\services\booking_service.py:2508:            latest.resolved_at = utc_now()
+  app\services\booking_service.py:2509:        else:
+  app\services\booking_service.py:2510:            latest.status = "DISPUTED"
+  app\services\booking_service.py:2511:            latest.resolved_at = None
+  app\services\booking_service.py:2512:        if note:
+  app\services\booking_service.py:2516:    db.add(booking)
+  app\services\booking_service.py:2517:    db.commit()
+  app\services\booking_service.py:2518:    db.refresh(booking)
+> app\services\booking_service.py:2519:    return _admin_refund_dispute_out(db, booking)
+  app\services\booking_service.py:2520:
+  app\services\booking_service.py:2521:
+  app\services\booking_service.py:2522:def check_in_booking(db: Session, owner: User, booking_code: str) -> CheckInResponse:
+  app\services\booking_service.py:2523:    """Gate check-in: validate an owner/staff booking code exactly once."""
+  app\services\booking_service.py:2524:    code = booking_code.strip().upper()
+  app\services\booking_service.py:2525:    booking = db.execute(
+  app\services\booking_service.py:2723:        payment_status=getattr(booking, "payment_status", "PAID") or "PAID",
+  app\services\booking_service.py:2724:        upi_utr=getattr(booking, "upi_utr", None),
+  app\services\booking_service.py:2725:        payment_claimed_at=getattr(booking, "payment_claimed_at", None),
+> app\services\booking_service.py:2726:        customer_refund_upi=getattr(booking, "customer_refund_upi", None),
+> app\services\booking_service.py:2727:        refund_reference=getattr(booking, "refund_reference", None),
+> app\services\booking_service.py:2728:        refunded_at=getattr(booking, "refunded_at", None),
+> app\services\booking_service.py:2729:        refund_escalated_at=getattr(booking, "refund_escalated_at", None),
+> app\services\booking_service.py:2730:        refund_escalation_note=getattr(booking, "refund_escalation_note", None),
+  app\services\booking_service.py:2731:        checked_in_at=booking.checked_in_at,
+  app\services\booking_service.py:2732:        followup_date=getattr(booking, "followup_date", None),
+  app\services\booking_service.py:2733:        cancellation_reason=getattr(booking, "cancellation_reason", None),
+  app\services\booking_service.py:2734:        cancelled_by=getattr(booking, "cancelled_by", None),
+  app\services\booking_service.py:2735:    )
+  app\services\booking_service.py:2736:
+  app\services\booking_service.py:2771:    )
+  app\services\booking_service.py:2772:    base = _apply_ledger_date_filter(base, date_filter, today_ist, start_date, end_date)
+  app\services\booking_service.py:2773:
+> app\services\booking_service.py:2774:    if date_filter == "refunds":
+> app\services\booking_service.py:2775:        base = base.where(Booking.payment_status.in_(REFUND_DUE_STATUSES))
+  app\services\booking_service.py:2776:    if facility_id is not None:
+  app\services\booking_service.py:2777:        base = base.where(Booking.facility_id == facility_id)
+  app\services\booking_service.py:2778:    if status_filter == "pending_checkin":
+  app\services\booking_service.py:2779:        base = base.where(Booking.status == "confirmed", Booking.checked_in_at.is_(None))
+  app\services\booking_service.py:2780:    elif status_filter == "checked_in":
+  app\services\booking_service.py:2781:        base = base.where(Booking.checked_in_at.is_not(None))
+  app\services\booking_service.py:2810:        ordering = (booking_date.desc(), time_column.desc(), Booking.id.desc())
+  app\services\booking_service.py:2811:    rows = db.execute(base.order_by(*ordering).limit(limit).offset(offset)).all()
+  app\services\booking_service.py:2812:
+> app\services\booking_service.py:2813:    open_refund_sum = (
+> app\services\booking_service.py:2814:        select(func.coalesce(func.sum(RefundDispute.amount_paise), 0))
+  app\services\booking_service.py:2815:        .where(
+> app\services\booking_service.py:2816:            RefundDispute.booking_id == Booking.id,
+> app\services\booking_service.py:2817:            RefundDispute.status.in_(OPEN_DISPUTE_STATUSES),
+  app\services\booking_service.py:2818:        )
+  app\services\booking_service.py:2819:        .scalar_subquery()
+  app\services\booking_service.py:2820:    )
+  app\services\booking_service.py:2821:    open_dispute_count = (
+  app\services\booking_service.py:2822:        select(func.count())
+> app\services\booking_service.py:2823:        .select_from(RefundDispute)
+  app\services\booking_service.py:2824:        .where(
+> app\services\booking_service.py:2825:            RefundDispute.booking_id == Booking.id,
+> app\services\booking_service.py:2826:            RefundDispute.status.in_(OPEN_DISPUTE_STATUSES),
+  app\services\booking_service.py:2827:        )
+  app\services\booking_service.py:2828:        .scalar_subquery()
+  app\services\booking_service.py:2829:    )
+  app\services\booking_service.py:2830:    summary_base = (
+  app\services\booking_service.py:2831:        select(
+  app\services\booking_service.py:2832:            Booking.payment_method,
+  app\services\booking_service.py:2833:            Booking.payment_status,
+  app\services\booking_service.py:2834:            Booking.amount_paise,
+  app\services\booking_service.py:2835:            Booking.status,
+> app\services\booking_service.py:2836:            open_refund_sum,
+  app\services\booking_service.py:2837:            open_dispute_count,
+  app\services\booking_service.py:2838:        )
+  app\services\booking_service.py:2839:        .join(Slot, Booking.slot_id == Slot.id)
+  app\services\booking_service.py:2840:        .join(Venue, Booking.venue_id == Venue.id)
+  app\services\booking_service.py:2841:        .where(staff_service.venue_access_clause(db, owner))
+  app\services\booking_service.py:2842:    )
+  app\services\booking_service.py:2855:        summary_base, date_filter, today_ist, start_date, end_date
+  app\services\booking_service.py:2856:    )
+  app\services\booking_service.py:2857:    summary = OwnerBookingsSummary()
+> app\services\booking_service.py:2858:    for pm, ps, amt, status, refund_sum, dispute_count in db.execute(summary_base).all():
+  app\services\booking_service.py:2859:        pm = (pm or "ONLINE").upper()
+  app\services\booking_service.py:2860:        ps = (ps or "PAID").upper()
+  app\services\booking_service.py:2861:        amt = int(amt or 0)
+  app\services\booking_service.py:2862:        status = (status or "").upper()
+  app\services\booking_service.py:2863:        if status == "CANCELLED":
+  app\services\booking_service.py:2864:            summary.cancelled_count += 1
+  app\services\booking_service.py:2865:        if status == "NO_SHOW" or ps == "UNPAID_NO_SHOW":
+  app\services\booking_service.py:2866:            summary.no_show_count += 1
+  app\services\booking_service.py:2867:        summary.open_disputes_count += int(dispute_count or 0)
+> app\services\booking_service.py:2868:        if ps == "REFUND_DISPUTED" and int(dispute_count or 0) == 0:
+  app\services\booking_service.py:2869:            summary.open_disputes_count += 1
+> app\services\booking_service.py:2870:        if ps in {"REFUND_DUE", "PARTIAL_REFUND_DUE", "REFUND_DISPUTED"}:
+> app\services\booking_service.py:2871:            summary.refunds_due_total += int(refund_sum or 0) or amt
+  app\services\booking_service.py:2872:        if status in {"CANCELLED", "NO_SHOW"}:
+  app\services\booking_service.py:2873:            continue
+  app\services\booking_service.py:2874:        if pm in {"ONLINE", "RAZORPAY", "UPI"} and ps == "PAID":
+  app\services\booking_service.py:2875:            summary.online_paid_total += amt
+  app\services\booking_service.py:2876:        elif pm == "PAY_AT_VENUE" and ps == "PAID":
+  app\services\booking_service.py:2877:            summary.venue_paid_total += amt
+  app\services\booking_service.py:2956:    return _owner_booking_out((booking, target_slot, facility, venue, customer))
+  app\services\booking_service.py:2957:
+  app\services\booking_service.py:2958:
+> app\services\booking_service.py:2959:def _validate_refund_reference(reference: str) -> str:
+  app\services\booking_service.py:2960:    cleaned = (reference or "").strip()
+  app\services\booking_service.py:2961:    if not cleaned:
+  app\services\booking_service.py:2962:        raise HTTPException(
+  app\services\booking_service.py:2963:            status_code=status.HTTP_400_BAD_REQUEST,
+> app\services\booking_service.py:2964:            detail="Refund reference is required",
+  app\services\booking_service.py:2965:        )
+> app\services\booking_service.py:2966:    if UTR_REFERENCE_RE.fullmatch(cleaned) or 
+RAZORPAY_REFUND_REFERENCE_RE.fullmatch(cleaned):
+  app\services\booking_service.py:2967:        return cleaned
+  app\services\booking_service.py:2968:    raise HTTPException(
+  app\services\booking_service.py:2969:        status_code=status.HTTP_400_BAD_REQUEST,
+> app\services\booking_service.py:2970:        detail="Refund reference must be a 12-character UTR or a Razorpay rfnd_... ID",
+  app\services\booking_service.py:2971:    )
+  app\services\booking_service.py:2972:
+  app\services\booking_service.py:2973:
+> app\services\booking_service.py:2974:def _issue_razorpay_refund(db: Session, booking: Booking, venue: Venue) -> str:
+  app\services\booking_service.py:2975:    payment = db.get(PaymentTransaction, booking.payment_transaction_id) if 
+booking.payment_transaction_id else None
+  app\services\booking_service.py:2976:    if payment is None or not (payment.gateway_payment_id or "").strip():
+  app\services\booking_service.py:2977:        raise HTTPException(
+  app\services\booking_service.py:2978:            status_code=status.HTTP_409_CONFLICT,
+  app\services\booking_service.py:2979:            detail="Razorpay payment reference not found for this booking",
+  app\services\booking_service.py:2980:        )
+  app\services\booking_service.py:2983:    if not key_id or not key_secret:
+  app\services\booking_service.py:2984:        raise HTTPException(
+  app\services\booking_service.py:2985:            status_code=status.HTTP_409_CONFLICT,
+> app\services\booking_service.py:2986:            detail="Venue Razorpay credentials are required for automatic refunds",
+  app\services\booking_service.py:2987:        )
+  app\services\booking_service.py:2988:    try:
+  app\services\booking_service.py:2989:        response = httpx.post(
+> app\services\booking_service.py:2990:            
+f"{settings.RAZORPAY_API_URL.rstrip('/')}/payments/{payment.gateway_payment_id}/refund",
+  app\services\booking_service.py:2991:            auth=(key_id, key_secret),
+  app\services\booking_service.py:2992:            json={"amount": int(booking.amount_paise or 0)},
+  app\services\booking_service.py:2993:            timeout=20.0,
+  app\services\booking_service.py:2994:        )
+  app\services\booking_service.py:2995:    except httpx.HTTPError as exc:
+  app\services\booking_service.py:2996:        raise HTTPException(
+  app\services\booking_service.py:2997:            status_code=status.HTTP_502_BAD_GATEWAY,
+> app\services\booking_service.py:2998:            detail="Could not reach Razorpay to create the refund",
+  app\services\booking_service.py:2999:        ) from exc
+  app\services\booking_service.py:3000:    if response.status_code >= 400:
+> app\services\booking_service.py:3001:        detail = "Razorpay refund failed"
+  app\services\booking_service.py:3002:        try:
+  app\services\booking_service.py:3003:            body = response.json()
+  app\services\booking_service.py:3004:            err = body.get("error") if isinstance(body, dict) else None
+  app\services\booking_service.py:3005:            if isinstance(err, dict) and err.get("description"):
+  app\services\booking_service.py:3006:                detail = str(err["description"])
+  app\services\booking_service.py:3007:        except Exception:
+  app\services\booking_service.py:3008:            pass
+  app\services\booking_service.py:3009:        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=detail)
+  app\services\booking_service.py:3010:    body = response.json() if response.content else {}
+> app\services\booking_service.py:3011:    refund_id = str(body.get("id") or "").strip() if isinstance(body, dict) else ""
+> app\services\booking_service.py:3012:    if not RAZORPAY_REFUND_REFERENCE_RE.fullmatch(refund_id):
+  app\services\booking_service.py:3013:        raise HTTPException(
+  app\services\booking_service.py:3014:            status_code=status.HTTP_502_BAD_GATEWAY,
+> app\services\booking_service.py:3015:            detail="Razorpay refund did not return a valid refund reference",
+  app\services\booking_service.py:3016:        )
+> app\services\booking_service.py:3017:    return refund_id
+  app\services\booking_service.py:3018:
+  app\services\booking_service.py:3019:
+> app\services\booking_service.py:3020:def owner_mark_refunded(
+  app\services\booking_service.py:3021:    db: Session,
+  app\services\booking_service.py:3022:    owner: User,
+  app\services\booking_service.py:3023:    booking_id: int,
+> app\services\booking_service.py:3024:    payload: MarkRefundedRequest | None = None,
+  app\services\booking_service.py:3025:) -> OwnerBookingOut:
+> app\services\booking_service.py:3026:    """Mark a refund as paid and close every open dispute on the booking."""
+  app\services\booking_service.py:3027:    staff_service.require_manage_access(db, owner)
+  app\services\booking_service.py:3028:    booking, slot, user, venue = _get_owner_booking(db, owner, booking_id)
+> app\services\booking_service.py:3029:    current_status = _refund_status(booking)
+  app\services\booking_service.py:3030:    if payload is None:
+  app\services\booking_service.py:3031:        raise HTTPException(
+  app\services\booking_service.py:3032:            status_code=status.HTTP_400_BAD_REQUEST,
+> app\services\booking_service.py:3033:            detail="Refund reference is required",
+  app\services\booking_service.py:3034:        )
+  app\services\booking_service.py:3035:
+> app\services\booking_service.py:3036:    reference = _validate_refund_reference(payload.refund_reference or payload.utr or "")
+> app\services\booking_service.py:3037:    auto_razorpay_refund = bool(getattr(payload, "auto_razorpay_refund", False))
+  app\services\booking_service.py:3038:    is_razorpay_paid = (booking.payment_method or "").upper() in {"ONLINE", "RAZORPAY"} and 
+bool(
+  app\services\booking_service.py:3039:        booking.payment_transaction_id
+  app\services\booking_service.py:3040:    )
+> app\services\booking_service.py:3041:    if auto_razorpay_refund and is_razorpay_paid:
+> app\services\booking_service.py:3042:        reference = _issue_razorpay_refund(db, booking, venue)
+> app\services\booking_service.py:3043:    reference = _validate_refund_reference(reference)
+  app\services\booking_service.py:3044:
+> app\services\booking_service.py:3045:    if current_status == "REFUNDED" and (booking.refund_reference or "").strip() == 
+reference:
+  app\services\booking_service.py:3046:        facility = db.get(Facility, booking.facility_id)
+  app\services\booking_service.py:3047:        return _owner_booking_out((booking, slot, facility, venue, user))
+> app\services\booking_service.py:3048:    if current_status not in {*REFUND_DUE_STATUSES, "REFUNDED"}:
+  app\services\booking_service.py:3049:        raise HTTPException(
+  app\services\booking_service.py:3050:            status_code=status.HTTP_409_CONFLICT,
+> app\services\booking_service.py:3051:            detail="Only refund-due or disputed bookings can be marked refunded",
+  app\services\booking_service.py:3052:        )
+  app\services\booking_service.py:3053:
+> app\services\booking_service.py:3054:    resolution_note = f"Refund paid (UTR: {reference})"
+  app\services\booking_service.py:3055:    disputes = db.execute(
+> app\services\booking_service.py:3056:        select(RefundDispute)
+  app\services\booking_service.py:3057:        .where(
+> app\services\booking_service.py:3058:            RefundDispute.booking_id == booking.id,
+> app\services\booking_service.py:3059:            RefundDispute.status.in_(OPEN_DISPUTE_STATUSES),
+  app\services\booking_service.py:3060:        )
+  app\services\booking_service.py:3061:        .with_for_update()
+  app\services\booking_service.py:3062:    ).scalars().all()
+  app\services\booking_service.py:3063:    for dispute in disputes:
+  app\services\booking_service.py:3064:        dispute.status = "RESOLVED"
+  app\services\booking_service.py:3065:        dispute.resolution_note = resolution_note
+  app\services\booking_service.py:3066:        dispute.resolved_at = utc_now()
+  app\services\booking_service.py:3067:        db.add(dispute)
+  app\services\booking_service.py:3068:
+> app\services\booking_service.py:3069:    booking.payment_status = "REFUNDED"
+> app\services\booking_service.py:3070:    booking.refund_reference = reference
+> app\services\booking_service.py:3071:    booking.refunded_at = utc_now()
+> app\services\booking_service.py:3072:    booking.refund_escalated_at = None
+> app\services\booking_service.py:3073:    booking.refund_escalation_note = None
+  app\services\booking_service.py:3074:    db.add(booking)
+  app\services\booking_service.py:3075:    db.commit()
+  app\services\booking_service.py:3076:    db.refresh(booking)
+  app\services\booking_service.py:3077:    facility = db.get(Facility, booking.facility_id)
+  app\services\booking_service.py:3078:    return _owner_booking_out((booking, slot, facility, venue, user))
+  app\services\booking_service.py:3079:
+  app\services\booking_service.py:3157:    return _owner_booking_out((booking, slot, facility, venue, user))
+  app\services\booking_service.py:3158:
+  app\services\booking_service.py:3159:
+> app\services\booking_service.py:3160:def owner_cancel_booking(db: Session, owner: User, booking_id: int, payload: 
+OwnerBookingActionRequest) -> OwnerBookingOut:
+  app\services\booking_service.py:3161:    staff_service.require_manage_access(db, owner)
+  app\services\booking_service.py:3162:    reason = (payload.reason or "").strip()
+  app\services\booking_service.py:3163:    if not reason:
+  app\services\booking_service.py:3164:        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cancellation 
+reason is required")
+  app\services\booking_service.py:3165:    booking, slot, user, venue = _get_owner_booking(db, owner, booking_id)
+  app\services\booking_service.py:3166:    if booking.status in {"CANCELLED", "NO_SHOW"}:
+  app\services\booking_service.py:3173:    booking.cancelled_by = "OWNER"
+  app\services\booking_service.py:3174:    booking.cancellation_reason = reason
+  app\services\booking_service.py:3175:    if was_paid_online:
+> app\services\booking_service.py:3176:        booking.payment_status = "REFUND_DUE"
+  app\services\booking_service.py:3177:        # Slot-ghosting guard: cancelling 2+ paid online bookings in a week pauses
+  app\services\booking_service.py:3178:        # online payments (Pay at Venue only) for the whole venue.
+  app\services\booking_service.py:3179:        cutoff = utc_now() - timedelta(days=7)
+  app\services\booking_service.py:3180:        prior_paid_cancellations = int(
+  app\services\booking_service.py:3181:            db.scalar(
+  app\services\booking_service.py:3182:                select(func.count(Booking.id)).where(
+  app\services\booking_service.py:3183:                    Booking.venue_id == venue.id,
+  app\services\booking_service.py:3184:                    Booking.status == "CANCELLED",
+  app\services\booking_service.py:3185:                    Booking.cancelled_by == "OWNER",
+> app\services\booking_service.py:3186:                    Booking.payment_status.in_(("REFUND_DUE", "REFUNDED")),
+  app\services\booking_service.py:3187:                    Booking.created_at >= cutoff,
+  app\services\booking_service.py:3188:                )
+  app\services\booking_service.py:3189:            )
+  app\services\booking_service.py:3190:            or 0
+  app\services\booking_service.py:3191:        )
+  app\services\booking_service.py:3192:        if prior_paid_cancellations + 1 >= 2:
+  app\routers\bookings.py:24:    OpenGameActionOut,
+  app\routers\bookings.py:25:    OpenGameOut,
+  app\routers\bookings.py:26:    OpenGameUpdate,
+> app\routers\bookings.py:27:    RaiseRefundDisputeRequest,
+> app\routers\bookings.py:28:    RefundDisputeCreateRequest,
+> app\routers\bookings.py:29:    RefundDisputeOut,
+  app\routers\bookings.py:30:    RescheduleOut,
+  app\routers\bookings.py:31:    RescheduleRequest,
+  app\routers\bookings.py:32:    TicketOut,
+  app\routers\bookings.py:33:    TicketQrOut,
+  app\routers\bookings.py:34:)
+  app\routers\bookings.py:35:from app.services import booking_service
+  app\routers\bookings.py:237:
+  app\routers\bookings.py:238:
+  app\routers\bookings.py:239:@router.post("/bookings/{booking_code}/cancel", response_model=CancelBookingOut)
+> app\routers\bookings.py:240:def cancel_booking(
+  app\routers\bookings.py:241:    booking_code: str,
+  app\routers\bookings.py:242:    payload: CustomerCancelRequest,
+  app\routers\bookings.py:243:    current_user: User = Depends(get_current_user),
+  app\routers\bookings.py:244:    db: Session = Depends(get_db),
+  app\routers\bookings.py:245:) -> CancelBookingOut:
+> app\routers\bookings.py:246:    return booking_service.cancel_booking(
+  app\routers\bookings.py:247:        db=db, user=current_user, booking_code=booking_code, payload=payload
+  app\routers\bookings.py:248:    )
+  app\routers\bookings.py:249:
+  app\routers\bookings.py:250:
+  app\routers\bookings.py:251:@router.post("/bookings/{booking_code}/reschedule", response_model=RescheduleOut)
+  app\routers\bookings.py:252:def reschedule_booking(
+  app\routers\bookings.py:260:    )
+  app\routers\bookings.py:261:
+  app\routers\bookings.py:262:
+> app\routers\bookings.py:263:@router.post("/bookings/{booking_code}/refund-dispute", response_model=RefundDisputeOut)
+> app\routers\bookings.py:264:def raise_refund_dispute(
+  app\routers\bookings.py:265:    booking_code: str,
+> app\routers\bookings.py:266:    payload: RefundDisputeCreateRequest,
+  app\routers\bookings.py:267:    current_user: User = Depends(get_current_user),
+  app\routers\bookings.py:268:    db: Session = Depends(get_db),
+> app\routers\bookings.py:269:) -> RefundDisputeOut:
+> app\routers\bookings.py:270:    return booking_service.raise_refund_dispute(
+  app\routers\bookings.py:271:        db=db, user=current_user, booking_code=booking_code, payload=payload
+  app\routers\bookings.py:272:    )
+  app\routers\bookings.py:273:
+  app\routers\bookings.py:274:
+> app\routers\bookings.py:275:@router.post("/api/v1/public/bookings/{booking_code}/raise-refund-dispute", 
+response_model=RefundDisputeOut)
+> app\routers\bookings.py:276:def raise_public_refund_dispute(
+  app\routers\bookings.py:277:    booking_code: str,
+> app\routers\bookings.py:278:    payload: RaiseRefundDisputeRequest,
+  app\routers\bookings.py:279:    current_user: User = Depends(get_current_user),
+  app\routers\bookings.py:280:    db: Session = Depends(get_db),
+> app\routers\bookings.py:281:) -> RefundDisputeOut:
+> app\routers\bookings.py:282:    return booking_service.raise_refund_dispute(
+  app\routers\bookings.py:283:        db=db, user=current_user, booking_code=booking_code, payload=payload
+  app\routers\bookings.py:284:    )
+  app\routers\bookings.py:285:
+  app\routers\bookings.py:286:
+> app\routers\bookings.py:287:@router.get("/refund-disputes/mine", response_model=list[RefundDisputeOut])
+> app\routers\bookings.py:288:def list_my_refund_disputes(
+  app\routers\bookings.py:289:    current_user: User = Depends(get_current_user),
+  app\routers\bookings.py:290:    db: Session = Depends(get_db),
+> app\routers\bookings.py:291:) -> list[RefundDisputeOut]:
+> app\routers\bookings.py:292:    return booking_service.list_my_refund_disputes(db=db, user=current_user)
+  app\routers\bookings.py:293:
+  app\routers\bookings.py:294:
+  app\routers\bookings.py:295:@router.post("/bookings/{booking_code}/check-in", response_model=CheckInResponse)
+  app\routers\bookings.py:296:def check_in_booking(
+  app\routers\bookings.py:297:    booking_code: str,
+  app\routers\bookings.py:298:    current_user: User = Depends(get_current_user),
+
+

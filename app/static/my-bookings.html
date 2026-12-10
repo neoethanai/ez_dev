@@ -24,7 +24,7 @@
         <span>EzziBook</span>
       </a>
       <div class="flex min-w-0 shrink-0 items-center gap-2">
-        <span class="hidden text-sm font-bold text-slate-700 sm:inline">My Bookings</span>
+        <span class="hidden text-sm font-bold text-slate-700 sm:inline">My Passes</span>
         <span data-ezb-identity class="hidden max-w-[9rem] truncate rounded-full border border-slate-200 px-3 py-1 text-xs font-semibold text-slate-600"></span>
         <a id="mb-signin" href="/login?next=%2Fmy-bookings" style="display:none" class="rounded-lg px-2 py-1 text-xs font-semibold text-indigo-700 sm:px-3 sm:text-sm">Sign In</a>
         <button id="mb-logout" type="button" style="display:none" class="rounded-lg border border-slate-200 px-2 py-1 text-xs font-semibold sm:px-3">Logout</button>
@@ -33,10 +33,11 @@
   </header>
 
   <main class="mx-auto max-w-3xl px-4 pb-16 pt-6">
+    <a id="mb-back" href="#" style="display:none" class="mb-3 inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50">← Back to Venue</a>
     <div class="flex flex-wrap items-end justify-between gap-2">
       <div>
         <p class="ezb-eyebrow">Your passes</p>
-        <h1 class="mt-1 text-2xl font-bold tracking-tight">My Bookings</h1>
+        <h1 class="mt-1 text-2xl font-bold tracking-tight">My Passes</h1>
       </div>
       <span id="mb-source" class="hidden rounded-full bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-700">✓ Verified via WhatsApp</span>
     </div>
@@ -70,6 +71,12 @@
       'use strict';
 
       var params = new URLSearchParams(location.search);
+      var backParam = params.get('back') || '';
+      var backLink = document.getElementById('mb-back');
+      if (backParam.indexOf('/book/') === 0 && backParam.indexOf('..') === -1 && backParam.indexOf('\\') === -1) {
+        backLink.href = backParam;
+        backLink.style.display = '';
+      }
       var waToken = params.get('wa_token') || '';
       var loading = document.getElementById('mb-loading');
       var empty = document.getElementById('mb-empty');

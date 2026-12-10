@@ -2153,7 +2153,12 @@ def cancel_booking(
     slot = db.query(Slot).filter(Slot.id == booking.slot_id).with_for_update().first()
     if slot is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Slot not found")
-    _require_customer_action(db, booking, slot, "Cancellation")
+    # Unpaid/pending holds must always be releasable, regardless of the paid-booking cutoff.
+    payment_status = str(booking.payment_status or "").strip().upper()
+    booking_status = str(booking.status or "").strip().lower()
+    is_unpaid_pending = payment_status != "PAID" or booking_status == "pending"
+    if not is_unpaid_pending:
+        _require_customer_action(db, booking, slot, "Cancellation")
 
     reason = (payload.reason or "").strip() or "Cancelled by customer"
     refund_upi = _normalize_refund_upi(getattr(payload, "customer_refund_upi", None))
@@ -3172,8 +3177,33 @@ def owner_cancel_booking(db: Session, owner: User, booking_id: int, payload: Own
     booking.status = "CANCELLED"
     booking.cancelled_by = "OWNER"
     booking.cancellation_reason = reason
+    refund_reference: str | None = None
     if was_paid_online:
         booking.payment_status = "REFUND_DUE"
+        payment_method = (booking.payment_method or "").upper()
+        if payment_method in {"ONLINE", "RAZORPAY"} and booking.payment_transaction_id:
+            try:
+                refund_reference = _issue_razorpay_refund(db, booking, venue)
+            except HTTPException:
+                refund_reference = None
+        if refund_reference:
+            booking.payment_status = "REFUNDED"
+            booking.refund_reference = refund_reference
+            booking.refunded_at = utc_now()
+            booking.refund_escalated_at = None
+            booking.refund_escalation_note = None
+        else:
+            existing_dispute = db.execute(
+                select(RefundDispute).where(
+                    RefundDispute.booking_id == booking.id,
+                    RefundDispute.status.in_(OPEN_DISPUTE_STATUSES),
+                )
+            ).scalars().first()
+            if existing_dispute is None:
+                _create_refund(db, booking, booking.amount_paise, reason)
+            booking.refund_escalation_note = (
+                "Automatic refund not completed - owner must settle this refund manually."
+            )
         # Slot-ghosting guard: cancelling 2+ paid online bookings in a week pauses
         # online payments (Pay at Venue only) for the whole venue.
         cutoff = utc_now() - timedelta(days=7)
@@ -3203,6 +3233,33 @@ def owner_cancel_booking(db: Session, owner: User, booking_id: int, payload: Own
     db.commit()
     db.refresh(booking)
     facility = db.get(Facility, booking.facility_id)
+
+    if booking.payment_status == "REFUNDED" and booking.refund_reference:
+        refund_line = f"Refunded (Ref: {booking.refund_reference})"
+    elif was_paid_online:
+        refund_line = "Full refund initiated"
+    else:
+        refund_line = "No payment charged"
+    cancellation_text = "\n".join(
+        [
+            "EzziBook booking cancelled",
+            f"Venue: {venue.name}",
+            f"Booking: {booking.booking_code}",
+            f"Unit: {facility.name if facility is not None else ''}",
+            f"Date/Time: {slot.slot_date.strftime('%d %b %Y')} · "
+            f"{slot.start_time.strftime('%H:%M')} - {slot.end_time.strftime('%H:%M')}",
+            f"Reason: {reason}",
+            f"Refund: {refund_line}",
+        ]
+    )
+    try:
+        whatsapp_service.send_whatsapp_text(phone=user.phone, text=cancellation_text)
+    except Exception as exc:  # WhatsApp must never block a cancellation.
+        logger.warning(
+            "Owner cancellation WhatsApp notification failed for booking %s: %s",
+            booking.booking_code,
+            exc,
+        )
     return _owner_booking_out((booking, slot, facility, venue, user))
 
 

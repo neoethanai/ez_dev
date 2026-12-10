@@ -21,7 +21,14 @@ from app.routers.slots import router as slots_router
 from app.routers.venues import api_v1_router as venues_api_v1_router
 from app.routers.venues import router as venues_router
 from app.routers.webhooks import router as webhooks_router
-from app.services import admin_service, auth_service, booking_service, pricing_service, reminder_service
+from app.services import (
+    admin_service,
+    auth_service,
+    booking_service,
+    pricing_service,
+    reminder_service,
+    subscription_service,
+)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 UPLOADS_DIR = uploads_root()
@@ -46,6 +53,8 @@ def _run_reminder_cycle() -> None:
     """Run one reminder sweep inside its own DB session."""
     with database.SessionLocal() as db:
         reminder_service.process_upcoming_reminders(db)
+        # T-10d / T-3d / T-1d Utility renewal reminders, once per billing cycle.
+        subscription_service.process_subscription_reminders(db)
 
 
 async def _reminder_loop() -> None:

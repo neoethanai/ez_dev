@@ -31,6 +31,19 @@ class User(Base):
         String(20), default="STANDARD", server_default="STANDARD", nullable=False, index=True
     )
     trial_ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Billing cycle: end of the paid period used by renewal reminders.
+    subscription_ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # The plan snapshot the owner consented to; a newer price forces re-consent.
+    accepted_pricing_plan_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    autopay_enabled: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+    # Owner's business GSTIN, printed as the recipient on EzziBook tax invoices.
+    gstin: Mapped[str | None] = mapped_column(String(15), nullable=True)
+    # Idempotency guard for the T-10d / T-3d / T-1d WhatsApp reminders.
+    last_reminder_stage: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    last_reminder_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_reminder_period_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 

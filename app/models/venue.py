@@ -263,6 +263,9 @@ class PaymentTransaction(Base):
     amount_paise: Mapped[int] = mapped_column(Integer, nullable=False)
     included_facilities_quota: Mapped[int | None] = mapped_column(Integer, nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="created", nullable=False)
+    # Subscription renewals remember the quoted plan and why a charge failed.
+    plan_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    failure_reason: Mapped[str | None] = mapped_column(String(300), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 

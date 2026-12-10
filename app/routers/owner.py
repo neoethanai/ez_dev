@@ -1,11 +1,18 @@
 from datetime import date
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.security import get_current_user
 from app.models.user import User
+from app.schemas.subscription import (
+    OwnerInvoiceHistoryItem,
+    OwnerSubscriptionStatusOut,
+    SubscriptionConsentIn,
+    SubscriptionPaymentOut,
+    SubscriptionPaymentVerifyIn,
+)
 from app.schemas.booking import (
     MarkRefundedRequest,
     OwnerBookingActionRequest,
@@ -25,7 +32,14 @@ from app.schemas.venue import (
     VenueStaffOut,
     WhatsAppLinkOut,
 )
-from app.services import booking_service, slot_service, staff_service, venue_service
+from app.services import (
+    booking_service,
+    invoice_service,
+    slot_service,
+    staff_service,
+    subscription_service,
+    venue_service,
+)
 
 router = APIRouter(prefix="/api/v1/owner", tags=["owner"])
 
@@ -46,6 +60,64 @@ def owner_me(
         "role": current_user.role,
         "staff_role": staff_role,
     }
+
+
+@router.get("/subscription", response_model=OwnerSubscriptionStatusOut)
+def get_my_subscription(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> OwnerSubscriptionStatusOut:
+    """Renewal state, amount due and AutoPay consent for the billing tab."""
+    return subscription_service.subscription_status(db, current_user)
+
+
+@router.post("/subscription/consent", response_model=OwnerSubscriptionStatusOut)
+def accept_subscription_consent(
+    payload: SubscriptionConsentIn,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> OwnerSubscriptionStatusOut:
+    """Accept the current plan price and/or toggle AutoPay."""
+    return subscription_service.accept_pricing_consent(db, current_user, payload)
+
+
+@router.post("/subscription/pay", response_model=SubscriptionPaymentOut)
+def start_subscription_payment(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> SubscriptionPaymentOut:
+    """Create a renewal order at the live plan price (consent enforced)."""
+    return subscription_service.initiate_subscription_payment(db, current_user)
+
+
+@router.post("/subscription/verify", response_model=SubscriptionPaymentOut)
+def verify_subscription_payment(
+    payload: SubscriptionPaymentVerifyIn,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> SubscriptionPaymentOut:
+    """Verify a renewal; failures are persisted with their reason."""
+    return subscription_service.verify_subscription_payment(db, current_user, payload)
+
+
+@router.get("/invoices", response_model=list[OwnerInvoiceHistoryItem])
+def list_my_invoices(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[OwnerInvoiceHistoryItem]:
+    """Payment & GST invoice history for this owner."""
+    return subscription_service.owner_invoice_history(db, current_user)
+
+
+@router.get("/invoices/{invoice_id}/print", response_class=Response)
+def print_my_invoice(
+    invoice_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    """One-click printable GST invoice, scoped to the signed-in owner."""
+    markup = invoice_service.render_owner_print_html(db, current_user, invoice_id)
+    return Response(content=markup, media_type="text/html")
 
 
 @router.get("/support-tickets", response_model=list[SupportTicketOut])

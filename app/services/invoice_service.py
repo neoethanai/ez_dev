@@ -78,6 +78,7 @@ def calculate_tax(
     plan: PlatformPricingPlan,
     amount_paise: int,
     recipient_state_code: str | None,
+    gst_inclusive: bool | None = None,
 ) -> TaxBreakdown:
     """Split GST dynamically from live plan config and the place of supply.
 
@@ -100,7 +101,8 @@ def calculate_tax(
             invoice_type="BILL_OF_SUPPLY",
         )
 
-    if bool(plan.gst_inclusive):
+    inclusive = bool(plan.gst_inclusive) if gst_inclusive is None else bool(gst_inclusive)
+    if inclusive:
         taxable = _paise(Decimal(taxable) * 100 / (Decimal("100") + rate))
         tax_paise = max(0, int(amount_paise)) - taxable
     else:
@@ -110,14 +112,15 @@ def calculate_tax(
     recipient_state = _state_code(recipient_state_code, supplier_state)
     if supplier_state == recipient_state:
         half_rate = (rate / Decimal("2")).quantize(Decimal("0.01"))
-        cgst = tax_paise // 2
+        sgst = tax_paise // 2
+        cgst = tax_paise - sgst
         return TaxBreakdown(
             taxable_value_paise=taxable,
             cgst_rate=half_rate,
             sgst_rate=half_rate,
             igst_rate=Decimal("0.00"),
             cgst_amount_paise=cgst,
-            sgst_amount_paise=tax_paise - cgst,
+            sgst_amount_paise=sgst,
             igst_amount_paise=0,
             total_paise=taxable + tax_paise,
             invoice_type="TAX_INVOICE",
@@ -202,6 +205,8 @@ def issue_invoice(
     description: str | None = None,
     invoice_date: date | None = None,
     payment_id: int | None = None,
+    user_id: int | None = None,
+    gst_inclusive: bool | None = None,
 ) -> PlatformInvoice:
     """Issue the next sequential invoice; caller owns commit/rollback."""
     if payment_id is not None:
@@ -213,7 +218,9 @@ def issue_invoice(
 
     plan = pricing_service.get_current_pricing(db)
     issued_on = invoice_date or ist_today()
-    breakdown = calculate_tax(plan, amount_paise, recipient_state_code)
+    breakdown = calculate_tax(
+        plan, amount_paise, recipient_state_code, gst_inclusive=gst_inclusive
+    )
     financial_year = financial_year_for(issued_on)
     invoice_number, sequence_number = _next_invoice_number(
         db, financial_year, (plan.invoice_prefix or "EZB").strip().upper()
@@ -226,7 +233,7 @@ def issue_invoice(
         invoice_type=breakdown.invoice_type,
         purpose=purpose.strip().upper(),
         venue_id=venue.id if venue is not None else None,
-        user_id=venue.owner_id if venue is not None else None,
+        user_id=venue.owner_id if venue is not None else user_id,
         payment_id=payment_id,
         venue_name=venue.name if venue is not None else None,
         recipient_legal_name=recipient_legal_name.strip(),
@@ -384,6 +391,18 @@ def _money_cell(label: str, rate: Decimal, amount_paise: int) -> str:
 def render_print_html(db: Session, admin: User, invoice_id: int) -> str:
     """Build a clean printable Rule 46 invoice from live Super-Admin config."""
     _require_admin(admin)
+    return _render_invoice_markup(db, invoice_id)
+
+
+def render_owner_print_html(db: Session, owner: User, invoice_id: int) -> str:
+    """Owner-scoped print view: an owner may only open their own invoices."""
+    invoice = db.get(PlatformInvoice, invoice_id)
+    if invoice is None or invoice.user_id != owner.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found")
+    return _render_invoice_markup(db, invoice_id)
+
+
+def _render_invoice_markup(db: Session, invoice_id: int) -> str:
     invoice = db.get(PlatformInvoice, invoice_id)
     if invoice is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found")
