@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, time
+from datetime import date, datetime, time
 from datetime import date as date_type
 
 from pydantic import BaseModel, Field
@@ -48,6 +48,36 @@ class CartItemIn(BaseModel):
     booking_date: date
     start_time: time
     duration_minutes: int = Field(default=60, ge=15, le=1440)
+
+
+class CartHoldCreate(BaseModel):
+    venue_slug: str = Field(min_length=1, max_length=20)
+    customer_phone: str | None = Field(default=None, max_length=20)
+    items: list[CartItemIn] = Field(min_length=1, max_length=50)
+
+
+class CartHoldRelease(BaseModel):
+    slot_ids: list[int] = Field(default_factory=list, max_length=50)
+    venue_slug: str | None = Field(default=None, max_length=20)
+
+
+class CartHoldItemOut(BaseModel):
+    hold_code: str
+    slot_id: int
+    facility_id: int
+    facility_name: str
+    category: str | None = None
+    booking_date: date
+    start_time: time
+    end_time: time
+    duration_minutes: int = 60
+    price_paise: int = 0
+    expires_at: datetime
+
+
+class CartHoldListOut(BaseModel):
+    holds: list[CartHoldItemOut]
+    expires_in_seconds: int = 300
 
 
 class CartBookingCreate(BaseModel):

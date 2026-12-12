@@ -6,7 +6,13 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.security import get_current_user, get_optional_user
 from app.models.user import User
-from app.schemas.cart import CartBookingCreate, CartBookingOut
+from app.schemas.cart import (
+    CartBookingCreate,
+    CartBookingOut,
+    CartHoldCreate,
+    CartHoldListOut,
+    CartHoldRelease,
+)
 from app.schemas.payment import (
     ClaimUpiIn,
     PaymentVerificationOut,
@@ -49,6 +55,56 @@ def create_cart_booking(
 ) -> CartBookingOut:
     """Lock every selected slot atomically and pay once for the whole cart."""
     return booking_service.create_cart_booking(db=db, user=current_user, payload=payload)
+
+
+@router.post(
+    "/api/v1/bookings/hold",
+    response_model=CartHoldListOut,
+    include_in_schema=False,
+)
+@router.post("/api/v1/public/bookings/hold", response_model=CartHoldListOut)
+def hold_cart_slots(
+    payload: CartHoldCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> CartHoldListOut:
+    """Lock each add-to-cart slot for 5 minutes so checkout cannot lose it."""
+    return booking_service.hold_cart_slots(db=db, user=current_user, payload=payload)
+
+
+@router.post(
+    "/api/v1/bookings/hold/release",
+    include_in_schema=False,
+)
+@router.post("/api/v1/public/bookings/hold/release")
+def release_cart_holds(
+    payload: CartHoldRelease,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, int]:
+    """Release held slots immediately when a cart row is removed or cancelled."""
+    return {
+        "released": booking_service.release_cart_holds(
+            db=db, user=current_user, payload=payload
+        )
+    }
+
+
+@router.get(
+    "/api/v1/bookings/active-holds",
+    response_model=CartHoldListOut,
+    include_in_schema=False,
+)
+@router.get("/api/v1/public/bookings/active-holds", response_model=CartHoldListOut)
+def active_cart_holds(
+    venue_slug: str | None = Query(default=None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> CartHoldListOut:
+    """Restore this customer's live 5-minute cart holds and clear expired ones."""
+    return booking_service.active_cart_holds(
+        db=db, user=current_user, venue_slug=venue_slug
+    )
 
 
 @router.post(

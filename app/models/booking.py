@@ -1,6 +1,6 @@
 from datetime import date, datetime, time
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Index, Integer, String, Time
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Index, Integer, String, Time, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -13,6 +13,21 @@ class Booking(Base):
         Index("ix_bookings_user_slot_date_time", "user_id", "slot_date", "start_time"),
         Index("ix_bookings_venue_slot_date_status", "venue_id", "slot_date", "status"),
         Index("ix_bookings_open_game_slot_date", "is_open_game", "slot_date"),
+        # A slot may be re-booked after its previous booking was cancelled, so
+        # uniqueness only applies while a booking still holds the slot. Both
+        # dialects need the predicate: PostgreSQL via ``postgresql_where`` and
+        # SQLite via ``sqlite_where`` (a full unique index breaks re-holds).
+        Index(
+            "uq_bookings_active_slot",
+            "slot_id",
+            unique=True,
+            postgresql_where=text(
+                "upper(status) NOT IN ('CANCELLED', 'NO_SHOW', 'EXPIRED')"
+            ),
+            sqlite_where=text(
+                "upper(status) NOT IN ('CANCELLED', 'NO_SHOW', 'EXPIRED')"
+            ),
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
@@ -21,7 +36,7 @@ class Booking(Base):
     cart_group_code: Mapped[str | None] = mapped_column(String(24), index=True, nullable=True)
     user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), index=True, nullable=False)
     slot_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("slots.id"), unique=True, index=True, nullable=False
+        Integer, ForeignKey("slots.id"), index=True, nullable=False
     )
     facility_id: Mapped[int] = mapped_column(Integer, ForeignKey("facilities.id"), index=True, nullable=False)
     venue_id: Mapped[int] = mapped_column(Integer, ForeignKey("venues.id"), index=True, nullable=False)

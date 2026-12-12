@@ -1,11 +1,20 @@
-﻿from collections.abc import Generator
+﻿import logging
+from collections.abc import Generator
+from typing import Any
 
 from sqlalchemy import create_engine, inspect, text
-from sqlalchemy.engine import Engine, Inspector
+from sqlalchemy.engine import Connection, Engine, Inspector
 from sqlalchemy.orm import Session, declarative_base, sessionmaker
 from sqlalchemy.schema import CreateColumn
 
 from app.core.config import settings
+
+logger = logging.getLogger(__name__)
+
+# Only live bookings own their slot; cancelled rows must not keep blocking it.
+ACTIVE_BOOKING_SLOT_PREDICATE = (
+    "upper(status) NOT IN ('CANCELLED', 'NO_SHOW', 'EXPIRED')"
+)
 
 engine = create_engine(settings.DATABASE_URL, pool_pre_ping=True)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
@@ -59,6 +68,7 @@ def ensure_schema(bind: Engine) -> None:
     _ensure_booking_reminder_column(bind)
     _ensure_platform_settings(bind)
     _ensure_unique_phone_index(bind, inspector)
+    _ensure_active_booking_slot_index(bind)
     _ensure_indexes(bind)
     _widen_participant_status(bind)
     _backfill_booking_slot_times(bind)
@@ -76,7 +86,7 @@ def _ensure_gst_columns(bind: Engine) -> None:
         "ALTER TABLE platform_pricing_plans ADD COLUMN IF NOT EXISTS supplier_trade_name VARCHAR(200)",
         "ALTER TABLE platform_pricing_plans ADD COLUMN IF NOT EXISTS supplier_gstin VARCHAR(15)",
         "ALTER TABLE platform_pricing_plans ADD COLUMN IF NOT EXISTS supplier_address VARCHAR(500)",
-        "ALTER TABLE platform_pricing_plans ADD COLUMN IF NOT EXISTS supplier_state_code VARCHAR(2) DEFAULT '27'",
+        "ALTER TABLE platform_pricing_plans ADD COLUMN IF NOT EXISTS supplier_state_code VARCHAR(2) DEFAULT '24'",
         "ALTER TABLE platform_pricing_plans ADD COLUMN IF NOT EXISTS sac_code VARCHAR(20) DEFAULT '998315'",
         "ALTER TABLE platform_pricing_plans ADD COLUMN IF NOT EXISTS gst_rate_percent NUMERIC(5, 2) DEFAULT 18.00",
         "ALTER TABLE platform_pricing_plans ADD COLUMN IF NOT EXISTS gst_inclusive BOOLEAN DEFAULT FALSE",
@@ -84,7 +94,7 @@ def _ensure_gst_columns(bind: Engine) -> None:
         "ALTER TABLE platform_pricing_plans ADD COLUMN IF NOT EXISTS assisted_setup_fee_inr NUMERIC(12, 2) DEFAULT 1000.00",
         "UPDATE platform_pricing_plans SET gst_enabled = FALSE WHERE gst_enabled IS NULL",
         "UPDATE platform_pricing_plans SET gst_inclusive = FALSE WHERE gst_inclusive IS NULL",
-        "UPDATE platform_pricing_plans SET supplier_state_code = '27' WHERE supplier_state_code IS NULL",
+        "UPDATE platform_pricing_plans SET supplier_state_code = '24' WHERE supplier_state_code IS NULL OR supplier_state_code = '27'",
         "UPDATE platform_pricing_plans SET sac_code = '998315' WHERE sac_code IS NULL",
         "UPDATE platform_pricing_plans SET gst_rate_percent = 18.00 WHERE gst_rate_percent IS NULL",
         "UPDATE platform_pricing_plans SET invoice_prefix = 'EZB' WHERE invoice_prefix IS NULL",
@@ -370,6 +380,119 @@ def _ensure_unique_phone_index(bind: Engine, inspector: Inspector) -> None:
         )
 
 
+def _ensure_active_booking_slot_index(bind: Engine) -> None:
+    """Let cancelled bookings release their slot for a future booking.
+
+    ``bookings.slot_id`` used to be globally unique, so once a booking was
+    cancelled its slot stayed locked forever and re-booking failed with a
+    slot-already-booked conflict. Replace that constraint with
+    a partial unique index that only covers live bookings.
+
+    Databases upgraded from the old schema can keep a *full* unique index with
+    the right name but no ``WHERE`` predicate, which makes every re-hold or
+    re-booking of a previously used slot raise ``UniqueViolation``. The index is
+    therefore inspected and rebuilt whenever its predicate is missing.
+    """
+    inspector = inspect(bind)
+    drop_statements: list[str] = []
+    try:
+        for constraint in inspector.get_unique_constraints("bookings"):
+            if list(constraint.get("column_names") or []) == ["slot_id"]:
+                name = constraint.get("name")
+                if name:
+                    drop_statements.append(
+                        f'ALTER TABLE bookings DROP CONSTRAINT IF EXISTS "{name}"'
+                    )
+    except Exception:
+        pass
+    try:
+        for index in inspector.get_indexes("bookings"):
+            name = index.get("name")
+            if (
+                index.get("unique") is True
+                and list(index.get("column_names") or []) == ["slot_id"]
+                and name
+                and name != "uq_bookings_active_slot"
+            ):
+                drop_statements.append(f'DROP INDEX IF EXISTS "{name}"')
+    except Exception:
+        pass
+    try:
+        with bind.begin() as connection:
+            for statement in drop_statements:
+                connection.execute(text(statement))
+            _rebuild_active_slot_index_if_needed(connection, bind)
+    except Exception:
+        # Keep startup resilient; a stale constraint should not stop the app.
+        pass
+
+
+def _existing_active_slot_predicate(
+    connection: Connection, bind: Engine
+) -> tuple[bool, str | None]:
+    """Return ``(index_exists, predicate_sql)`` for uq_bookings_active_slot."""
+    dialect = bind.dialect.name
+    if dialect == "postgresql":
+        row = connection.execute(
+            text(
+                "SELECT pg_get_expr(index_row.indpred, index_row.indrelid) "
+                "FROM pg_index AS index_row "
+                "WHERE index_row.indexrelid = to_regclass('uq_bookings_active_slot')"
+            )
+        ).first()
+        if row is None:
+            return False, None
+        return True, (str(row[0]) if row[0] is not None else None)
+    if dialect == "sqlite":
+        row = connection.execute(
+            text(
+                "SELECT sql FROM sqlite_master "
+                "WHERE type = 'index' AND name = 'uq_bookings_active_slot'"
+            )
+        ).first()
+        if row is None:
+            return False, None
+        statement = str(row[0] or "")
+        if " WHERE " not in statement.upper():
+            return True, None
+        marker = statement.upper().index(" WHERE ")
+        return True, statement[marker + len(" WHERE ") :]
+    # Unknown dialect: do not drop an index we cannot inspect safely.
+    return True, "unknown-dialect"
+
+
+def _rebuild_active_slot_index_if_needed(connection: Connection, bind: Engine) -> None:
+    """Drop a stale full-unique index and recreate it as a partial index."""
+    has_index, predicate = _existing_active_slot_predicate(connection, bind)
+    if has_index and predicate:
+        return
+    if has_index:
+        duplicate = connection.execute(
+            text(
+                "SELECT slot_id FROM bookings "
+                f"WHERE {ACTIVE_BOOKING_SLOT_PREDICATE} "
+                "GROUP BY slot_id HAVING count(*) > 1 LIMIT 1"
+            )
+        ).first()
+        if duplicate is not None:
+            # Never drop the only guard while the data itself is inconsistent.
+            logger.warning(
+                "Skipping uq_bookings_active_slot rebuild: slot_id %s has "
+                "duplicate live bookings",
+                duplicate[0],
+            )
+            return
+        connection.execute(text('DROP INDEX IF EXISTS "uq_bookings_active_slot"'))
+    connection.execute(
+        text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_bookings_active_slot "
+            f"ON bookings (slot_id) WHERE {ACTIVE_BOOKING_SLOT_PREDICATE}"
+        )
+    )
+    if has_index:
+        logger.info("Rebuilt uq_bookings_active_slot as a partial unique index")
+
+
 def _ensure_indexes(bind: Engine) -> None:
     """Create model-declared indexes that may be missing on existing tables."""
     inspector = inspect(bind)
@@ -383,13 +506,46 @@ def _ensure_indexes(bind: Engine) -> None:
                 continue
             cols = ", ".join(f'"{c.name}"' for c in index.columns)
             unique = "UNIQUE " if index.unique else ""
-            stmt = f'CREATE {unique}INDEX IF NOT EXISTS "{index.name}" ON "{table.name}" ({cols})'
+            where = _index_where_sql(index, bind)
+            stmt = (
+                f'CREATE {unique}INDEX IF NOT EXISTS "{index.name}" '
+                f'ON "{table.name}" ({cols}){where}'
+            )
             try:
                 with bind.begin() as connection:
                     connection.execute(text(stmt))
             except Exception:
                 # Keep startup resilient; missing optional index should not block boot.
                 pass
+
+
+def _index_where_sql(index: Any, bind: Engine) -> str:
+    """Compile a model index's partial predicate for the target dialect.
+
+    Without this an ``IF NOT EXISTS`` create on a database that is missing the
+    index would rebuild ``uq_bookings_active_slot`` as a *full* unique index,
+    which blocks re-booking any slot that already has a cancelled row.
+    """
+    for dialect_name in ("postgresql", "sqlite"):
+        try:
+            options = index.dialect_options[dialect_name]
+        except (KeyError, TypeError):
+            continue
+        predicate = options.get("where") if hasattr(options, "get") else None
+        if predicate is None:
+            continue
+        try:
+            compiled = str(
+                predicate.compile(
+                    dialect=bind.dialect,
+                    compile_kwargs={"literal_binds": True},
+                )
+            ).strip()
+        except Exception:
+            continue
+        if compiled:
+            return f" WHERE {compiled}"
+    return ""
 
 
 def _backfill_booking_slot_times(bind: Engine) -> None:

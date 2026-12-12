@@ -3,14 +3,14 @@ import hmac
 import logging
 import re
 import secrets
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi import HTTPException, status
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, exists, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.sql import Select
@@ -51,7 +51,14 @@ from app.schemas.booking import (
     TicketQrOut,
     WalkInBookingRequest,
 )
-from app.schemas.cart import CartBookingCreate, CartBookingOut
+from app.schemas.cart import (
+    CartBookingCreate,
+    CartBookingOut,
+    CartHoldCreate,
+    CartHoldItemOut,
+    CartHoldListOut,
+    CartHoldRelease,
+)
 from app.schemas.payment import (
     ClaimUpiIn,
     OwnerPaymentVerifyIn,
@@ -90,6 +97,21 @@ def _same_phone(left: str | None, right: str | None) -> bool:
         return str(left).strip() == str(right).strip()
 
 
+def _as_utc(value: datetime | None) -> datetime | None:
+    """Normalise a stored timestamp before comparing it with ``utc_now()``.
+
+    PostgreSQL returns timezone-aware values for ``DateTime(timezone=True)``
+    columns, while SQLite returns naive ones for the same model. Comparing a
+    naive value with an aware ``utc_now()`` raises ``TypeError`` (HTTP 500), so
+    naive values are treated as UTC.
+    """
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
 ACTIVE_FREE_BOOKING_STATUSES = ("confirmed", "checked_in", "pending", "pending_payment")
 FREE_BOOKING_LIMIT_DETAIL = (
     "You already have an active free booking for this date. "
@@ -111,6 +133,11 @@ def _active_free_booking_count(
             Booking.slot_date == slot_date,
             Booking.amount_paise == 0,
             Booking.status.in_(ACTIVE_FREE_BOOKING_STATUSES),
+            or_(
+                Booking.status != "pending_payment",
+                Booking.created_at
+                > utc_now() - timedelta(minutes=RESERVATION_HOLD_MINUTES),
+            ),
         )
     ).all()
     return sum(
@@ -172,6 +199,11 @@ def _assert_no_active_free_booking(
             Booking.slot_date == slot_date,
             Booking.amount_paise == 0,
             Booking.status.in_(ACTIVE_FREE_BOOKING_STATUSES),
+            or_(
+                Booking.status != "pending_payment",
+                Booking.created_at
+                > utc_now() - timedelta(minutes=RESERVATION_HOLD_MINUTES),
+            ),
         )
     ).all()
     if any(
@@ -530,19 +562,79 @@ def _to_out(db: Session, booking: Booking) -> BookingOut:
 
 
 def release_expired_reservations(db: Session) -> int:
-    """Release slots whose 10-minute payment hold has elapsed.
+    """Release slots whose payment/cart hold has elapsed.
 
-    An abandoned payment creates a pending booking. We expire that booking and its
-    unpaid transaction so the unique `slot_id` constraint does not keep the slot
-    blocked forever.
+    - ONLINE pending_payment rows: 10-minute reservation (RESERVATION_HOLD_MINUTES).
+    - Cart HOLD rows: 5-minute cart window (STALE_HOLD_MINUTES).
+    - Orphaned active unpaid rows on an "available" slot are cancelled defensively.
+
+    This prevents abandoned holds from blocking later bookings and keeps the
+    partial unique index ``uq_bookings_active_slot`` free for real bookings.
     """
     now = utc_now()
+    stale_checkout_cutoff = now - timedelta(minutes=RESERVATION_HOLD_MINUTES)
+    stale_cart_cutoff = now - timedelta(minutes=STALE_HOLD_MINUTES)
     expired_slots = db.execute(
         select(Slot)
         .where(
-            Slot.status == "booked",
-            Slot.reserved_until.is_not(None),
-            Slot.reserved_until < now,
+            or_(
+                # Expired/abandoned online checkout (slot marked booked).
+                and_(
+                    Slot.status == "booked",
+                    or_(
+                        and_(
+                            Slot.reserved_until.is_not(None),
+                            Slot.reserved_until < now,
+                        ),
+                        exists(
+                            select(Booking.id).where(
+                                Booking.slot_id == Slot.id,
+                                Booking.status == "pending_payment",
+                                Booking.payment_status != "PAID",
+                                Booking.created_at <= stale_checkout_cutoff,
+                            )
+                        ),
+                    ),
+                ),
+                # Expired cart hold (slot marked hold).
+                and_(
+                    Slot.status == "hold",
+                    or_(
+                        and_(
+                            Slot.reserved_until.is_not(None),
+                            Slot.reserved_until < now,
+                        ),
+                        exists(
+                            select(Booking.id).where(
+                                Booking.slot_id == Slot.id,
+                                func.upper(Booking.status) == CART_HOLD_STATUS,
+                                or_(
+                                    Booking.payment_status.is_(None),
+                                    func.upper(Booking.payment_status) != "PAID",
+                                ),
+                                Booking.created_at <= stale_cart_cutoff,
+                            )
+                        ),
+                    ),
+                ),
+                # Defensive: slot says available but an orphan unpaid active row remains.
+                and_(
+                    Slot.status == "available",
+                    exists(
+                        select(Booking.id).where(
+                            Booking.slot_id == Slot.id,
+                            func.upper(func.coalesce(Booking.status, "")).notin_(
+                                ("CANCELLED", "NO_SHOW", "EXPIRED")
+                            ),
+                            or_(
+                                Booking.payment_status.is_(None),
+                                func.upper(Booking.payment_status) != "PAID",
+                            ),
+                            Booking.created_at <= stale_cart_cutoff,
+                        )
+                    ),
+                ),
+            )
         )
         .with_for_update()
     ).scalars().all()
@@ -555,25 +647,37 @@ def release_expired_reservations(db: Session) -> int:
             select(Booking)
             .where(
                 Booking.slot_id == slot.id,
-                Booking.status.in_(["pending_payment", PAYMENT_CLAIMED_STATUS]),
+                func.upper(func.coalesce(Booking.status, "")).notin_(
+                    ("CANCELLED", "NO_SHOW", "EXPIRED")
+                ),
+                or_(
+                    Booking.payment_status.is_(None),
+                    func.upper(Booking.payment_status) != "PAID",
+                ),
             )
             .with_for_update()
-        ).scalars().first()
-        if pending is not None:
-            if pending.payment_transaction_id is not None:
-                payment = db.get(PaymentTransaction, pending.payment_transaction_id)
+        ).scalars().all()
+        for booking in pending:
+            if booking.payment_transaction_id is not None:
+                payment = db.get(PaymentTransaction, booking.payment_transaction_id)
                 if payment is not None and payment.status == "created":
                     payment.status = "expired"
                     db.add(payment)
-            if pending.status == PAYMENT_CLAIMED_STATUS:
-                # An unapproved UPI claim must not keep the court blocked forever.
-                pending.status = "CANCELLED"
-                pending.payment_status = "CANCELLED"
-                pending.cancelled_by = "SYSTEM"
-                pending.cancellation_reason = "UPI payment claim expired"
-                db.add(pending)
+            if str(booking.status or "").strip().upper() in {
+                "PENDING_PAYMENT",
+                CART_HOLD_STATUS,
+            }:
+                db.delete(booking)
             else:
-                db.delete(pending)
+                booking.status = "CANCELLED"
+                booking.payment_status = "CANCELLED"
+                booking.cancelled_by = "SYSTEM"
+                booking.cancellation_reason = (
+                    "UPI payment claim expired"
+                    if booking.status == PAYMENT_CLAIMED_STATUS
+                    else "Cart/checkout hold expired"
+                )
+                db.add(booking)
         slot.status = "available"
         slot.reserved_until = None
         db.add(slot)
@@ -696,7 +800,13 @@ def create_booking(db: Session, user: User, payload: BookingCreateRequest) -> Bo
     if slot is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Slot not found")
     if slot.status != "available":
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Slot is not available for booking")
+        stale, holding = _slot_hold_state(db, slot, phone=user.phone)
+        if not stale:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Slot is not available for booking",
+            )
+        _release_slot_hold(db, slot, holding)
 
     facility = db.get(Facility, slot.facility_id)
     if facility is None:
@@ -826,14 +936,18 @@ def create_booking(db: Session, user: User, payload: BookingCreateRequest) -> Bo
         payment_transaction_id=payment.id if payment is not None else None,
         confirmation_sent_via=confirmation_sent_via,
     )
+    _cancel_unpaid_slot_holds(db, slot)
     db.add(booking)
     try:
         db.commit()
     except IntegrityError as exc:
         db.rollback()
+        label = _cart_slot_label(
+            facility, slot.slot_date, slot.start_time, slot.end_time
+        )
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Slot is already booked",
+            detail=_integrity_conflict_detail(exc, [label]),
         ) from exc
     db.refresh(booking)
 
@@ -869,6 +983,498 @@ def _cart_item_price(facility: Facility, slot: Slot, slot_date: date) -> int:
     return max(0, int(facility.price_per_slot_paise or 0))
 
 
+def _cart_slot_label(
+    facility: Facility, slot_date: date, start_time: time, end_time: time
+) -> str:
+    """Unit • date • start-end label used in cart conflict details."""
+    return (
+        f"{facility.name} • {slot_date.isoformat()} • "
+        f"{start_time.strftime('%H:%M')}–{end_time.strftime('%H:%M')}"
+    )
+
+
+def _phone_digits(phone: str | None) -> str:
+    """Last 10 digits so '+91 98765 43210' matches '9876543210'."""
+    digits = re.sub(r"\D", "", phone or "")
+    return digits[-10:]
+
+
+def _slot_conflict_detail(
+    facility: Facility,
+    slot_date: date,
+    slot: Slot,
+    holding: Booking | None,
+) -> str:
+    """Name the unit, date, time and status that actually blocked the slot."""
+    label = _cart_slot_label(facility, slot_date, slot.start_time, slot.end_time)
+    booking_status = str((holding.status if holding else "") or "").strip().upper()
+    payment_status = str(
+        (holding.payment_status if holding else "") or ""
+    ).strip().upper()
+    if payment_status == "PAID" or booking_status in {"CONFIRMED", "COMPLETED"}:
+        reason = "already booked by another customer"
+    elif booking_status in {
+        "HOLD",
+        "PENDING",
+        "PENDING_PAYMENT",
+        PAYMENT_CLAIMED_STATUS,
+    }:
+        return (
+            f"{label} is currently in checkout by another user — "
+            "try again in a few mins or pick another slot"
+        )
+    elif booking_status:
+        reason = f"unavailable ({booking_status.lower()})"
+    else:
+        reason = "no longer available"
+    return (
+        f"{label} • {slot.status}: {reason}. "
+        "Remove it from your cart and try again."
+    )
+
+
+def _integrity_conflict_detail(
+    exc: IntegrityError, slot_context: list[str] | None = None
+) -> str:
+    """Describe the real conflicting constraint instead of blaming every slot."""
+    message = str(getattr(exc, "orig", exc))
+    if "uq_bookings_active_slot" in message:
+        slots = "; ".join(slot_context or [])
+        if slots:
+            return (
+                f"{slots} is currently in checkout by another user — "
+                "try again in a few mins or pick another slot"
+            )
+        return (
+            "The selected slot is currently in checkout by another user — "
+            "try again in a few mins or pick another slot"
+        )
+    constraint = re.search(r'constraint "([^"]+)"', message)
+    if constraint:
+        return (
+            f"Booking could not be completed ({constraint.group(1)}). "
+            "Refresh and try again."
+        )
+    return (
+        "Booking could not be completed because of a database conflict. "
+        "Refresh and try again."
+    )
+
+
+STALE_HOLD_MINUTES = 5
+_HOLD_SLOT_STATUSES = {"hold", "pending", "pending_payment", "payment_claimed"}
+
+
+def _slot_hold_state(
+    db: Session,
+    slot: Slot,
+    now: datetime | None = None,
+    phone: str | None = None,
+    user_id: int | None = None,
+) -> tuple[bool, Booking | None]:
+    """Classify a slot hold.
+
+    Returns ``(stale, holding)`` where ``stale`` means the slot should be treated
+    as AVAILABLE because its booking expired, stayed unpaid or was cancelled.
+    An unpaid cart hold owned by the same ``phone``/``user_id`` is always reusable,
+    so one customer's multi-court checkout never collides with itself.
+    """
+    status = str(slot.status or "").strip().lower()
+    if status == "available":
+        return False, None
+    now = now or utc_now()
+    holding = db.execute(
+        select(Booking)
+        .where(Booking.slot_id == slot.id)
+        .order_by(Booking.created_at.desc())
+        .with_for_update()
+    ).scalars().first()
+    if holding is None:
+        # Orphaned slot status with no booking row: treat as reusable.
+        return True, None
+    holding_status = str(holding.status or "").strip().upper()
+    payment_status = str(holding.payment_status or "").strip().upper()
+    if holding_status in {"CANCELLED", "NO_SHOW", "EXPIRED"}:
+        return True, holding
+    if payment_status == "PAID":
+        return False, holding
+    open_hold = holding_status in {
+        "HOLD",
+        "PENDING",
+        "PENDING_PAYMENT",
+        PAYMENT_CLAIMED_STATUS,
+    }
+    reserved_until = _as_utc(slot.reserved_until)
+    holding_created_at = _as_utc(holding.created_at)
+    expired = (
+        open_hold
+        and reserved_until is not None
+        and reserved_until <= now
+    )
+    stale_unpaid = (
+        open_hold
+        and holding_created_at is not None
+        and holding_created_at <= now - timedelta(minutes=STALE_HOLD_MINUTES)
+    )
+    phone_key = _phone_digits(phone)
+    same_phone_hold = (
+        bool(phone_key)
+        and open_hold
+        and payment_status != "PAID"
+        and _phone_digits(holding.customer_phone)[-10:] == phone_key[-10:]
+    )
+    same_user_hold = (
+        user_id is not None
+        and open_hold
+        and payment_status != "PAID"
+        and getattr(holding, "user_id", None) == user_id
+    )
+    if expired or stale_unpaid or same_phone_hold or same_user_hold:
+        return True, holding
+    # Defensive: any unpaid, non-PAID row that is no longer an active hold is stale.
+    if not open_hold and payment_status != "PAID":
+        return True, holding
+    return False, holding
+
+
+def _cancel_unpaid_slot_holds(
+    db: Session,
+    slot: Slot,
+    phone: str | None = None,
+    user_id: int | None = None,
+) -> int:
+    """Cancel abandoned unpaid holds so ``uq_bookings_active_slot`` cannot collide.
+
+    The partial unique index only ignores CANCELLED/NO_SHOW/EXPIRED rows, so any
+    unpaid, non-cancelled row left behind by an abandoned checkout would block the
+    next booking for this slot. Cancel ALL such rows (not just one) and flush
+    immediately before a new booking insert.
+    """
+    rows = db.execute(
+        select(Booking)
+        .where(
+            Booking.slot_id == slot.id,
+            func.upper(func.coalesce(Booking.status, "")).notin_(
+                ("CANCELLED", "NO_SHOW", "EXPIRED")
+            ),
+            or_(
+                Booking.payment_status.is_(None),
+                func.upper(Booking.payment_status) != "PAID",
+            ),
+        )
+        .with_for_update()
+    ).scalars().all()
+    cancelled = 0
+    for row in rows:
+        if row.payment_transaction_id is not None:
+            payment = db.get(PaymentTransaction, row.payment_transaction_id)
+            if payment is not None and payment.status == "created":
+                payment.status = "expired"
+                db.add(payment)
+        if str(row.status or "").strip().upper() == CART_HOLD_STATUS:
+            db.delete(row)
+        else:
+            row.status = "CANCELLED"
+            row.payment_status = "CANCELLED"
+            row.cancelled_by = "SYSTEM"
+            row.cancellation_reason = "Slot rebooked after an abandoned unpaid hold"
+            db.add(row)
+        cancelled += 1
+    if cancelled:
+        db.flush()
+    return cancelled
+
+
+def _release_slot_hold(db: Session, slot: Slot, holding: Booking | None) -> None:
+    """Free a stale HOLD/PENDING slot so it can be booked again."""
+    _cancel_unpaid_slot_holds(
+        db,
+        slot,
+        holding.customer_phone if holding else None,
+        getattr(holding, "user_id", None) if holding else None,
+    )
+    slot.status = "available"
+    slot.reserved_until = None
+    db.add(slot)
+    # Flush the cancellations before the new booking insert; the partial unique
+    # index on slot_id would otherwise still see the released row.
+    db.flush()
+
+
+CART_HOLD_STATUS = "HOLD"
+
+
+def _cart_hold_deadline(start: datetime) -> datetime:
+    return start + timedelta(minutes=STALE_HOLD_MINUTES)
+
+
+def _slot_duration_minutes(slot: Slot) -> int:
+    if not slot.start_time or not slot.end_time:
+        return 60
+    start = datetime.combine(date.min, slot.start_time)
+    end = datetime.combine(date.min, slot.end_time)
+    if end <= start:
+        end += timedelta(days=1)
+    return max(15, int((end - start).total_seconds() // 60))
+
+
+def _cart_hold_owner_filter(user: User) -> Any:
+    """Match a customer's cart holds by account id or verified phone number."""
+    phone_key = _phone_digits(user.phone)[-10:]
+    phones = [user.phone] if user.phone else []
+    if phone_key:
+        phones.append(phone_key)
+    return or_(
+        Booking.user_id == user.id,
+        Booking.customer_phone.in_(phones) if phones else False,
+    )
+
+
+def _hold_view(
+    booking: Booking, slot: Slot, facility: Facility, deadline: datetime
+) -> CartHoldItemOut:
+    return CartHoldItemOut(
+        hold_code=str(booking.booking_code or ""),
+        slot_id=slot.id,
+        facility_id=facility.id,
+        facility_name=facility.name,
+        category=getattr(facility, "category", None),
+        booking_date=slot.slot_date,
+        start_time=slot.start_time,
+        end_time=slot.end_time,
+        duration_minutes=_slot_duration_minutes(slot),
+        price_paise=int(getattr(booking, "amount_paise", 0) or 0),
+        expires_at=deadline,
+    )
+
+
+def hold_cart_slots(db: Session, user: User, payload: CartHoldCreate) -> CartHoldListOut:
+    """Lock every add-to-cart slot to this customer for STALE_HOLD_MINUTES."""
+    now = utc_now()
+    deadline = _cart_hold_deadline(now)
+    stale_cutoff = now - timedelta(minutes=STALE_HOLD_MINUTES)
+    venue = db.execute(
+        select(Venue).where(
+            func.upper(Venue.venue_code) == payload.venue_slug.strip().upper(),
+            Venue.is_paid_active.is_(True),
+        )
+    ).scalars().first()
+    if venue is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Venue not found")
+    holder_phone = (payload.customer_phone or "").strip() or (user.phone or "")
+    phone_key = _phone_digits(holder_phone)[-10:]
+    hold_code = _generate_cart_group_code(db)
+    seen: set[tuple[int, date, time]] = set()
+    holds: list[CartHoldItemOut] = []
+    try:
+        for item in payload.items:
+            item_key = (item.facility_id, item.booking_date, item.start_time)
+            if item_key in seen:
+                continue
+            seen.add(item_key)
+            slot = db.execute(
+                select(Slot)
+                .where(
+                    Slot.facility_id == item.facility_id,
+                    Slot.slot_date == item.booking_date,
+                    Slot.start_time == item.start_time,
+                )
+                .with_for_update()
+            ).scalars().first()
+            if slot is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Slot not found for facility {item.facility_id}",
+                )
+            facility = db.get(Facility, slot.facility_id)
+            if facility is None or facility.venue_id != venue.id or not facility.is_active:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Cart contains a unit from another venue or an inactive unit",
+                )
+            existing: Booking | None = None
+            if str(slot.status or "").strip().lower() != "available":
+                holding = db.execute(
+                    select(Booking)
+                    .where(
+                        Booking.slot_id == slot.id,
+                        func.upper(Booking.status).in_(
+                            (
+                                CART_HOLD_STATUS,
+                                "PENDING",
+                                "PENDING_PAYMENT",
+                                PAYMENT_CLAIMED_STATUS,
+                            )
+                        ),
+                        or_(
+                            Booking.payment_status.is_(None),
+                            func.upper(Booking.payment_status) != "PAID",
+                        ),
+                    )
+                    .order_by(Booking.created_at.desc())
+                    .with_for_update()
+                ).scalars().first()
+                if holding is not None:
+                    owned = holding.user_id == user.id or (
+                        bool(phone_key)
+                        and _phone_digits(holding.customer_phone)[-10:] == phone_key
+                    )
+                    holding_created_at = _as_utc(holding.created_at)
+                    reserved_until = _as_utc(slot.reserved_until)
+                    expired = (
+                        holding_created_at is None
+                        or holding_created_at <= stale_cutoff
+                        or (
+                            reserved_until is not None
+                            and reserved_until <= now
+                        )
+                    )
+                    if not owned and not expired:
+                        raise HTTPException(
+                            status_code=status.HTTP_409_CONFLICT,
+                            detail=_slot_conflict_detail(
+                                facility, item.booking_date, slot, holding
+                            ),
+                        )
+                    if owned and str(holding.status or "").upper() == CART_HOLD_STATUS:
+                        existing = holding
+                    else:
+                        _release_slot_hold(db, slot, holding)
+            price = _cart_item_price(facility, slot, item.booking_date)
+            slot.status = "hold"
+            slot.reserved_until = deadline
+            db.add(slot)
+            if existing is None:
+                existing = Booking(
+                    booking_code=_generate_booking_code(db),
+                    cart_group_code=hold_code,
+                    user_id=user.id,
+                    slot_id=slot.id,
+                    facility_id=facility.id,
+                    venue_id=venue.id,
+                    slot_date=slot.slot_date,
+                    start_time=slot.start_time,
+                    customer_name=user.full_name,
+                    customer_phone=holder_phone or None,
+                    booking_source="web",
+                    amount_paise=price,
+                    status=CART_HOLD_STATUS,
+                    payment_method=CART_HOLD_STATUS,
+                    payment_status="PENDING",
+                )
+                db.add(existing)
+            else:
+                # Re-adding the same slot refreshes the 5-minute window.
+                existing.created_at = now
+                existing.cart_group_code = hold_code
+                existing.customer_phone = holder_phone or existing.customer_phone
+                existing.amount_paise = price
+                db.add(existing)
+            holds.append(_hold_view(existing, slot, facility, deadline))
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except IntegrityError as exc:
+        # A stale full-unique index (or a racing checkout) must answer 409, not 500.
+        db.rollback()
+        labels = [
+            f"{hold.facility_name} • {hold.booking_date.isoformat()} • "
+            f"{hold.start_time.strftime('%H:%M')}–{hold.end_time.strftime('%H:%M')}"
+            for hold in holds
+        ]
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=_integrity_conflict_detail(exc, labels),
+        ) from exc
+    return CartHoldListOut(
+        holds=holds, expires_in_seconds=STALE_HOLD_MINUTES * 60
+    )
+
+
+def release_cart_holds(db: Session, user: User, payload: CartHoldRelease) -> int:
+    """Free cart-held slots immediately when the customer removes or cancels."""
+    slot_ids = {slot_id for slot_id in payload.slot_ids if slot_id > 0}
+    if not slot_ids:
+        return 0
+    rows = db.execute(
+        select(Booking, Slot)
+        .join(Slot, Slot.id == Booking.slot_id)
+        .where(
+            Booking.slot_id.in_(slot_ids),
+            func.upper(Booking.status) == CART_HOLD_STATUS,
+            or_(
+                Booking.payment_status.is_(None),
+                func.upper(Booking.payment_status) != "PAID",
+            ),
+            _cart_hold_owner_filter(user),
+        )
+        .with_for_update()
+    ).all()
+    released = 0
+    for booking, slot in rows:
+        db.delete(booking)
+        if str(slot.status or "").strip().lower() in {"hold", "pending", "pending_payment"}:
+            slot.status = "available"
+            slot.reserved_until = None
+            db.add(slot)
+        released += 1
+    if released:
+        db.commit()
+    return released
+
+
+def active_cart_holds(
+    db: Session, user: User, venue_slug: str | None = None
+) -> CartHoldListOut:
+    """Restore unexpired 5-minute cart holds and clear any that timed out."""
+    now = utc_now()
+    stale_cutoff = now - timedelta(minutes=STALE_HOLD_MINUTES)
+    query = (
+        select(Booking, Slot, Facility)
+        .join(Slot, Slot.id == Booking.slot_id)
+        .join(Facility, Facility.id == Booking.facility_id)
+        .where(
+            func.upper(Booking.status) == CART_HOLD_STATUS,
+            _cart_hold_owner_filter(user),
+        )
+        .order_by(Booking.created_at.desc())
+    )
+    if venue_slug:
+        query = (
+            query.join(Venue, Venue.id == Booking.venue_id)
+            .where(func.upper(Venue.venue_code) == venue_slug.strip().upper())
+        )
+    rows = db.execute(query).all()
+    holds: list[CartHoldItemOut] = []
+    released = 0
+    for booking, slot, facility in rows:
+        created_at = _as_utc(booking.created_at)
+        deadline = _cart_hold_deadline(created_at or now)
+        reserved_until = _as_utc(slot.reserved_until)
+        expired = (
+            created_at is None
+            or created_at <= stale_cutoff
+            or deadline <= now
+            or (reserved_until is not None and reserved_until <= now)
+            or str(slot.status or "").strip().lower() != "hold"
+        )
+        if expired:
+            db.delete(booking)
+            if str(slot.status or "").strip().lower() == "hold":
+                slot.status = "available"
+                slot.reserved_until = None
+                db.add(slot)
+            released += 1
+            continue
+        holds.append(_hold_view(booking, slot, facility, deadline))
+    if released:
+        db.commit()
+    return CartHoldListOut(
+        holds=holds, expires_in_seconds=STALE_HOLD_MINUTES * 60
+    )
+
+
 def create_cart_booking(
     db: Session, user: User, payload: CartBookingCreate
 ) -> CartBookingOut:
@@ -900,6 +1506,7 @@ def create_cart_booking(
         key=lambda item: (item.facility_id, item.booking_date, item.start_time),
     )
     seen_slots: set[tuple[int, date, time]] = set()
+    holder_phone = payload.customer_phone.strip() or user.phone
     locked: list[tuple[Any, Slot, Facility, int]] = []
     try:
         for item in normalized_items:
@@ -940,10 +1547,17 @@ def create_cart_booking(
                     detail="Cart contains a unit from another venue or an inactive unit",
                 )
             if slot.status != "available":
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail="One of your selected slots is no longer available",
+                stale, holding = _slot_hold_state(
+                    db, slot, phone=holder_phone, user_id=user.id
                 )
+                if not stale:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=_slot_conflict_detail(
+                            facility, item.booking_date, slot, holding
+                        ),
+                    )
+                _release_slot_hold(db, slot, holding)
             locked.append(
                 (item, slot, facility, _cart_item_price(facility, slot, item.booking_date))
             )
@@ -957,7 +1571,6 @@ def create_cart_booking(
         if price == 0
     ]
     if free_items:
-        holder_phone = payload.customer_phone.strip() or user.phone
         if len(free_items) != len(set(free_items)):
             db.rollback()
             raise HTTPException(
@@ -982,8 +1595,14 @@ def create_cart_booking(
                     phone=holder_phone,
                     venue=venue,
                     slot_date=booking_date,
-                    requested_count=sum(
-                        1 for _, item_date in free_items if item_date == booking_date
+                    # Multiple units at the same time are one session, so a
+                    # Court 2 + Court 3 cart counts once against the daily cap.
+                    requested_count=len(
+                        {
+                            item.start_time
+                            for item, _slot, _facility, price in locked
+                            if price == 0 and item.booking_date == booking_date
+                        }
                     ),
                 )
         except HTTPException:
@@ -1043,7 +1662,6 @@ def create_cart_booking(
 
     group_code = _generate_cart_group_code(db)
     holder_name = payload.customer_name.strip() or user.full_name or user.phone
-    holder_phone = payload.customer_phone.strip() or user.phone
     booking_status = (
         "confirmed" if payment_method in {"FREE", "PAY_AT_VENUE"} else "pending_payment"
     )
@@ -1060,6 +1678,7 @@ def create_cart_booking(
             else None
         )
         db.add(slot)
+        _cancel_unpaid_slot_holds(db, slot)
         booking = Booking(
             booking_code=_generate_booking_code(db),
             cart_group_code=group_code,
@@ -1082,13 +1701,58 @@ def create_cart_booking(
         db.add(booking)
         bookings.append(booking)
 
+    locked_labels = [
+        _cart_slot_label(
+            facility,
+            item.booking_date,
+            item.start_time,
+            (
+                datetime.combine(date.min, item.start_time)
+                + timedelta(minutes=item.duration_minutes)
+            ).time(),
+        )
+        for item, _slot, facility, _price in locked
+    ]
     try:
         db.commit()
     except IntegrityError as exc:
         db.rollback()
+        conflicts: list[str] = []
+        slot_context: list[str] = []
+        for index, (item, _slot, _facility, _price) in enumerate(locked):
+            current = db.execute(
+                select(Slot).where(
+                    Slot.facility_id == item.facility_id,
+                    Slot.slot_date == item.booking_date,
+                    Slot.start_time == item.start_time,
+                )
+            ).scalars().first()
+            if current is None:
+                continue
+            label = locked_labels[index]
+            active = db.execute(
+                select(Booking.id).where(
+                    Booking.slot_id == current.id,
+                    func.upper(Booking.status).notin_(
+                        ("CANCELLED", "NO_SHOW", "EXPIRED")
+                    ),
+                )
+            ).first()
+            if current.status != "available" or active is not None:
+                slot_context.append(label)
+            stale, _holding = _slot_hold_state(db, current, phone=holder_phone)
+            if current.status != "available" and not stale:
+                conflicts.append(f"{label} • {current.status}")
+        if conflicts:
+            detail = (
+                f"{'; '.join(conflicts)}. "
+                "Remove it from your cart and try again."
+            )
+        else:
+            detail = _integrity_conflict_detail(exc, slot_context)
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="One of your selected slots was just booked",
+            detail=detail,
         ) from exc
 
     for booking in bookings:
@@ -2264,6 +2928,7 @@ def reschedule_booking(
     dispute: RefundDispute | None = None
     gateway_order_id: str | None = None
 
+    _cancel_unpaid_slot_holds(db, target_slot)
     old_slot.status = "available"
     old_slot.reserved_until = None
     target_slot.status = "booked"
@@ -2313,7 +2978,13 @@ def reschedule_booking(
         db.commit()
     except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Target slot is already booked") from exc
+        label = _cart_slot_label(
+            facility, target_slot.slot_date, target_slot.start_time, target_slot.end_time
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=_integrity_conflict_detail(exc, [label]),
+        ) from exc
     db.refresh(booking)
 
     if bool(getattr(booking, "is_open_game", False)):
@@ -2603,7 +3274,10 @@ def list_my_bookings(
     bookings = db.execute(
         select(Booking)
         .join(Slot, Booking.slot_id == Slot.id)
-        .where(Booking.user_id == user.id)
+        .where(
+            Booking.user_id == user.id,
+            func.upper(Booking.status) != CART_HOLD_STATUS,
+        )
         .order_by(
             case((is_upcoming, 0), else_=1).asc(),
             Slot.slot_date.asc(),
@@ -2701,7 +3375,10 @@ def _owner_booking_query(db: Session, owner: User):
         .join(Facility, Booking.facility_id == Facility.id)
         .join(Venue, Booking.venue_id == Venue.id)
         .join(User, Booking.user_id == User.id)
-        .where(staff_service.venue_access_clause(db, owner))
+        .where(
+            staff_service.venue_access_clause(db, owner),
+            func.upper(Booking.status) != CART_HOLD_STATUS,
+        )
     )
 
 
@@ -2768,6 +3445,7 @@ def list_owner_bookings(
     booking_date = func.coalesce(Booking.slot_date, Slot.slot_date)
 
     base = _owner_booking_query(db, owner).where(
+        func.upper(func.coalesce(Booking.payment_method, "")) != "HOLD",
         or_(
             Booking.status != "pending_payment",
             Slot.reserved_until.is_(None),
@@ -2775,6 +3453,13 @@ def list_owner_bookings(
         )
     )
     base = _apply_ledger_date_filter(base, date_filter, today_ist, start_date, end_date)
+    if date_filter == "today":
+        # A cart HOLD is not a booking yet; closed rows are not desk work either.
+        base = base.where(
+            func.upper(func.coalesce(Booking.status, "")).notin_(
+                ("HOLD", "CANCELLED", "EXPIRED")
+            )
+        )
 
     if date_filter == "refunds":
         base = base.where(Booking.payment_status.in_(REFUND_DUE_STATUSES))
@@ -2786,11 +3471,24 @@ def list_owner_bookings(
         base = base.where(Booking.checked_in_at.is_not(None))
     elif status_filter == "pay_at_venue_due":
         base = base.where(
+            func.upper(func.coalesce(Booking.status, "")).notin_(
+                ("HOLD", "CANCELLED", "EXPIRED")
+            ),
             Booking.payment_method == "PAY_AT_VENUE",
             Booking.payment_status == "PENDING",
         )
     elif status_filter == "payment_claimed":
         base = base.where(Booking.status == PAYMENT_CLAIMED_STATUS)
+    elif status_filter == "needs_action":
+        # Keep refund work on cancelled rows, but never a cart hold or a dead pass.
+        base = base.where(
+            or_(
+                Booking.payment_status.in_(REFUND_DUE_STATUSES),
+                func.upper(func.coalesce(Booking.status, "")).notin_(
+                    ("HOLD", "CANCELLED", "EXPIRED", "NO_SHOW", "COMPLETED")
+                ),
+            )
+        )
     if search:
         q = f"%{search.strip().lower()}%"
         base = base.where(
@@ -2843,7 +3541,10 @@ def list_owner_bookings(
         )
         .join(Slot, Booking.slot_id == Slot.id)
         .join(Venue, Booking.venue_id == Venue.id)
-        .where(staff_service.venue_access_clause(db, owner))
+        .where(
+            staff_service.venue_access_clause(db, owner),
+            func.upper(func.coalesce(Booking.payment_method, "")) != "HOLD",
+        )
     )
     # The compact cockpit headline always describes today, independent of the
     # active ledger filter, so it is computed before that filter is applied.
@@ -2853,7 +3554,7 @@ def list_owner_bookings(
     active_today_rows = [
         row
         for row in today_rows
-        if str(row[3] or "").upper() not in {"CANCELLED", "NO_SHOW"}
+        if str(row[3] or "").upper() not in {"HOLD", "CANCELLED", "NO_SHOW", "EXPIRED"}
         and str(row[1] or "").upper() != "UNPAID_NO_SHOW"
     ]
     summary_base = _apply_ledger_date_filter(
@@ -2874,7 +3575,7 @@ def list_owner_bookings(
             summary.open_disputes_count += 1
         if ps in {"REFUND_DUE", "PARTIAL_REFUND_DUE", "REFUND_DISPUTED"}:
             summary.refunds_due_total += int(refund_sum or 0) or amt
-        if status in {"CANCELLED", "NO_SHOW"}:
+        if status in {"HOLD", "CANCELLED", "NO_SHOW", "EXPIRED"}:
             continue
         if pm in {"ONLINE", "RAZORPAY", "UPI"} and ps == "PAID":
             summary.online_paid_total += amt
@@ -2942,6 +3643,7 @@ def owner_adjust_booking_time(
             detail="Adjust Time needs a slot at the same price; use Reschedule for price changes",
         )
 
+    _cancel_unpaid_slot_holds(db, target_slot)
     old_slot.status = "available"
     old_slot.reserved_until = None
     target_slot.status = "booked"
@@ -2956,7 +3658,13 @@ def owner_adjust_booking_time(
         db.commit()
     except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Target slot is already booked") from exc
+        label = _cart_slot_label(
+            facility, target_slot.slot_date, target_slot.start_time, target_slot.end_time
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=_integrity_conflict_detail(exc, [label]),
+        ) from exc
     db.refresh(booking)
     return _owner_booking_out((booking, target_slot, facility, venue, customer))
 
@@ -3324,6 +4032,7 @@ def create_walk_in_booking(
     slot.status = "booked"
     slot.reserved_until = None
     db.add(slot)
+    _cancel_unpaid_slot_holds(db, slot)
 
     booking = Booking(
         booking_code=_generate_booking_code(db),
@@ -3347,6 +4056,12 @@ def create_walk_in_booking(
         db.commit()
     except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Slot is already booked") from exc
+        label = _cart_slot_label(
+            facility, slot.slot_date, slot.start_time, slot.end_time
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=_integrity_conflict_detail(exc, [label]),
+        ) from exc
     db.refresh(booking)
     return _owner_booking_out((booking, slot, facility, venue, customer_user))

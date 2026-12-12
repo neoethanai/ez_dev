@@ -932,7 +932,9 @@ def customer_bookings(db: Session, phone: str) -> list[Booking]:
                 or_(
                     Booking.customer_phone.in_(variants),
                     Booking.user_id.in_(user_ids),
-                )
+                ),
+                # 5-minute cart holds are not real bookings yet.
+                func.upper(Booking.status) != "HOLD",
             )
             .order_by(Booking.created_at.desc())
             .limit(100)

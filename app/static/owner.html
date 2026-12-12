@@ -1702,9 +1702,31 @@
         var id = String(b.id);
         if (state.seenBookingIds[id]) return;
         state.seenBookingIds[id] = true;
-        if (alertOnNew) fresh.push(b);
+        if (alertOnNew && ['HOLD', 'CANCELLED', 'EXPIRED'].indexOf(String(b.status || '').toUpperCase()) === -1) fresh.push(b);
       });
       return fresh;
+    }
+
+    /* At most two live toasts; each one clears itself after 2.5s. */
+    var bookingAlertQueue = [];
+    var bookingAlertsVisible = 0;
+    function queueBookingAlert(message) {
+      if (bookingAlertsVisible >= 2) { bookingAlertQueue.push(message); return; }
+      bookingAlertsVisible += 1;
+      var item = EZB.bookingAlert(message);
+      var timer = window.setTimeout(function () {
+        bookingAlertsVisible = Math.max(0, bookingAlertsVisible - 1);
+        if (item && item.parentNode) item.remove();
+        var next = bookingAlertQueue.shift();
+        if (next) queueBookingAlert(next);
+      }, 2500);
+      var dismiss = item && item.querySelector('button');
+      if (dismiss) dismiss.addEventListener('click', function () {
+        window.clearTimeout(timer);
+        bookingAlertsVisible = Math.max(0, bookingAlertsVisible - 1);
+        var next = bookingAlertQueue.shift();
+        if (next) queueBookingAlert(next);
+      });
     }
 
     function announceNewBookings(items) {
@@ -1713,7 +1735,7 @@
         var code = b.booking_code || '';
         var facility = b.facility_name || ('Facility #' + b.facility_id);
         var time = EZB.timeShort(b.start_time);
-        EZB.bookingAlert('New Booking: ' + customer + ' (' + code + ') — ' + facility + ' at ' + time);
+        queueBookingAlert('New Booking: ' + customer + ' (' + code + ') — ' + facility + ' at ' + time);
       });
       if (EZB.soundEnabled()) EZB.playNewBookingChime();
       showLiveBookingBanner(items);
@@ -2219,7 +2241,7 @@
       var statusU = String(b.status || '').toUpperCase();
       if (isRefundDue(b)) return true;
       if (statusU === 'PAYMENT_CLAIMED' || statusU === 'PENDING_APPROVAL') return true;
-      if (statusU === 'CANCELLED' || statusU === 'NO_SHOW' || statusU === 'COMPLETED') return false;
+      if (statusU === 'CANCELLED' || statusU === 'NO_SHOW' || statusU === 'COMPLETED' || statusU === 'HOLD' || statusU === 'EXPIRED') return false;
       if (b.checked_in_at) return false;
       if (statusU === 'CONFIRMED') return true;
       return statusU === 'PENDING_PAYMENT' &&
@@ -2278,6 +2300,13 @@
       return Date.parse(String(b.slot_date) + 'T' + start + '+05:30');
     }
 
+    function bookingEndMs(b) {
+      if (!b || !b.slot_date) return NaN;
+      var end = String(b.end_time || b.start_time || '00:00:00').slice(0, 8);
+      if (end.length === 5) end += ':00';
+      return Date.parse(String(b.slot_date) + 'T' + end + '+05:30');
+    }
+
     /* Closed = cancelled / no-show / completed / already checked in. */
     function isClosedBooking(b) {
       var st = String(b.status || '').toUpperCase();
@@ -2289,7 +2318,14 @@
      * under All, More Filters -> Status, and Needs Action (refund_due). */
     function deskVisibleBookings(rows) {
       if (state.bookingFilter !== 'upcoming') return rows;
-      return rows.filter(function(b){ return !isClosedBooking(b); });
+      var now = istNowTimestamp();
+      return rows.filter(function(b){
+        if (isClosedBooking(b)) return false;
+        var end = bookingEndMs(b);
+        if (Number.isFinite(end)) return end > now;
+        var start = bookingStartMs(b);
+        return !Number.isFinite(start) || start >= now;
+      });
     }
 
     function deskSortedRows(rows) {
@@ -2663,7 +2699,7 @@
       var requestSeq = ++state.bookingsRequestSeq;
       if (reset) { state.bookingOffset = 0; state.bookings = []; }
       var dateFilter = state.needsActionOnly ? 'all' : state.bookingFilter;
-      var statusFilter = state.needsActionOnly ? 'all' : state.bookingStatusFilter;
+      var statusFilter = state.needsActionOnly ? 'needs_action' : state.bookingStatusFilter;
       var pageSize = '20';
       var qs = new URLSearchParams({ date_filter: dateFilter, status_filter: statusFilter, sort: state.bookingSort || 'newest', limit: pageSize, offset: String(state.bookingOffset) });
       if (state.bookingSearch) qs.set('search', state.bookingSearch);

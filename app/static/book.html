@@ -44,6 +44,8 @@
     #photo-lightbox img { max-width: 100%; max-height: 82vh; object-fit: contain; }
     #ticket-qr canvas, #ticket-qr img { width: 100% !important; height: auto !important; image-rendering: pixelated; }
     @media (max-width: 1023px) { #cart-badge { display: none !important; } }
+    #ezb-toast { position: fixed; top: 0.75rem; left: 0.75rem; right: 0.75rem; bottom: auto; width: auto; }
+    @media (min-width: 640px) { #ezb-toast { top: auto; bottom: 1rem; left: 1rem; right: auto; max-width: min(26rem, calc(100vw - 2rem)); } }
   </style>
 </head>
 <body class="min-h-screen bg-slate-50 font-sans text-slate-900 antialiased">
@@ -73,7 +75,7 @@
     🛒 Cart • <span id="cart-badge-count">0</span> • <span id="cart-badge-total">₹0</span>
   </button>
 
-  <div id="cart-toast" class="fixed left-1/2 top-28 z-[85] hidden w-[min(26rem,calc(100vw-2rem))] -translate-x-1/2 lg:top-32">
+  <div id="cart-toast" class="fixed top-3 left-3 right-3 z-[85] hidden w-auto sm:top-auto sm:bottom-4 sm:left-4 sm:right-auto sm:w-[min(26rem,calc(100vw-2rem))]">
     <div class="flex items-center justify-between gap-3 rounded-xl border border-emerald-300 bg-emerald-600 px-4 py-3 text-sm font-semibold text-white shadow-lg">
       <span id="cart-toast-message" class="min-w-0 truncate">Added to cart.</span>
       <button id="cart-toast-view" type="button" class="shrink-0 rounded-lg bg-white/15 px-2 py-1 text-xs font-black text-white hover:bg-white/25">View Cart →</button>
@@ -324,7 +326,7 @@
     <img id="photo-lightbox-img" src="" alt="Venue photo preview" class="rounded-xl shadow-2xl">
   </div>
 
-  <script src="/static/app.js?v=47"></script>
+  <script src="/static/app.js?v=48"></script>
   <script>
     (function () {
       var segments = location.pathname.split('/').filter(Boolean);
@@ -344,6 +346,7 @@
       var selectedSlot = null;
       var cartItems = [];
       var cartCategory = '';
+      var conflictCartKey = '';
       var gridData = null;
       var activeCategory = '';
       var categoryLocked = false;
@@ -731,6 +734,215 @@
         return cartItems.length > 0;
       }
 
+      function cartHoldPayload(items) {
+        return (items || []).filter(function (item) {
+          return item && item.facility_id && item.booking_date && item.start_time;
+        }).map(function (item) {
+          return {
+            facility_id: item.facility_id,
+            booking_date: item.booking_date,
+            start_time: item.start_time,
+            duration_minutes: item.duration_minutes || slotDurationMinutes(item.start_time, item.end_time),
+          };
+        });
+      }
+
+      function cartHoldPhone() {
+        var phoneInput = document.getElementById('cart-customer-phone');
+        return phoneInput ? String(phoneInput.value || '').trim() : '';
+      }
+
+      function cartTimeKey(value) {
+        return String(value || '').slice(0, 5);
+      }
+
+      function holdToCartItem(hold) {
+        if (!hold || !hold.facility_id || !hold.booking_date || !hold.start_time) return null;
+        return {
+          facility_id: hold.facility_id,
+          facility_name: hold.facility_name,
+          category: hold.category || facilityCategoryName(hold.facility_id),
+          slot_id: hold.slot_id,
+          booking_date: hold.booking_date,
+          start_time: hold.start_time,
+          end_time: hold.end_time || hold.start_time,
+          duration_minutes: hold.duration_minutes || slotDurationMinutes(hold.start_time, hold.end_time),
+          price_paise: Number(hold.price_paise) || 0,
+        };
+      }
+
+      function usableHoldItem(hold) {
+        var item = holdToCartItem(hold);
+        if (!item) return null;
+        if (isPassed(item.booking_date, item.start_time)) return null;
+        var facilityIds = knownFacilityIds();
+        if (Object.keys(facilityIds).length && !facilityIds[String(item.facility_id)]) return null;
+        return item;
+      }
+
+      async function fetchActiveHolds() {
+        if (!EZB.session().token) return [];
+        try {
+          var response = await EZB.api(
+            '/api/v1/bookings/active-holds?venue_slug=' + encodeURIComponent(venueCode),
+            { authRedirect: false }
+          );
+          return (response && response.holds) || [];
+        } catch (error) {
+          return [];
+        }
+      }
+
+      // Copy authoritative slot ids / prices from a hold payload into cart rows so
+      // release-holds and checkout always target the real slot.
+      function applyHoldsToCart(response, items) {
+        var holds = (response && response.holds) || [];
+        holds.forEach(function (hold) {
+          var match = (items || []).find(function (item) {
+            return Number(item.facility_id) === Number(hold.facility_id) &&
+              String(item.booking_date) === String(hold.booking_date) &&
+              cartTimeKey(item.start_time) === cartTimeKey(hold.start_time);
+          });
+          if (!match) return;
+          match.slot_id = hold.slot_id;
+          match.facility_name = match.facility_name || hold.facility_name;
+          match.end_time = match.end_time || hold.end_time || match.start_time;
+          match.duration_minutes = match.duration_minutes || hold.duration_minutes || 60;
+          if (!Number(match.price_paise)) match.price_paise = Number(hold.price_paise) || 0;
+        });
+      }
+
+      async function holdCartItems(items) {
+        if (!EZB.session().token) return { skipped: true };
+        var payload = cartHoldPayload(items);
+        if (!payload.length) return { skipped: true };
+        try {
+          var res = await EZB.api('/api/v1/bookings/hold', {
+            method: 'POST',
+            authRedirect: false,
+            body: JSON.stringify({
+              venue_slug: venueCode,
+              customer_phone: cartHoldPhone() || undefined,
+              items: payload,
+            }),
+          });
+          return { ok: true, data: res };
+        } catch (error) {
+          var detail = error && error.detail !== undefined && error.detail !== null
+            ? error.detail
+            : (error && error.message) || 'Could not hold this slot.';
+          return { ok: false, error: typeof detail === 'string' ? detail : 'Could not hold this slot.' };
+        }
+      }
+
+      function releaseCartHoldItems(items) {
+        if (!EZB.session().token) return Promise.resolve();
+        var slotIds = (items || []).map(function (item) {
+          return Number(item && item.slot_id);
+        }).filter(function (slotId) { return slotId > 0; });
+        if (!slotIds.length) return Promise.resolve();
+        return EZB.api('/api/v1/bookings/hold/release', {
+          method: 'POST',
+          authRedirect: false,
+          body: JSON.stringify({ venue_slug: venueCode, slot_ids: slotIds }),
+        }).catch(function () { return null; });
+      }
+
+      async function restoreActiveHolds(prefetchedHolds) {
+        if (!EZB.session().token) return false;
+        var holds = prefetchedHolds || await fetchActiveHolds();
+        if (!holds.length) return false;
+        var restored = 0;
+        holds.forEach(function (hold) {
+          var item = usableHoldItem(hold);
+          if (!item) return;
+          if (!cartItems.some(function (existing) { return cartKey(existing) === cartKey(item); })) {
+            cartItems.push(item);
+            restored += 1;
+          }
+        });
+        if (!restored) return false;
+        if (!cartCategory) cartCategory = cartItems[0].category || '';
+        renderCart();
+        saveCartState();
+        EZB.toast('Restored ' + restored + ' held ' + (restored === 1 ? 'slot' : 'slots') + ' — finish checkout within 5 minutes.', 'success');
+        return true;
+      }
+
+      // Every cart row must own a live backend hold before Proceed can succeed.
+      // A guest fills the cart while logged out (no holds are created), so after
+      // OTP login / page restore this reconciles local rows with active-holds and
+      // calls holdCartItems for whatever is still unheld.
+      var cartHoldSync = null;
+
+      function syncCartHolds(prefetchedHolds) {
+        if (!EZB.session().token) return Promise.resolve(false);
+        if (cartHoldSync) return cartHoldSync;
+        cartHoldSync = (async function () {
+          var holds = prefetchedHolds || await fetchActiveHolds();
+          if (holds.length) await restoreActiveHolds(holds);
+          if (!cartItems.length) return false;
+          var held = Object.create(null);
+          holds.forEach(function (hold) {
+            var item = usableHoldItem(hold);
+            if (!item) return;
+            held[cartKey(item)] = true;
+          });
+          applyHoldsToCart({ holds: holds }, cartItems.filter(function (item) {
+            return !!held[cartKey(item)];
+          }));
+          var unheld = cartItems.filter(function (item) { return !held[cartKey(item)]; });
+          if (unheld.length) {
+            var result = await holdCartItems(unheld);
+            if (result && result.ok === false) {
+              var unheldKeys = Object.create(null);
+              unheld.forEach(function (item) { unheldKeys[cartKey(item)] = true; });
+              cartItems = cartItems.filter(function (item) { return !unheldKeys[cartKey(item)]; });
+              if (!cartItems.length) cartCategory = '';
+              renderCart();
+              saveCartState();
+              renderGrid();
+              updateSelection();
+              EZB.toast(result.error || 'Some slots could not be held. Please pick them again.');
+              return false;
+            }
+            if (result && result.data) applyHoldsToCart(result.data, unheld);
+          }
+          renderCart();
+          saveCartState();
+          return cartItems.length > 0;
+        })().finally(function () {
+          cartHoldSync = null;
+        });
+        return cartHoldSync;
+      }
+
+      function cartItemExpired(item) {
+        return !!item && isPassed(item.booking_date, item.start_time);
+      }
+
+      function pruneExpiredCartItems() {
+        if (!cartItems.length) return false;
+        var before = cartItems.length;
+        cartItems = cartItems.filter(function (item) { return !cartItemExpired(item); });
+        if (cartItems.length === before) return false;
+        if (!cartItems.length) {
+          cartCategory = '';
+          conflictCartKey = '';
+        }
+        saveCartState();
+        renderCart();
+        renderGrid();
+        updateSelection();
+        return true;
+      }
+
+      window.addEventListener('focus', pruneExpiredCartItems);
+      document.addEventListener('visibilitychange', function () {
+        if (!document.hidden) pruneExpiredCartItems();
+      });
+      window.setInterval(pruneExpiredCartItems, 60000);
+
       async function restorePendingBooking() {
         var saved = readStoredJson(pendingStorageKey());
         if (!saved) return false;
@@ -870,9 +1082,9 @@
 
       function showCartToast(message) {
         cartToastMessage.textContent = message;
-        cartToast.classList.remove('hidden');
+        cartToast.classList.remove('hidden'); cartToastView.classList.toggle('hidden', !cartDrawer.classList.contains('hidden'));
         if (cartToastTimer) window.clearTimeout(cartToastTimer);
-        cartToastTimer = window.setTimeout(function () { cartToast.classList.add('hidden'); }, 5000);
+        cartToastTimer = window.setTimeout(function () { cartToast.classList.add('hidden'); }, 1800);
       }
 
       function categorySwitchAllowed(nextCategory) {
@@ -881,6 +1093,7 @@
       }
 
       function clearCartForSwitch() {
+        releaseCartHoldItems(cartItems.slice());
         cartItems = [];
         cartCategory = '';
         selectedByTime = Object.create(null);
@@ -893,35 +1106,48 @@
         renderGrid();
       }
 
-      function removeCartItem(index) {
-        if (!cartItems[index]) return;
+      async function removeCartItem(index) {
+        var removed = cartItems[index];
+        if (!removed) return;
+        if (conflictCartKey === cartKey(removed)) conflictCartKey = '';
         cartItems.splice(index, 1);
         if (!cartItems.length) cartCategory = '';
         renderCart();
         saveCartState();
+        // Release the 5-minute hold instantly so the slot is bookable again.
+        await releaseCartHoldItems([removed]);
         // Re-sync Start Time and the unit picker so the freed slot is
         // immediately bookable again and the Add To Cart state stays accurate.
         renderGrid();
         resumeSelection();
       }
 
+      function cartItemCard(item, index) {
+        var key = cartKey(item);
+        var expired = cartItemExpired(item);
+        var conflict = !!conflictCartKey && key === conflictCartKey;
+        var cardClass = conflict
+          ? 'border-2 border-rose-500 bg-rose-50 ring-2 ring-rose-200'
+          : expired
+            ? 'border border-rose-200 bg-rose-50'
+            : 'border border-slate-200';
+        var badge = conflict
+          ? ' <span class="rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">Just booked</span>'
+          : expired
+            ? ' <span class="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-rose-700">Expired</span>'
+            : '';
+        return '<div data-cart-key="' + EZB.esc(key) + '" class="flex items-center justify-between gap-2 rounded-xl p-3 ' + cardClass + '">' +
+          '<div class="min-w-0"><p class="truncate text-sm font-semibold">' + EZB.esc(item.facility_name) + badge + '</p>' +
+          '<p class="text-xs text-slate-500">' + EZB.esc(item.booking_date) + ' · ' + EZB.timeShort(item.start_time) + ' – ' + EZB.timeShort(item.end_time) + '</p>' +
+          '<p class="text-xs font-bold text-indigo-700">' + (item.price_paise === 0 ? 'Free' : EZB.money(item.price_paise)) + '</p></div>' +
+          '<button type="button" data-remove-cart="' + index + '" class="rounded-lg px-2 py-1 text-xs font-semibold text-rose-600 hover:bg-rose-50">Remove</button></div>';
+      }
+
       function renderCart() {
-        cartItemsEl.innerHTML = cartItems.length ? cartItems.map(function (item, index) {
-          return '<div class="flex items-center justify-between gap-2 rounded-xl border border-slate-200 p-3">' +
-            '<div class="min-w-0"><p class="truncate text-sm font-semibold">' + EZB.esc(item.facility_name) + '</p>' +
-            '<p class="text-xs text-slate-500">' + EZB.esc(item.booking_date) + ' · ' + EZB.timeShort(item.start_time) + ' – ' + EZB.timeShort(item.end_time) + '</p>' +
-            '<p class="text-xs font-bold text-indigo-700">' + (item.price_paise === 0 ? 'Free' : EZB.money(item.price_paise)) + '</p></div>' +
-            '<button type="button" data-remove-cart="' + index + '" class="rounded-lg px-2 py-1 text-xs font-semibold text-rose-600 hover:bg-rose-50">Remove</button></div>';
-        }).join('') : '<p class="rounded-xl border border-dashed border-slate-300 p-5 text-center text-sm text-slate-500">Add units from the time grid. You can mix dates, times and units within one category.</p>';
+        cartItemsEl.innerHTML = cartItems.length ? cartItems.map(cartItemCard).join('') : '<p class="rounded-xl border border-dashed border-slate-300 p-5 text-center text-sm text-slate-500">Add units from the time grid. You can mix dates, times and units within one category.</p>';
         var cartItemsAside = document.getElementById('cart-items-aside');
         if (cartItemsAside) {
-          cartItemsAside.innerHTML = cartItems.length ? cartItems.map(function (item, index) {
-            return '<div class="flex items-center justify-between gap-2 rounded-xl border border-slate-200 p-3">' +
-              '<div class="min-w-0"><p class="truncate text-sm font-semibold">' + EZB.esc(item.facility_name) + '</p>' +
-              '<p class="text-xs text-slate-500">' + EZB.esc(item.booking_date) + ' · ' + EZB.timeShort(item.start_time) + ' – ' + EZB.timeShort(item.end_time) + '</p>' +
-              '<p class="text-xs font-bold text-indigo-700">' + (item.price_paise === 0 ? 'Free' : EZB.money(item.price_paise)) + '</p></div>' +
-              '<button type="button" data-remove-cart="' + index + '" class="rounded-lg px-2 py-1 text-xs font-semibold text-rose-600 hover:bg-rose-50">Remove</button></div>';
-          }).join('') : '';
+          cartItemsAside.innerHTML = cartItems.length ? cartItems.map(cartItemCard).join('') : '';
         }
         var total = cartTotalPaise();
         cartTotalEl.textContent = total === 0 ? 'Free' : EZB.money(total);
@@ -948,7 +1174,7 @@
       function openCart() {
         renderCart();
         presetCartPaymentMethod();
-        cartDrawer.classList.remove('hidden');
+        cartDrawer.classList.remove('hidden'); cartToastView.classList.add('hidden');
       }
 
       function closeCart() { cartDrawer.classList.add('hidden'); }
@@ -962,7 +1188,7 @@
         });
       }
 
-      function addSelectedToCart() {
+      async function addSelectedToCart() {
         if (!activeCategory) { EZB.toast('Choose a category first.'); return false; }
         if (!openTimeSlot) { EZB.toast('Choose a time first.'); return false; }
         if (!selectedItemsForTime(openTimeSlot).length) {
@@ -1002,6 +1228,20 @@
         selectedByTime[openTimeSlot] = picked;
         renderCart();
         saveCartState();
+        var holdResult = await holdCartItems(added);
+        if (holdResult && holdResult.ok === false) {
+          // Don't keep a "cart" item the server refused to hold (e.g. taken by another user).
+          var addedKeys = Object.create(null);
+          added.forEach(function (item) { addedKeys[cartKey(item)] = true; });
+          cartItems = cartItems.filter(function (item) { return !addedKeys[cartKey(item)]; });
+          if (!cartItems.length) cartCategory = '';
+          renderCart();
+          saveCartState();
+          renderGrid();
+          resumeSelection();
+          EZB.toast(holdResult.error || 'Could not hold this slot.');
+          return false;
+        }
         var currentGroup = timeGroups.find(function (group) { return group.key === openTimeSlot; });
         if (!groupHasSelectableSlots(currentGroup)) {
           var nextOpen = nextGroupWithSelectableSlots(openTimeSlot);
@@ -1139,8 +1379,31 @@
         updateCartPaymentHint();
       }
 
+      function flagCartConflict(detail) {
+        var text = String(detail || '');
+        if (!text) return;
+        var match = cartItems.find(function (item) {
+          var start = String(item.start_time || '').slice(0, 5);
+          return text.indexOf(String(item.facility_name || '')) !== -1 &&
+            text.indexOf(String(item.booking_date || '')) !== -1 &&
+            text.indexOf(start) !== -1;
+        });
+        if (!match) return;
+        conflictCartKey = cartKey(match);
+        openCart();
+        renderCart();
+        var card = cartItemsEl.querySelector('[data-cart-key="' + conflictCartKey + '"]');
+        if (card && card.scrollIntoView) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+
       async function checkoutCart() {
         if (!cartItems.length) return;
+        pruneExpiredCartItems();
+        if (!cartItems.length) {
+          EZB.toast('All selected slots have expired. Choose a new time.');
+          return;
+        }
+        if (cartCheckout.dataset.submitting === '1') return;
         if (!EZB.session().token) {
           var waReady = waToken ? await ensureWhatsAppSession() : false;
           if (!waReady) {
@@ -1149,11 +1412,18 @@
             EZB.openAuthModal({
               roleLocked: 'user',
               initialPhone: waPhone || whatsappPhone,
-              onSuccess: function () { renderAuthNav(); renderCart(); checkoutCart(); },
+              onSuccess: function () {
+                renderAuthNav();
+                renderCart();
+                syncCartHolds().then(checkoutCart);
+              },
             });
             return;
           }
         }
+        // Hold every cart row (including rows added as a guest) before Proceed.
+        if (!(await syncCartHolds())) return;
+        if (!cartItems.length) return;
         var name = document.getElementById('cart-customer-name').value.trim();
         var phone = document.getElementById('cart-customer-phone').value.trim();
         if (!name || !phone) { EZB.toast('Enter your name and mobile number.'); return; }
@@ -1162,6 +1432,7 @@
           syncCartPaymentUi();
           return;
         }
+        cartCheckout.dataset.submitting = '1';
         cartCheckout.disabled = true;
         try {
           var result = await EZB.api('/api/v1/public/bookings/cart', {
@@ -1188,6 +1459,7 @@
           waToken = '';
           cartItems = [];
           cartCategory = '';
+          conflictCartKey = '';
           selectedByTime = Object.create(null);
           openTimeSlot = '';
           selectedSlot = null;
@@ -1204,9 +1476,16 @@
           if ((error.status === 401 || error.status === 410) && waLinkPresent) {
             showWhatsAppLinkExpired();
           } else {
-            EZB.toast(error.message);
+            // Show the API's own detail verbatim; never rewrite it.
+            var detail = error && error.detail !== undefined && error.detail !== null
+              ? error.detail
+              : error.message;
+            var text = typeof detail === 'string' ? detail : error.message;
+            if (error.status === 409) flagCartConflict(text);
+            EZB.toast(text);
           }
         } finally {
+          delete cartCheckout.dataset.submitting;
           syncCartPaymentUi();
         }
       }
@@ -1348,7 +1627,7 @@
           authButton.classList.remove('hidden');
           authButton.textContent = 'Login';
           authButton.onclick = function () {
-            EZB.openAuthModal({ roleLocked: 'user', initialPhone: waPhone || whatsappPhone, onSuccess: renderAuthNav });
+            EZB.openAuthModal({ roleLocked: 'user', initialPhone: waPhone || whatsappPhone, onSuccess: afterLogin });
           };
           userNoShowCount = 0;
         }
@@ -1359,6 +1638,13 @@
           // the Logout state and continue as a guest.
           if (!current.token && authButton.textContent === 'Logout') renderAuthNav();
         });
+      }
+
+      // Runs after OTP login: refresh the header and immediately hold any cart
+      // rows that were added while logged out.
+      function afterLogin() {
+        renderAuthNav();
+        return syncCartHolds();
       }
 
       async function ensureWhatsAppSession() {
@@ -1438,7 +1724,7 @@
           initialPhone: phone,
           onSuccess: function () {
             renderAuthNav();
-            addSelectedToCart();
+            syncCartHolds().then(function () { addSelectedToCart(); });
           },
         });
       });
@@ -1644,9 +1930,16 @@
         ].join('');
       }
 
+      function bookingLeadMinutes() {
+        var lead = venue && venue.booking_lead_minutes != null ? Number(venue.booking_lead_minutes) : 0;
+        return isFinite(lead) && lead > 0 ? lead : 0;
+      }
+
       function isPassed(dateIso, timeValue) {
         var stamp = Date.parse(dateIso + 'T' + String(timeValue).slice(0, 5) + '+05:30');
-        return isFinite(stamp) && stamp < Date.now();
+        if (!isFinite(stamp)) return false;
+        // Booking closes at slot start minus the venue lead time, on the IST clock.
+        return Date.now() >= stamp - bookingLeadMinutes() * 60000;
       }
 
       function buildTimeGroups() {
@@ -1660,7 +1953,7 @@
             if (hasLiveFacilities && !liveFacilityIds[String(facility.id)]) return;
             if (facilityFilterId && String(facility.id) !== facilityFilterId) return;
             facility.slots.forEach(function (slot) {
-              if (slot.is_passed && !showPassedSlots.checked) return;
+              if (slot.is_passed) return;
               var key = String(slot.start_time).slice(0, 5);
               if (!groupsByKey[key]) {
                 groupsByKey[key] = {
@@ -1933,6 +2226,9 @@
           if (activeCategory) await applyEarliestDate();
           await loadGrid();
           restoreCartState();
+          // Reconcile local cart rows with live holds and hold anything a guest
+          // added before logging in, so Proceed never sends unheld slots.
+          await syncCartHolds();
           await restorePendingBooking();
         } catch (error) {
           venueHeader.innerHTML = '<h1 class="text-xl font-bold">Venue not found</h1><p class="mt-2 text-sm text-slate-500">' + EZB.esc(error.message) + '</p>';
@@ -2185,38 +2481,91 @@
           return;
         }
         if (!window.confirm('Cancel this unpaid booking and edit your selection?')) return;
+        // Drop this cart's 5-minute holds immediately so the slots free up.
+        await releaseCartHoldItems(cartItems.slice());
+        await releaseCartHoldItems(items);
         var button = document.getElementById('cancel-edit-btn');
         if (button) button.disabled = true;
+        var groupCode = currentBooking.cart_group_code || '';
         var codes = [];
-        if (Array.isArray(currentBooking.booking_codes)) {
-          currentBooking.booking_codes.forEach(function (code) { if (code) codes.push(code); });
+        function addCode(code) {
+          if (!code) return;
+          var normalized = String(code).trim().toUpperCase();
+          if (!normalized || normalized === String(groupCode).trim().toUpperCase()) return;
+          if (codes.indexOf(normalized) < 0) codes.push(normalized);
         }
-        items.forEach(function (item) {
-          if (item.booking_code && codes.indexOf(item.booking_code) < 0) codes.push(item.booking_code);
-        });
-        if (!codes.length && currentBooking.booking_code) codes.push(currentBooking.booking_code);
+        if (Array.isArray(currentBooking.booking_codes)) {
+          currentBooking.booking_codes.forEach(addCode);
+        }
+        items.forEach(function (item) { addCode(item.booking_code); });
+        var phoneInput = document.getElementById('cart-customer-phone');
+        var customerPhone = (currentBooking.customer_phone || (phoneInput ? phoneInput.value.trim() : '') || '').trim();
+        var token = EZB.session().token;
+        if (token && groupCode) {
+          try {
+            var pendingTicket = await EZB.api('/bookings/' + encodeURIComponent(groupCode) + '/ticket');
+            ((pendingTicket && pendingTicket.items) || []).forEach(function (item) { addCode(item.booking_code); });
+          } catch (ticketError) {
+            pendingTicket = null;
+          }
+        }
+        addCode(currentBooking.booking_code);
         if (!codes.length) {
           EZB.toast('Booking code is unavailable. Please reload the page.');
           if (button) button.disabled = false;
           return;
         }
-        var cancelError = null;
-        for (var index = 0; index < codes.length; index += 1) {
-          try {
-            await EZB.api('/bookings/' + encodeURIComponent(codes[index]) + '/cancel', {
-              method: 'POST',
-              body: JSON.stringify({ reason: 'Customer cancelled to edit selection' }),
-            });
-          } catch (error) {
-            cancelError = error;
-            break;
-          }
-        }
-        if (cancelError) {
-          EZB.toast(cancelError.message || 'Could not cancel the pending booking. Please try again.');
+        if (!token) {
+          EZB.toast('Please sign in again to cancel this pending booking.');
           if (button) button.disabled = false;
           return;
         }
+        var cancelledCodes = [];
+        var cancelFailures = [];
+        for (var index = 0; index < codes.length; index += 1) {
+          var code = codes[index];
+          try {
+            var response = await fetch('/bookings/' + encodeURIComponent(code) + '/cancel', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: 'Bearer ' + token,
+              },
+              body: JSON.stringify({
+                reason: 'Customer cancelled to edit selection',
+                booking_code: code,
+                customer_phone: customerPhone || undefined,
+              }),
+            });
+            if (!response.ok) {
+              var errorData = null;
+              try {
+                errorData = await response.json();
+              } catch (parseError) {
+                errorData = null;
+              }
+              var detail = errorData && errorData.detail !== undefined ? errorData.detail : null;
+              if (detail && typeof detail === 'object') detail = JSON.stringify(detail);
+              var message = detail || ('Could not cancel booking (' + response.status + ')');
+              if (response.status === 404 || (response.status === 409 && /already closed/i.test(String(message)))) {
+                cancelledCodes.push(code);
+                continue;
+              }
+              throw new Error(message);
+            }
+            cancelledCodes.push(code);
+          } catch (error) {
+            cancelFailures.push(error.message || ('Could not cancel booking ' + code));
+          }
+        }
+        if (cancelledCodes.length) await loadGrid();
+        if (cancelFailures.length) {
+          EZB.toast(cancelFailures[0] || 'Could not cancel the pending booking. Please try again.');
+          if (button) button.disabled = false;
+          return;
+        }
+        var toastBox = document.getElementById('ezb-toast');
+        if (toastBox) toastBox.innerHTML = '';
         currentBooking = null;
         clearStoredBookingState();
         receiptCard.classList.add('hidden');
@@ -2673,6 +3022,15 @@
       cartToastView.addEventListener('click', function () {
         cartToast.classList.add('hidden');
         openCart();
+      });
+      cartToast.addEventListener('click', function () {
+        cartToast.classList.add('hidden');
+      });
+      document.addEventListener('click', function (event) {
+        var target = event.target;
+        if (!target || !target.closest || !target.closest('#ezb-toast')) return;
+        var toastBox = document.getElementById('ezb-toast');
+        if (toastBox) toastBox.innerHTML = '';
       });
       document.getElementById('cart-toggle').addEventListener('click', openCart);
       document.getElementById('cart-open').addEventListener('click', openCart);
@@ -3159,7 +3517,7 @@
           loadMoreButton.classList.add('hidden');
           document.getElementById('drawer-login').addEventListener('click', function () {
             EZB.openAuthModal({ roleLocked: 'user', initialPhone: waPhone || whatsappPhone, onSuccess: function () {
-              renderAuthNav();
+              afterLogin();
               openDrawer();
             } });
           });
@@ -3200,7 +3558,7 @@
         accountMenu.classList.add('hidden');
         accountMenuButton.setAttribute('aria-expanded', 'false');
         if (!EZB.session().token) {
-          EZB.openAuthModal({ roleLocked: 'user', onSuccess: renderAuthNav });
+          EZB.openAuthModal({ roleLocked: 'user', onSuccess: afterLogin });
           return;
         }
         EZB.openEditNameModal({ onSuccess: renderAuthNav });
