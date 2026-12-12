@@ -6334,8 +6334,15 @@
           if (!document.hidden) refreshPortal({ checkNew: true });
         });
         EZB.startPolling({
-          intervalMs: 15000,
-          refresh: function(){ return refreshPortal({ checkNew: true }); },
+          intervalMs: 8000,
+          refresh: function(){
+            var deskActive = !$('tab-bookings').classList.contains('hidden');
+            var ae = document.activeElement;
+            var typing = !!(ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable));
+            var modalOpen = !!document.querySelector('#quick-action-panel.is-open, #venue-edit-modal:not(.hidden), #sub-pay-modal:not(.hidden)');
+            if (!deskActive || typing || modalOpen) return Promise.resolve();
+            return refreshPortal({ checkNew: true });
+          },
         });
       });
     }

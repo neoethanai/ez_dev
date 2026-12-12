@@ -478,7 +478,7 @@
     if (!box) {
       box = document.createElement('div');
       box.id = 'ezb-toast';
-      box.className = 'fixed bottom-5 right-5 z-[90] w-[min(22rem,calc(100vw-2.5rem))] space-y-2';
+      box.className = 'fixed bottom-4 left-4 right-auto z-[90] w-[min(22rem,calc(100vw-2.5rem))] space-y-2';
       document.body.appendChild(box);
     }
     var item = document.createElement('div');
@@ -515,8 +515,11 @@
     var overlays = document.querySelectorAll('[role="dialog"], [data-modal], div.fixed.inset-0');
     for (var i = 0; i < overlays.length; i += 1) {
       var overlay = overlays[i];
+      if (overlay.classList.contains('hidden')) continue;
+      if (overlay.getAttribute('aria-hidden') === 'true') continue;
       var style = window.getComputedStyle(overlay);
       if (style.display === 'none' || style.visibility === 'hidden') continue;
+      if (style.pointerEvents === 'none' || style.opacity === '0') continue;
       var rect = overlay.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) return true;
     }
