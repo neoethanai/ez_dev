@@ -83,7 +83,7 @@ class PricingGstFieldsMixin(BaseModel):
         if not self.supplier_state_code and self.supplier_gstin:
             self.supplier_state_code = self.supplier_gstin[:2]
         if not self.supplier_state_code:
-            self.supplier_state_code = "27"
+            self.supplier_state_code = "24"
         return self
 
 
@@ -106,7 +106,7 @@ class PricingPlanOut(PricingGstFieldsMixin):
     @field_validator("supplier_state_code", mode="before")
     @classmethod
     def _default_state_code(cls, value: object) -> object:
-        return value or "27"
+        return value or "24"
 
 
 class PricingPlanCreate(PricingGstFieldsMixin):

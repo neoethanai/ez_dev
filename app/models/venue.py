@@ -229,7 +229,7 @@ class PlatformPricingPlan(Base):
     supplier_gstin: Mapped[str | None] = mapped_column(String(15), nullable=True)
     supplier_address: Mapped[str | None] = mapped_column(String(500), nullable=True)
     supplier_state_code: Mapped[str] = mapped_column(
-        String(2), default="27", server_default="27", nullable=False
+        String(2), default="24", server_default="24", nullable=False
     )
     sac_code: Mapped[str] = mapped_column(
         String(20), default="998315", server_default="998315", nullable=False

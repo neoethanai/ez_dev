@@ -108,8 +108,9 @@ def calculate_tax(
     else:
         tax_paise = _paise(Decimal(taxable) * rate / Decimal("100"))
 
-    supplier_state = _state_code(plan.supplier_state_code, "00")
-    recipient_state = _state_code(recipient_state_code, supplier_state)
+    supplier_state = _state_code(plan.supplier_state_code, "24")
+    # No place-of-supply state/GSTIN means the supply is treated as inter-state.
+    recipient_state = _state_code(recipient_state_code, "00")
     if supplier_state == recipient_state:
         half_rate = (rate / Decimal("2")).quantize(Decimal("0.01"))
         sgst = tax_paise // 2
