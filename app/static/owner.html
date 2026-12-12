@@ -370,6 +370,9 @@
           <option value="oldest">Oldest First</option>
           <option value="slot_time">Slot Time ↑</option>
         </select>
+        <select id="booking-category" aria-label="Filter by category" class="shrink-0 rounded-full border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600">
+          <option value="">All Categories</option>
+        </select>
         <button id="more-filters-btn" type="button" aria-expanded="false" aria-controls="more-filters" class="shrink-0 rounded-full border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600">More Filters ▾</button>
       </div>
       <div id="more-filters" class="hidden space-y-2 rounded-xl border border-slate-200 bg-white p-3">
@@ -1139,7 +1142,7 @@
 
   <script>
   (function () {
-    var state = { venues: [], facilities: [], presets: [], selectedFacilityId: null, slotCategoryKey: '', slotAllCategory: false, bookings: [], bookingOffset: 0, bookingFilter: 'today', needsActionOnly: false, bookingSearch: '', bookingFacilityId: '', bookingStatusFilter: 'all', bookingSort: 'newest', bookingTotal: 0, bookingsRequestSeq: 0, ledgerStartDate: '', ledgerEndDate: '', slotModal: null, isStaff: false, staffRole: null, pricingInfo: null, staffByVenue: {}, extraFacilityFeePaise: null, gstEnabled: false, gstRatePercent: 0, gstInclusive: false, assistedSetupFeePaise: null, assistedSetupFeeInr: null, supportWhatsappNumber: '', platformNotice: '', followupVenueId: null, followups: null, seenBookingIds: Object.create(null), syncInFlight: false, quotaError: null, scheduleAlerts: [], scheduleAlertsHidden: false, scheduleAlertsShowAll: false, scheduleOverview: null, scheduleHistoryLogs: [], scheduleHistoryShowAll: false, scheduleHistoryFilter: 'all', quotaUnlockOrder: null, supportTickets: [], selectedVenueId: null, activeVenueCategory: '', quickSlotIds: [], quickShowPast: false, showPastSlots: false, scheduleView: 'list', matrixSlots: [], matrixBookings: [], dailyRows: [], subscription: null, invoices: [] };
+    var state = { venues: [], facilities: [], presets: [], selectedFacilityId: null, slotCategoryKey: '', slotAllCategory: false, bookings: [], bookingOffset: 0, bookingFilter: 'today', needsActionOnly: false, bookingSearch: '', bookingFacilityId: '', bookingStatusFilter: 'all', bookingSort: 'newest', bookingCategory: '', bookingTotal: 0, bookingsRequestSeq: 0, ledgerStartDate: '', ledgerEndDate: '', slotModal: null, isStaff: false, staffRole: null, pricingInfo: null, staffByVenue: {}, extraFacilityFeePaise: null, gstEnabled: false, gstRatePercent: 0, gstInclusive: false, assistedSetupFeePaise: null, assistedSetupFeeInr: null, supportWhatsappNumber: '', platformNotice: '', followupVenueId: null, followups: null, seenBookingIds: Object.create(null), syncInFlight: false, quotaError: null, scheduleAlerts: [], scheduleAlertsHidden: false, scheduleAlertsShowAll: false, scheduleOverview: null, scheduleHistoryLogs: [], scheduleHistoryShowAll: false, scheduleHistoryFilter: 'all', quotaUnlockOrder: null, supportTickets: [], selectedVenueId: null, activeVenueCategory: '', quickSlotIds: [], quickShowPast: false, showPastSlots: false, scheduleView: 'list', matrixSlots: [], matrixBookings: [], dailyRows: [], subscription: null, invoices: [] };
     var NOTICE_DISMISS_KEY = 'ezzibook_platform_notice_dismissed';
     var QUOTA_UTR_PATTERN = /^[A-Za-z0-9]{12,35}$/;
     // Keep this identical to WALK_IN_ROUTE in app/routers/owner.py (plus the router prefix).
@@ -2521,7 +2524,9 @@
           '</span>';
         }
       }
+      var categoryLabel = String(b.facility_category || '').trim() || bookingCategoryLabel(b);
       var timeLine = EZB.timeShort(b.start_time) + ' – ' + EZB.timeShort(b.end_time) + ' · ' +
+        (categoryLabel ? categoryLabel + ' · ' : '') +
         (b.facility_name || ('Facility #' + b.facility_id));
       var primaryAction = '';
       if (claimed) {
@@ -2682,7 +2687,7 @@
 
     // Server-paged list (20 per page): every loaded row stays visible.
     function renderOwnerBookings() {
-      var filtered = deskSortedRows(deskVisibleBookings(visibleBookings()));
+      var filtered = deskSortedRows(deskCategoryBookings(deskVisibleBookings(visibleBookings())));
       var serverTotal = Number(state.bookingTotal) || 0;
       var total = Math.max(serverTotal, filtered.length);
       $('owner-bookings').innerHTML = filtered.length
@@ -2717,6 +2722,7 @@
         state.bookingTotal = res.total;
         state.bookings = state.bookings.concat(items);
         state.bookingOffset = state.bookings.length;
+        renderBookingCategoryFilter();
         var fresh = observeBookings(items, !!(opts.checkNew && reset));
         if (fresh.length) announceNewBookings(fresh);
         $('sum-online').textContent = money(res.summary.online_paid_total || 0);
@@ -2780,6 +2786,9 @@
     });
     $('booking-facility').addEventListener('change', function(){ state.bookingFacilityId = $('booking-facility').value; loadBookings(true); });
     $('booking-sort').addEventListener('change', function(){ state.bookingSort = $('booking-sort').value; loadBookings(true); });
+    // Category narrows the already-loaded desk rows, so all four tabs filter
+    // instantly and the 8s auto-refresh keeps the same selection.
+    $('booking-category').addEventListener('change', function(){ state.bookingCategory = $('booking-category').value; renderOwnerBookings(); });
     $('booking-search-btn').addEventListener('click', function(){ state.bookingSearch = $('booking-search').value.trim(); loadBookings(true); });
     $('bookings-load-more').addEventListener('click', function(){ loadBookings(false); });
 
@@ -3376,6 +3385,51 @@
       }).join('');
       sel.value = current && state.facilities.some(function(f){ return String(f.id) === String(current); }) ? String(current) : '';
       state.bookingFacilityId = sel.value;
+      renderBookingCategoryFilter();
+    }
+
+    /* Category filter is client-side so every desk tab (Today / Needs Action /
+     * Upcoming / All) narrows without a refetch and survives the 8s refresh. */
+    function bookingCategoryLabel(b) {
+      var value = String((b && b.facility_category) || '').trim();
+      if (value) return value;
+      var facility = state.facilities.find(function(f){ return String(f.id) === String(b && b.facility_id); });
+      return facility ? String(facility.category || facility.sport_or_category || '').trim() : '';
+    }
+
+    function deskCategoryBookings(rows) {
+      var want = String(state.bookingCategory || '').trim().toLocaleLowerCase();
+      if (!want) return rows;
+      return rows.filter(function(b){ return bookingCategoryLabel(b).toLocaleLowerCase() === want; });
+    }
+
+    function renderBookingCategoryFilter() {
+      var sel = $('booking-category');
+      if (!sel) return;
+      var seen = Object.create(null);
+      var options = [];
+      function add(value) {
+        var label = String(value || '').trim();
+        if (!label) return;
+        var key = label.toLocaleLowerCase();
+        if (seen[key]) return;
+        seen[key] = true;
+        options.push(label);
+      }
+      state.facilities.forEach(function(f){ add(f.category || f.sport_or_category); });
+      state.bookings.forEach(function(b){ add(bookingCategoryLabel(b)); });
+      options.sort(function(a, b){ return a.localeCompare(b); });
+      // Only rewrite when the set changed, so an open dropdown never resets mid-refresh.
+      var signature = options.join('\u0001');
+      if (sel.dataset.options === signature) return;
+      sel.dataset.options = signature;
+      sel.innerHTML = '<option value="">All Categories</option>' + options.map(function(label){
+        return '<option value="' + esc(label) + '">' + esc(label) + '</option>';
+      }).join('');
+      var current = String(state.bookingCategory || '').trim();
+      var match = current ? options.find(function(label){ return label.toLocaleLowerCase() === current.toLocaleLowerCase(); }) : '';
+      sel.value = match || '';
+      state.bookingCategory = sel.value;
     }
 
     function facilityVenueName(f) {

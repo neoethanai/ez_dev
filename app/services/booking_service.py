@@ -3391,6 +3391,7 @@ def _owner_booking_out(row: tuple[Booking, Slot, Facility, Venue, User]) -> Owne
         slot_id=booking.slot_id,
         facility_id=booking.facility_id,
         facility_name=facility.name,
+        facility_category=getattr(facility, "category", None) or facility.sport_or_category,
         venue_id=booking.venue_id,
         venue_name=venue.name,
         customer_name=getattr(booking, "customer_name", None) or user.full_name or user.phone,

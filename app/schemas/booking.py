@@ -215,6 +215,7 @@ class OwnerBookingOut(BaseModel):
     slot_id: int
     facility_id: int
     facility_name: str | None = None
+    facility_category: str | None = None
     venue_id: int
     venue_name: str | None = None
     customer_name: str | None = None
