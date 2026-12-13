@@ -54,6 +54,7 @@ class AdminVenueOut(BaseModel):
     owner_name: str | None
     is_paid_active: bool
     is_verified: bool = False
+    allow_manual_upi: bool = False
     suspension_reason: str | None
     facility_count: int
     # One-glance verification details supplied by the owner in /owner.

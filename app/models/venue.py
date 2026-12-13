@@ -66,6 +66,10 @@ class Venue(Base):
     gateway_secret_key: Mapped[str | None] = mapped_column(String(200), nullable=True)
     upi_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
     upi_payee_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    # Admin-controlled switch: direct UPI / manual UTR checkout is opt-in only.
+    allow_manual_upi: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
     payment_mode: Mapped[str] = mapped_column(
         String(20), default="BOTH", server_default="BOTH", nullable=False
     )
@@ -92,6 +96,10 @@ class Venue(Base):
     # 0 means unlimited. Only free bookings from /book are counted.
     max_free_bookings_per_day: Mapped[int] = mapped_column(
         Integer, default=1, server_default="1", nullable=False
+    )
+    # Automatically keep future slots generated this many days ahead; 0 disables.
+    auto_extend_days: Mapped[int] = mapped_column(
+        Integer, default=14, server_default="14", nullable=False
     )
     followup_recall_days: Mapped[int] = mapped_column(
         Integer, default=15, server_default="15", nullable=False

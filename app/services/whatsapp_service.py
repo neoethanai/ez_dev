@@ -1,9 +1,11 @@
+import concurrent.futures.thread as _futures_thread
 import hashlib
 import logging
 import os
 import re
 import secrets
 import sys
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from time import monotonic
@@ -26,6 +28,38 @@ from app.models.whatsapp_link import WhatsAppLinkUse
 from app.services import availability_service
 
 logger = logging.getLogger(__name__)
+
+
+class _DaemonThreadPoolExecutor(ThreadPoolExecutor):
+    """ThreadPoolExecutor whose worker threads never delay interpreter exit."""
+
+    def _adjust_thread_count(self) -> None:
+        if self._idle_semaphore.acquire(timeout=0):
+            return
+        num_threads = len(self._threads)
+        if num_threads >= self._max_workers:
+            return
+        worker = _futures_thread.threading.Thread(
+            name=f"{self._thread_name_prefix or self}_{num_threads}",
+            target=_futures_thread._worker,
+            args=(
+                _futures_thread.weakref.ref(
+                    self, lambda _, q=self._work_queue: q.put(None)
+                ),
+                self._work_queue,
+                self._initializer,
+                self._initargs,
+            ),
+            daemon=True,
+        )
+        worker.start()
+        self._threads.add(worker)
+        _futures_thread._threads_queues[worker] = self._work_queue
+
+
+# Meta HTTP calls run off the request thread so a slow Graph API never blocks a
+# booking request. Four daemon workers absorb bursts; callers wait at most 5s.
+_CLOUD_API_EXECUTOR = _DaemonThreadPoolExecutor(max_workers=4, thread_name_prefix="wa-cloud")
 
 INVALID_VENUE_REPLY = (
     "We couldn't find that Venue Code—please check the code on the venue's QR "
@@ -152,6 +186,23 @@ def _is_test_mode() -> bool:
 
 
 def _send_cloud_api_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Dispatch a Meta Cloud API payload on the daemon worker pool.
+
+    Booking and OTP flows only wait up to 5 seconds; a stalled Graph API call
+    returns a timeout marker instead of extending the customer's request.
+    """
+    future = _CLOUD_API_EXECUTOR.submit(_post_cloud_api_payload, payload)
+    try:
+        return future.result(timeout=5.0)
+    except FuturesTimeoutError:
+        logger.warning("WhatsApp Cloud API timed out after 5s; payload discarded")
+        return {"status": "timeout"}
+    except Exception as exc:  # delivery failures must never break booking/OTP
+        logger.warning("WhatsApp Cloud API worker failed: %s", exc)
+        return {"status": "error", "error": str(exc)}
+
+
+def _post_cloud_api_payload(payload: dict[str, Any]) -> dict[str, Any]:
     """Send a payload to the Meta Cloud API, or just log it in offline/test mode."""
     test_mode = _is_test_mode()
     if test_mode or not settings.WHATSAPP_ACCESS_TOKEN or not settings.WHATSAPP_PHONE_NUMBER_ID:

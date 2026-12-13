@@ -1,6 +1,6 @@
 from datetime import date, datetime, time
 
-from sqlalchemy import Date, DateTime, ForeignKey, Integer, String, Time, UniqueConstraint
+from sqlalchemy import Date, DateTime, ForeignKey, Index, Integer, String, Time, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -11,6 +11,7 @@ class Slot(Base):
     __tablename__ = "slots"
     __table_args__ = (
         UniqueConstraint("facility_id", "slot_date", "start_time", name="uq_facility_slot_time"),
+        Index("ix_slots_facility_date_status", "facility_id", "slot_date", "status"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)

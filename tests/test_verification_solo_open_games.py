@@ -92,6 +92,7 @@ def _create_slot_at(
 
 def test_gstin_checksum_validator_and_maps_proximity() -> None:
     assert is_valid_gstin("27AAPFU0939F1ZV") is True
+    assert is_valid_gstin("27AAACT2727Q1ZW") is True
     assert is_valid_gstin("27AAPFU0939F1ZW") is False
     assert is_valid_gstin("27AAPFU0939F1Z") is False
 

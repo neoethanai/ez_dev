@@ -184,18 +184,15 @@ DIRECT_PAYMENT_FIELDS: tuple[str, ...] = (
     "gateway_secret_key",
 )
 
-# Bait-and-switch guardrail: editing any identity/payment field on an already
-# verified venue must force a fresh verification pass.
+# Bait-and-switch guardrail: editing a venue's identity/registration fields on
+# an already verified venue forces a fresh verification pass. Payment
+# credentials are re-tested in _apply_verification_details without dropping an
+# existing admin verification when GSTIN/Udyam is optional or blank.
 VERIFICATION_SENSITIVE_FIELDS: frozenset[str] = frozenset(
     {
         "name",
         "city",
         "business_reg_no",
-        "payment_gateway",
-        "razorpay_key_id",
-        "razorpay_key_secret",
-        "gateway_merchant_id",
-        "gateway_secret_key",
     }
 )
 
@@ -380,11 +377,13 @@ def is_valid_gstin(value: str | None) -> bool:
     state_code = int(cleaned[:2])
     if state_code < _GSTIN_MIN_STATE_CODE or state_code > _GSTIN_MAX_STATE_CODE:
         return False
-    # Official Mod-36 check digit on the 15th character: weights alternate
-    # 2, 1, 2, 1, … from the left across the first 14 characters.
+    # Official GSTN Mod-36 check digit on the 15th character: weights
+    # alternate 1, 2, 1, 2, … from the left across the first 14 characters,
+    # folding each product's quotient and remainder back into the total.
     total = 0
     for position, char in enumerate(cleaned[:-1]):
-        total += _gstin_char_value(char) * (2 if position % 2 == 0 else 1)
+        product = _gstin_char_value(char) * (1 if position % 2 == 0 else 2)
+        total += (product // 36) + (product % 36)
     expected = (36 - total % 36) % 36
     expected_char = str(expected) if expected < 10 else chr(ord("A") + expected - 10)
     return cleaned[-1] == expected_char
@@ -629,6 +628,9 @@ _GENERIC_BUSINESS_WORDS = frozenset(
 DUPLICATE_BUSINESS_REG_DETAIL = (
     "This GSTIN/Udyam is already registered under another owner account on EzziBook."
 )
+DUPLICATE_GATEWAY_MERCHANT_DETAIL = (
+    "This payment gateway merchant ID is already linked to another EzziBook owner account."
+)
 TRADE_NAME_MISMATCH_DETAIL = (
     "The registered business name does not match your venue, UPI payee, or account name."
 )
@@ -702,7 +704,32 @@ def _apply_verification_details(db: Session, venue: Venue, owner: User) -> None:
     Gate 1A validates the GSTIN/Udyam locally for free; Gate 2 tests the live
     gateway keys with a ₹1 order (₹0 charged); Gate 1B queries the optional paid
     KYC endpoint at most 3 times. An existing verification is never cleared here.
+
+    Self-verification deliberately does NOT grant ``is_verified``: live gateway
+    keys unlock direct QR/link bookings immediately, while public directory
+    discovery stays behind a quick Admin approval (``/admin`` verify action).
     """
+    # Anti-impersonation: a live merchant ID may be reused across one owner's
+    # branches, but never across two different owner accounts.
+    for key_field in ("razorpay_key_id", "gateway_merchant_id"):
+        value = _clean_optional(getattr(venue, key_field, None))
+        if not value:
+            continue
+        column = getattr(Venue, key_field)
+        held_elsewhere = db.execute(
+            select(Venue.id)
+            .where(
+                func.upper(func.trim(column)) == value.upper(),
+                Venue.owner_id != owner.id,
+            )
+            .limit(1)
+        ).first()
+        if held_elsewhere is not None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=DUPLICATE_GATEWAY_MERCHANT_DETAIL,
+            )
+
     # Free-slot-only venues (free consultation / pay-at-clinic) never move online
     # money, so GSTIN/Udyam and live gateway keys are irrelevant — auto-verify them.
     if _venue_has_active_facilities(db, venue.id) and not _venue_has_paid_facilities(
@@ -713,6 +740,8 @@ def _apply_verification_details(db: Session, venue: Venue, owner: User) -> None:
 
     reg_no = _clean_optional(getattr(venue, "business_reg_no", None))
     if not reg_no:
+        # GSTIN/Udyam is optional: gateway keys and the venue UPI ID can still
+        # be saved without forcing a registration number.
         return
 
     # Gate 1A — free local format/checksum validation before any network call.
@@ -772,7 +801,9 @@ def _apply_verification_details(db: Session, venue: Venue, owner: User) -> None:
             )
         venue.verified_trade_name = trade_name
 
-    venue.is_verified = True
+    # Live keys (and optional KYC) are confirmed, but ``is_verified`` stays admin
+    # controlled so public directory listing still gets a quick Admin spot-check.
+    # Direct QR/link bookings already work without it.
 
 
 def _validate_payout_settings(payout_mode: str, owner_upi_id: str | None) -> None:

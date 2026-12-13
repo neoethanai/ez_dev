@@ -520,6 +520,7 @@
           '  <div class="flex flex-wrap items-center justify-end gap-1.5">',
           '    <span class="rounded-full px-1.5 py-0.5 text-[10px] font-medium ' + (venue.is_verified ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700') + '">' + (venue.is_verified ? 'Verified' : 'Frozen / Unverified') + '</span>',
           '    <button type="button" data-verify="' + venue.id + '" data-verified="' + (venue.is_verified ? 'true' : 'false') + '" class="rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-medium text-indigo-600 hover:bg-indigo-50">' + (venue.is_verified ? 'Freeze' : 'Verify / Unlock') + '</button>',
+          '    <button type="button" data-manual-upi="' + venue.id + '" data-manual-upi-enabled="' + (venue.allow_manual_upi ? 'true' : 'false') + '" class="rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50">' + (venue.allow_manual_upi ? 'Disable Manual UPI' : 'Enable Manual UPI') + '</button>',
           (canApprove ? '<button type="button" data-approve="' + venue.id + '" class="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-700">Approve</button>' : ''),
           (venue.is_paid_active || isSuspended
             ? toggleButton('venue', venue.id, venue.is_paid_active, 'venue ' + venue.name)
@@ -904,6 +905,21 @@
               method: 'POST',
             });
             EZB.toast(nextVerified ? 'Venue verified.' : 'Venue frozen / unverified.', 'success');
+            await loadOverview();
+          } catch (error) {
+            EZB.toast(error.message);
+          }
+          return;
+        }
+        var manualUpiButton = event.target.closest('[data-manual-upi]');
+        if (manualUpiButton) {
+          var manualUpiVenueId = manualUpiButton.getAttribute('data-manual-upi');
+          var nextManualUpi = manualUpiButton.getAttribute('data-manual-upi-enabled') !== 'true';
+          try {
+            await EZB.api(`/admin/venues/${manualUpiVenueId}/manual-upi`, {
+              method: 'POST',
+            });
+            EZB.toast(nextManualUpi ? 'Manual UPI enabled.' : 'Manual UPI disabled.', 'success');
             await loadOverview();
           } catch (error) {
             EZB.toast(error.message);

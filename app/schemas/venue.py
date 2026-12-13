@@ -116,6 +116,7 @@ class VenueCreate(BaseModel):
     gateway_secret_key: str | None = Field(default=None, max_length=200)
     cancellation_cutoff_hours: int = Field(default=12, ge=-1, le=168)
     max_free_bookings_per_day: int = Field(default=1, ge=0, le=50)
+    auto_extend_days: int = Field(default=14, ge=0, le=90)
 
     @field_validator("google_maps_url")
     def validate_maps_url(cls, value: str | None) -> str | None:
@@ -171,6 +172,7 @@ class VenueUpdate(BaseModel):
     gateway_secret_key: str | None = Field(default=None, max_length=200)
     cancellation_cutoff_hours: int | None = Field(default=None, ge=-1, le=168)
     max_free_bookings_per_day: int | None = Field(default=None, ge=0, le=50)
+    auto_extend_days: int | None = Field(default=None, ge=0, le=90)
 
     @field_validator("google_maps_url")
     def validate_maps_url(cls, value: str | None) -> str | None:
@@ -225,11 +227,13 @@ class VenueOut(BaseModel):
     has_gateway_secret: bool = False
     upi_id: str | None = None
     upi_payee_name: str | None = None
+    allow_manual_upi: bool = False
     payment_mode: str = "BOTH"
     pass_style: str = "standard"
     owner_cancellation_count: int = 0
     cancellation_cutoff_hours: int = 12
     max_free_bookings_per_day: int = 1
+    auto_extend_days: int = 14
 
 
 class VenuePaymentSettingsUpdate(BaseModel):

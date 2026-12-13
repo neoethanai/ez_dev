@@ -395,6 +395,8 @@ def build_qr_payload(booking_code: str) -> str:
 
 def build_owner_upi_link(venue: Venue, amount_paise: int, booking_code: str) -> str | None:
     """Return a zero-fee direct-to-owner UPI deep link when the venue uses UPI mode."""
+    if not (getattr(venue, "allow_manual_upi", False) and getattr(venue, "is_verified", False)):
+        return None
     if venue.payout_mode != PAYOUT_MODE_OWNER_UPI or not venue.owner_upi_id:
         return None
     amount_rupees = f"{amount_paise / 100:.2f}"
@@ -422,6 +424,10 @@ def public_payment_options(
     has_razorpay = bool(
         (venue.razorpay_key_id or "").strip() and (venue.razorpay_key_secret or "").strip()
     )
+    # Direct UPI / manual UTR checkout is opt-in and requires admin verification.
+    allow_manual_upi = bool(
+        getattr(venue, "allow_manual_upi", False) and getattr(venue, "is_verified", False)
+    )
     modes = (
         {getattr(item, "payment_mode", "BOTH") or "BOTH" for item in facilities}
         if facilities
@@ -430,8 +436,10 @@ def public_payment_options(
     return {
         "has_razorpay": has_razorpay,
         "razorpay_key_id": venue.razorpay_key_id if has_razorpay else None,
-        "upi_id": (venue.upi_id or "").strip() or None,
-        "upi_payee_name": (venue.upi_payee_name or "").strip() or None,
+        "upi_id": ((venue.upi_id or "").strip() or None) if allow_manual_upi else None,
+        "upi_payee_name": ((venue.upi_payee_name or "").strip() or None)
+        if allow_manual_upi
+        else None,
         "allow_pay_at_venue": bool(modes & {"BOTH", "PAY_AT_VENUE"}),
     }
 

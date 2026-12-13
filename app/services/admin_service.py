@@ -342,6 +342,33 @@ def unverify_venue(db: Session, admin: User, venue_id: int) -> ModerationOut:
     )
 
 
+def toggle_manual_upi(db: Session, admin: User, venue_id: int) -> ModerationOut:
+    """Flip the admin-only switch that unlocks direct UPI / manual UTR checkout."""
+    _require_admin(admin, "Only admins can manage manual UPI")
+    venue = db.get(Venue, venue_id)
+    if venue is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Venue not found")
+
+    enabled = not bool(getattr(venue, "allow_manual_upi", False))
+    venue.allow_manual_upi = enabled
+    db.add(venue)
+    reason = "Manual UPI enabled by admin" if enabled else "Manual UPI disabled by admin"
+    _record_admin_action(
+        db, admin, "venue", venue.id, "allow_manual_upi" if enabled else "deny_manual_upi", reason
+    )
+    db.commit()
+    return ModerationOut(
+        target_type="venue",
+        target_id=venue.id,
+        action="allow_manual_upi" if enabled else "deny_manual_upi",
+        reason=reason,
+        is_active=venue.is_paid_active,
+        is_paid_active=venue.is_paid_active,
+        upcoming_confirmed_bookings_count=0,
+        message=reason,
+    )
+
+
 def set_facility_status(
     db: Session,
     admin: User,
@@ -481,6 +508,7 @@ def get_moderation_overview(
                     owner_name=owner_names.get(venue.owner_id),
                     is_paid_active=venue.is_paid_active,
                     is_verified=bool(getattr(venue, "is_verified", False)),
+                    allow_manual_upi=bool(getattr(venue, "allow_manual_upi", False)),
                     suspension_reason=venue.suspension_reason,
                     facility_count=int(facility_counts.get(venue.id, 0)),
                     about_text=getattr(venue, "about_text", None),

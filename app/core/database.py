@@ -16,7 +16,13 @@ ACTIVE_BOOKING_SLOT_PREDICATE = (
     "upper(status) NOT IN ('CANCELLED', 'NO_SHOW', 'EXPIRED')"
 )
 
-engine = create_engine(settings.DATABASE_URL, pool_pre_ping=True)
+_engine_options: dict[str, Any] = {"pool_pre_ping": True}
+# SQLite (local/dev) does not support QueuePool tuning; PostgreSQL gets a larger
+# pool so concurrent owner/customer requests do not queue on a single connection.
+if not str(settings.DATABASE_URL).startswith("sqlite"):
+    _engine_options.update(pool_size=20, max_overflow=30, pool_recycle=1800)
+
+engine = create_engine(settings.DATABASE_URL, **_engine_options)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 Base = declarative_base()
@@ -147,6 +153,7 @@ def _ensure_onboarding_columns(bind: Engine) -> None:
         "ALTER TABLE bookings ADD COLUMN IF NOT EXISTS cart_group_code VARCHAR(24)",
         "ALTER TABLE venues ADD COLUMN IF NOT EXISTS cancellation_cutoff_hours INTEGER DEFAULT 12",
         "ALTER TABLE venues ADD COLUMN IF NOT EXISTS max_free_bookings_per_day INTEGER DEFAULT 1",
+        "ALTER TABLE venues ADD COLUMN IF NOT EXISTS auto_extend_days INTEGER NOT NULL DEFAULT 14",
         "UPDATE venues SET cancellation_cutoff_hours = 12 WHERE cancellation_cutoff_hours IS NULL",
         "UPDATE venues SET max_free_bookings_per_day = 1 WHERE max_free_bookings_per_day IS NULL",
     )
@@ -228,6 +235,7 @@ def _ensure_direct_payment_columns(bind: Engine) -> None:
         "ALTER TABLE venues ADD COLUMN IF NOT EXISTS razorpay_key_secret VARCHAR(200)",
         "ALTER TABLE venues ADD COLUMN IF NOT EXISTS upi_id VARCHAR(100)",
         "ALTER TABLE venues ADD COLUMN IF NOT EXISTS upi_payee_name VARCHAR(100)",
+        "ALTER TABLE venues ADD COLUMN IF NOT EXISTS allow_manual_upi BOOLEAN NOT NULL DEFAULT FALSE",
         "ALTER TABLE venues ADD COLUMN IF NOT EXISTS payment_mode VARCHAR(20) DEFAULT 'BOTH'",
     )
     with bind.begin() as connection:

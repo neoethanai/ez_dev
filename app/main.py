@@ -2,15 +2,22 @@
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
 
 import app.core.database as database
 import app.models  # noqa: F401
 from app.core.config import uploads_root
+from app.models.slot import Slot
+from app.models.user import User
+from app.models.venue import Facility, Venue
 from app.routers.admin import router as admin_router
 from app.routers.auth import router as auth_router
 from app.routers.bookings import router as bookings_router
@@ -21,12 +28,14 @@ from app.routers.slots import router as slots_router
 from app.routers.venues import api_v1_router as venues_api_v1_router
 from app.routers.venues import router as venues_router
 from app.routers.webhooks import router as webhooks_router
+from app.schemas.slot import SlotGenerateRequest
 from app.services import (
     admin_service,
     auth_service,
     booking_service,
     pricing_service,
     reminder_service,
+    slot_service,
     subscription_service,
 )
 
@@ -48,6 +57,79 @@ def no_store_html(path: Path) -> FileResponse:
 
 logger = logging.getLogger(__name__)
 
+IST = ZoneInfo("Asia/Kolkata")
+_LAST_AUTO_EXTEND: datetime | None = None
+
+
+def _auto_extend_venue_slots(db: Session) -> None:
+    """Top up future slots for active facilities using their latest template."""
+    today = datetime.now(IST).date()
+    venues = db.execute(
+        select(Venue).where(Venue.auto_extend_days > 0, Venue.is_paid_active.is_(True))
+    ).scalars().all()
+    for venue in venues:
+        horizon = today + timedelta(days=venue.auto_extend_days)
+        owner = db.get(User, venue.owner_id)
+        if owner is None:
+            continue
+        facilities = db.execute(
+            select(Facility).where(
+                Facility.venue_id == venue.id, Facility.is_active.is_(True)
+            )
+        ).scalars().all()
+        for facility in facilities:
+            latest_date = db.execute(
+                select(func.max(Slot.slot_date)).where(
+                    Slot.facility_id == facility.id,
+                    func.lower(Slot.status) == "available",
+                )
+            ).scalar()
+            if latest_date is None:
+                continue
+            coverage_end = db.execute(
+                select(func.max(Slot.slot_date)).where(Slot.facility_id == facility.id)
+            ).scalar()
+            if coverage_end is not None and coverage_end >= horizon:
+                continue
+            open_time, close_time = db.execute(
+                select(func.min(Slot.start_time), func.max(Slot.end_time)).where(
+                    Slot.facility_id == facility.id,
+                    Slot.slot_date == latest_date,
+                    func.lower(Slot.status) != "blocked",
+                )
+            ).one()
+            if open_time is None or close_time is None:
+                continue
+            start_date = max(today, (coverage_end or today) + timedelta(days=1))
+            if start_date > horizon:
+                continue
+            try:
+                slot_service.generate_slots(
+                    db,
+                    owner,
+                    facility.id,
+                    SlotGenerateRequest(
+                        start_date=start_date,
+                        end_date=horizon,
+                        open_time=open_time,
+                        close_time=close_time,
+                    ),
+                )
+            except Exception:
+                logger.exception("Auto-extend failed for facility %s", facility.id)
+                db.rollback()
+
+
+def _run_auto_extend_cycle() -> None:
+    """Run the slot top-up at most once per hour."""
+    global _LAST_AUTO_EXTEND
+    now = datetime.now(IST)
+    if _LAST_AUTO_EXTEND is not None and now - _LAST_AUTO_EXTEND < timedelta(hours=1):
+        return
+    with database.SessionLocal() as db:
+        _auto_extend_venue_slots(db)
+    _LAST_AUTO_EXTEND = now
+
 
 def _run_reminder_cycle() -> None:
     """Run one reminder sweep inside its own DB session."""
@@ -65,6 +147,10 @@ async def _reminder_loop() -> None:
             await asyncio.to_thread(_run_reminder_cycle)
         except Exception:
             logger.exception("Reminder worker cycle failed")
+        try:
+            await asyncio.to_thread(_run_auto_extend_cycle)
+        except Exception:
+            logger.exception("Slot auto-extend worker cycle failed")
 
 
 @asynccontextmanager
