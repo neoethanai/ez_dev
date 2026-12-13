@@ -216,7 +216,9 @@ def owner_monthly_amount_paise(db: Session, owner: User) -> int:
 
 
 def subscription_status(db: Session, owner: User) -> OwnerSubscriptionStatusOut:
-    plan = pricing_service.get_current_pricing(db)
+    snapshot = pricing_service.get_pricing_snapshot(db)
+    plan = snapshot.current
+    upcoming = snapshot.upcoming
     period_end = subscription_period_end(owner)
     days = _days_remaining(period_end)
     accepted = getattr(owner, "accepted_pricing_plan_id", None)
@@ -234,6 +236,8 @@ def subscription_status(db: Session, owner: User) -> OwnerSubscriptionStatusOut:
         accepted_pricing_plan_id=accepted,
         needs_pricing_consent=accepted is None or int(accepted) != int(plan.id),
         autopay_enabled=bool(getattr(owner, "autopay_enabled", False)),
+        upcoming_plan=pricing_service.to_plan_out(upcoming) if upcoming is not None else None,
+        upcoming_notice=pricing_service.build_pricing_notice(upcoming) if upcoming is not None else None,
         last_reminder_stage=getattr(owner, "last_reminder_stage", None),
         last_reminder_sent_at=_as_utc(getattr(owner, "last_reminder_sent_at", None)),
     )
@@ -434,6 +438,15 @@ def verify_subscription_payment(
     )
 
 
+def _failure_payment_mode(payment: PaymentTransaction) -> str:
+    """Failed renewals still record which payment channel was attempted."""
+    if (payment.manual_utr or "").strip():
+        return "Manual UPI"
+    if (payment.gateway_payment_id or "").strip():
+        return "Online Gateway"
+    return "Gateway Order"
+
+
 def owner_invoice_history(db: Session, owner: User) -> list[OwnerInvoiceHistoryItem]:
     """Paid GST invoices plus failed renewal attempts, newest first."""
     from app.models.platform_invoice import PlatformInvoice
@@ -466,6 +479,8 @@ def owner_invoice_history(db: Session, owner: User) -> list[OwnerInvoiceHistoryI
             igst_amount_paise=int(invoice.igst_amount_paise),
             status="PAID",
             invoice_id=invoice.id,
+            payment_mode=invoice.payment_mode,
+            transaction_id=invoice.transaction_id,
         )
         for invoice in invoices
     ]
@@ -477,6 +492,8 @@ def owner_invoice_history(db: Session, owner: User) -> list[OwnerInvoiceHistoryI
             plan="Subscription renewal",
             amount_paise=int(payment.amount_paise),
             status="FAILED",
+            payment_mode=_failure_payment_mode(payment),
+            transaction_id=payment.manual_utr or payment.gateway_payment_id or payment.gateway_order_id,
             failure_reason=payment.failure_reason or "Payment failed",
         )
         for payment in failed

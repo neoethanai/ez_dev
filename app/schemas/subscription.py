@@ -2,6 +2,8 @@ from datetime import date, datetime
 
 from pydantic import BaseModel, Field
 
+from app.schemas.pricing import PricingPlanOut
+
 
 class SubscriptionOut(BaseModel):
     """Owner subscription snapshot (pay-per-venue with a Super-Admin venue cap)."""
@@ -32,6 +34,9 @@ class OwnerSubscriptionStatusOut(BaseModel):
     needs_pricing_consent: bool = False
     autopay_enabled: bool = False
     autopay_supported: bool = True
+    # Next scheduled price revision so the owner sees it before renewal.
+    upcoming_plan: PricingPlanOut | None = None
+    upcoming_notice: str | None = None
     last_reminder_stage: str | None = None
     last_reminder_sent_at: datetime | None = None
 
@@ -69,4 +74,6 @@ class OwnerInvoiceHistoryItem(BaseModel):
     igst_amount_paise: int = 0
     status: str
     invoice_id: int | None = None
+    payment_mode: str | None = None
+    transaction_id: str | None = None
     failure_reason: str | None = None

@@ -1285,11 +1285,17 @@ def admin_token(live_server: str, monkeypatch: pytest.MonkeyPatch) -> str:
 
 
 def _open_admin_section(page: Page, section_id: str) -> None:
-    """Expand a collapsible admin <details> section before driving its DOM."""
+    """Activate the sidebar tab hosting an admin section, expanding it if collapsible."""
+    tab = page.locator(f"[data-admin-section~='{section_id}']")
+    if tab.count():
+        tab.first.click()
     section = page.locator(f"#{section_id}")
-    if section.get_attribute("open") is None:
-        section.locator("summary").click()
-    assert section.evaluate("(element) => element.open") is True
+    expect(section).to_be_visible()
+    summary = section.locator("summary")
+    if summary.count():
+        if section.get_attribute("open") is None:
+            summary.click()
+        assert section.evaluate("(element) => element.open") is True
 
 
 def _configure_gst_in_admin_ui(page: Page) -> None:

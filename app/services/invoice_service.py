@@ -14,13 +14,68 @@ from sqlalchemy.orm import Session
 
 from app.models.platform_invoice import PlatformInvoice, PlatformInvoiceSequence
 from app.models.user import User
-from app.models.venue import PlatformPricingPlan, Venue
+from app.models.venue import PaymentTransaction, PlatformPricingPlan, Venue
 from app.schemas.invoice import InvoiceCreate, InvoiceListOut, InvoiceOut, InvoiceSummary
 from app.services import pricing_service
 
 IST = ZoneInfo("Asia/Kolkata")
 _MONTH_PATTERN = re.compile(r"^[0-9]{4}-(0[1-9]|1[0-2])$")
 _STATE_CODE_PATTERN = re.compile(r"^[0-9]{2}$")
+
+# GST state code lookup by state name / city keyword. Used only to infer the
+# place of supply of an unregistered recipient from the venue location, never
+# to override an explicit GSTIN or a Super-Admin supplied state code.
+_STATE_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "01": ("jammu", "kashmir", "srinagar"),
+    "02": ("himachal pradesh", "himachal", "shimla", "dharamshala"),
+    "03": ("punjab", "ludhiana", "amritsar", "jalandhar", "patiala"),
+    "04": ("chandigarh",),
+    "05": ("uttarakhand", "dehradun", "haridwar", "nainital"),
+    "06": ("delhi",),
+    "07": ("rajasthan", "jaipur", "jodhpur", "udaipur", "kota", "ajmer"),
+    "08": ("uttar pradesh", "lucknow", "noida", "kanpur", "varanasi", "agra", "ghaziabad", "prayagraj"),
+    "09": ("bihar", "patna", "gaya", "bhagalpur"),
+    "10": ("jharkhand", "ranchi", "jamshedpur", "dhanbad"),
+    "11": ("west bengal", "kolkata", "howrah", "siliguri", "durgapur"),
+    "12": ("sikkim", "gangtok"),
+    "13": ("arunachal pradesh", "itanagar"),
+    "14": ("nagaland", "kohima"),
+    "15": ("manipur", "imphal"),
+    "16": ("mizoram", "aizawl"),
+    "17": ("tripura", "agartala"),
+    "18": ("meghalaya", "shillong"),
+    "19": ("assam", "guwahati", "dibrugarh"),
+    "20": ("goa", "panaji", "panjim", "margao"),
+    "21": ("odisha", "orissa", "bhubaneswar", "cuttack", "rourkela"),
+    "23": ("madhya pradesh", "bhopal", "indore", "gwalior", "jabalpur"),
+    "24": ("gujarat", "ahmedabad", "gandhinagar", "gandhi nagar", "surat", "vadodara", "rajkot", "bhavnagar", "jamnagar"),
+    "27": ("maharashtra", "mumbai", "navi mumbai", "pune", "pimpri", "chinchwad", "nagpur", "nashik", "thane", "kolhapur", "solapur", "aurangabad"),
+    "29": ("karnataka", "bengaluru", "bangalore", "mysuru", "mysore", "mangaluru", "hubli", "belagavi"),
+    "30": ("tamil nadu", "tamilnadu", "chennai", "coimbatore", "madurai", "tiruchirappalli", "salem"),
+    "31": ("kerala", "kochi", "cochin", "thiruvananthapuram", "trivandrum", "kozhikode", "thrissur"),
+    "32": ("chhattisgarh", "raipur", "bhilai"),
+    "33": ("puducherry", "pondicherry"),
+    "36": ("telangana", "hyderabad", "secunderabad", "warangal"),
+    "37": ("andhra pradesh", "visakhapatnam", "vijayawada", "guntur", "tirupati", "nellore"),
+}
+
+
+def _payment_mode_for(payment: PaymentTransaction) -> str:
+    """Label a stored payment by how the money actually arrived."""
+    if (payment.manual_utr or "").strip():
+        return "Manual UPI"
+    if (payment.gateway_payment_id or "").strip():
+        return "Online Gateway"
+    return "Gateway Order"
+
+
+def _payment_reference(payment: PaymentTransaction) -> str:
+    """Prefer a bank UTR, then the gateway payment id, then the order id."""
+    return (
+        (payment.manual_utr or "").strip()
+        or (payment.gateway_payment_id or "").strip()
+        or (payment.gateway_order_id or "").strip()
+    )
 
 
 @dataclass(frozen=True)
@@ -74,6 +129,28 @@ def _state_code(value: str | None, fallback: str) -> str:
     return cleaned if _STATE_CODE_PATTERN.fullmatch(cleaned) else fallback
 
 
+def _infer_place_of_supply_state(venue: Venue | None, fallback: str) -> str:
+    """Infer the place of supply from the venue city/address.
+
+    An unregistered recipient has no GSTIN to read a state code from, so the
+    venue location decides the supply. Pune/Mumbai -> ``27`` (Maharashtra),
+    Ahmedabad/Gandhinagar -> ``24`` (Gujarat), and so on. Unknown locations
+    fall back to the supplier state, which keeps the supply intra-state
+    (CGST + SGST) instead of inventing a fake inter-state code like ``00``.
+    """
+    if venue is None:
+        return fallback
+    # City is the strongest signal, then the street address, then the venue name.
+    for field in (venue.city, venue.address, venue.name):
+        haystack = str(field or "").strip().casefold()
+        if not haystack:
+            continue
+        for code, keywords in _STATE_KEYWORDS.items():
+            if any(keyword in haystack for keyword in keywords):
+                return code
+    return fallback
+
+
 def calculate_tax(
     plan: PlatformPricingPlan,
     amount_paise: int,
@@ -109,8 +186,10 @@ def calculate_tax(
         tax_paise = _paise(Decimal(taxable) * rate / Decimal("100"))
 
     supplier_state = _state_code(plan.supplier_state_code, "24")
-    # No place-of-supply state/GSTIN means the supply is treated as inter-state.
-    recipient_state = _state_code(recipient_state_code, "00")
+    # Intra-state (CGST + SGST) whenever the place of supply matches the
+    # supplier state; IGST only for a known, different state. An unknown
+    # place of supply is treated as the supplier state.
+    recipient_state = _state_code(recipient_state_code, supplier_state)
     if supplier_state == recipient_state:
         half_rate = (rate / Decimal("2")).quantize(Decimal("0.01"))
         sgst = tax_paise // 2
@@ -206,6 +285,8 @@ def issue_invoice(
     description: str | None = None,
     invoice_date: date | None = None,
     payment_id: int | None = None,
+    payment_mode: str | None = None,
+    transaction_id: str | None = None,
     user_id: int | None = None,
     gst_inclusive: bool | None = None,
 ) -> PlatformInvoice:
@@ -219,8 +300,23 @@ def issue_invoice(
 
     plan = pricing_service.get_current_pricing(db)
     issued_on = invoice_date or ist_today()
+    supplier_state = _state_code(plan.supplier_state_code, "24")
+    # An explicit place-of-supply state or GSTIN wins; otherwise the venue
+    # location decides it for an unregistered recipient.
+    place_of_supply = _state_code(recipient_state_code, "") or _infer_place_of_supply_state(
+        venue, supplier_state
+    )
     breakdown = calculate_tax(
-        plan, amount_paise, recipient_state_code, gst_inclusive=gst_inclusive
+        plan, amount_paise, place_of_supply, gst_inclusive=gst_inclusive
+    )
+    # Auto-fill mode and transaction/UTR id from the linked payment when the
+    # caller did not supply them explicitly.
+    payment = db.get(PaymentTransaction, payment_id) if payment_id is not None else None
+    resolved_mode = (payment_mode or "").strip() or (
+        _payment_mode_for(payment) if payment is not None else ""
+    )
+    resolved_reference = (transaction_id or "").strip() or (
+        _payment_reference(payment) if payment is not None else ""
     )
     financial_year = financial_year_for(issued_on)
     invoice_number, sequence_number = _next_invoice_number(
@@ -236,10 +332,12 @@ def issue_invoice(
         venue_id=venue.id if venue is not None else None,
         user_id=venue.owner_id if venue is not None else user_id,
         payment_id=payment_id,
+        payment_mode=resolved_mode[:20] or None,
+        transaction_id=resolved_reference[:100] or None,
         venue_name=venue.name if venue is not None else None,
         recipient_legal_name=recipient_legal_name.strip(),
         recipient_gstin=(recipient_gstin or "").strip().upper() or None,
-        recipient_state_code=_state_code(recipient_state_code, plan.supplier_state_code),
+        recipient_state_code=place_of_supply,
         recipient_address=(recipient_address or "").strip() or None,
         description=(description or purpose.replace("_", " ").title())[:255],
         taxable_value_paise=breakdown.taxable_value_paise,
@@ -332,6 +430,8 @@ def record_manual_invoice(db: Session, admin: User, payload: InvoiceCreate) -> I
         description=payload.description,
         invoice_date=payload.invoice_date,
         payment_id=payload.verified_payment_id,
+        payment_mode=payload.payment_mode,
+        transaction_id=payload.transaction_id,
     )
     db.commit()
     db.refresh(invoice)
@@ -426,6 +526,14 @@ def _render_invoice_markup(db: Session, invoice_id: int) -> str:
         if invoice.recipient_gstin
         else "<div>GSTIN: — (unregistered recipient)</div>"
     )
+    payment_block = ""
+    if invoice.payment_mode or invoice.transaction_id:
+        payment_block = (
+            "<section class='pay'><h2>Payment</h2>"
+            f"<div>Mode: {html.escape(invoice.payment_mode or '—')}</div>"
+            f"<div>Transaction / UTR ID: {html.escape(invoice.transaction_id or '—')}</div>"
+            "</section>"
+        )
     rows = "".join(
         [
             "<tr><th>Description</th><th class='num'>Rate</th><th class='num'>Amount</th></tr>",
@@ -451,6 +559,7 @@ def _render_invoice_markup(db: Session, invoice_id: int) -> str:
  h1 {{ font-size: 20px; letter-spacing: .08em; margin: 0 0 12px; }}
  h2 {{ font-size: 14px; margin: 0 0 6px; }}
  .muted {{ color: #64748b; font-size: 12px; }}
+ .pay {{ margin-top: 18px; }}
  table {{ width: 100%; border-collapse: collapse; margin-top: 24px; }}
  th, td {{ border: 1px solid #cbd5e1; padding: 8px; text-align: left; font-size: 13px; }}
  .num {{ text-align: right; }}
@@ -464,8 +573,9 @@ def _render_invoice_markup(db: Session, invoice_id: int) -> str:
 <section><h2>Recipient</h2><div>{html.escape(invoice.recipient_legal_name)}</div>{recipient_gstin_line}
 <div>Place of Supply State Code: {html.escape(invoice.recipient_state_code or '')}</div>
 <div>{html.escape(invoice.recipient_address or '')}</div></section>
+{payment_block}
 <table>{rows}</table>
-<p class="muted">Amounts are shown in Indian Rupees. Place of supply: {html.escape(invoice.recipient_state_code or '')}; supplier state: {html.escape(plan.supplier_state_code)}.</p>
+<p class="muted">Amounts are shown in Indian Rupees. Place of supply: {html.escape(invoice.recipient_state_code or '')}; supplier state: {html.escape(plan.supplier_state_code)}. CGST + SGST apply for an intra-state supply; IGST applies only when the place of supply is a different state.</p>
 </div></body></html>"""
 
 

@@ -37,6 +37,10 @@ class PlatformInvoice(Base):
         Integer, ForeignKey("payment_transactions.id"), nullable=True
     )
     venue_name: Mapped[str | None] = mapped_column(String(150), nullable=True)
+    # How the money reached EzziBook: gateway, manual UPI, cash, bank transfer.
+    payment_mode: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # Bank UTR / gateway payment id printed on the tax invoice for reconciliation.
+    transaction_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
     recipient_legal_name: Mapped[str] = mapped_column(String(200), nullable=False)
     recipient_gstin: Mapped[str | None] = mapped_column(String(15), nullable=True)
     recipient_state_code: Mapped[str | None] = mapped_column(String(2), nullable=True)

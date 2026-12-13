@@ -422,6 +422,7 @@
           <button id="sync-availability-btn" type="button" class="min-w-0 rounded-lg border border-emerald-300 bg-white px-2 py-1.5 text-xs font-bold text-emerald-700 hover:bg-emerald-50">⟳ Sync</button>
         </div>
         <button id="bulk-tools-toggle" type="button" class="mt-1.5 w-full min-w-0 max-w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-50" aria-expanded="false" aria-controls="bulk-tools-panel">⚙ Generate Slots &amp; Bulk Tools</button>
+        <p class="mt-1 text-[11px] leading-snug text-slate-500">Create upcoming time slots, set peak/off-peak prices, or block holiday hours.</p>
         <div id="bulk-tools-panel" class="hidden mt-2 border-t border-indigo-200 pt-2">
           <div id="bulk-tools-tabs" class="flex w-full min-w-0 gap-1.5 overflow-x-auto pb-1" role="tablist" aria-label="Bulk tools">
             <button type="button" data-bulk-subtab="generate" role="tab" aria-selected="true" class="bulk-subtab-btn shrink-0 whitespace-nowrap rounded-full border border-indigo-600 bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white">Generate Slots</button>
@@ -823,7 +824,7 @@
             <span id="autopay-mandate-badge" class="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">…</span>
           </div>
           <div class="sm:col-span-2">
-            <label for="subscription-gstin" class="block text-xs font-semibold uppercase tracking-wide text-slate-500">Your Business GSTIN (for B2B Input Tax Credit)</label>
+            <label for="subscription-gstin" class="block text-xs font-semibold uppercase tracking-wide text-slate-500">Your Business GSTIN (Optional — for Input Tax Credit)</label>
             <div class="mt-1 flex flex-wrap gap-2">
               <input id="subscription-gstin" maxlength="15" placeholder="e.g. 27ABCDE1234F1Z5" class="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal normal-case tracking-normal text-slate-900">
               <button id="subscription-gstin-save" type="button" class="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-700 hover:bg-emerald-100">Save GSTIN</button>
@@ -841,8 +842,8 @@
         </div>
       </div>
       <div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h3 class="font-bold">Payment &amp; GST Invoice History</h3>
-        <p class="mt-1 text-sm text-slate-500">Every paid invoice with its CGST / SGST / IGST split, plus failed renewal attempts.</p>
+        <h3 class="font-bold">Invoices &amp; Payment History</h3>
+        <p class="mt-1 text-sm text-slate-500">Every paid invoice with its payment mode, transaction/UTR ID and CGST / SGST / IGST split, plus failed renewal attempts.</p>
         <div id="invoice-history-list" class="mt-3 overflow-x-auto"></div>
       </div>
       <div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -1997,6 +1998,16 @@
         payBtn.disabled = false;
         payBtn.className = 'rounded-xl bg-emerald-600 px-4 py-2 text-sm font-bold text-white hover:bg-emerald-700';
       }
+      // /venues/pricing-info already carries the future plan; the subscription
+      // payload is the fallback so the rate-change banner never depends on load order.
+      if (sub.upcoming_plan && state.pricingInfo && !state.pricingInfo.upcoming_plan) {
+        state.pricingInfo = Object.assign({}, state.pricingInfo, {
+          upcoming_plan: sub.upcoming_plan,
+          notice_banner: sub.upcoming_notice || state.pricingInfo.notice_banner || ''
+        });
+        var breakdownBox = $('billing-breakdown');
+        if (breakdownBox) breakdownBox.innerHTML = renderBillingBreakdown(state.pricingInfo);
+      }
     }
 
     function renderInvoiceHistory() {
@@ -2024,16 +2035,19 @@
         var action = paid && item.invoice_id
           ? '<button type="button" data-print-invoice="' + item.invoice_id + '" class="rounded-lg border border-emerald-300 px-2 py-1 text-xs font-semibold text-emerald-700">Print GST Invoice</button>'
           : '<span class="text-xs text-rose-600">' + esc(item.failure_reason || 'Payment failed') + '</span>';
+        var paymentText = esc(item.payment_mode || '—') +
+          '<div class="font-mono text-[10px] text-slate-400">' + esc(item.transaction_id || '—') + '</div>';
         return '<tr class="border-t border-slate-100 align-top">' +
           '<td class="whitespace-nowrap px-2 py-2">' + esc(shortDate(item.invoice_date)) + '</td>' +
           '<td class="px-2 py-2">' + esc(item.plan) + '<div class="font-mono text-[10px] text-slate-400">' + esc(item.reference) + '</div></td>' +
+          '<td class="px-2 py-2 text-xs">' + paymentText + '</td>' +
           '<td class="whitespace-nowrap px-2 py-2 text-right">' + inrWhole(item.amount_paise) + '</td>' +
           '<td class="px-2 py-2 text-xs">' + gstText + '</td>' +
           '<td class="px-2 py-2"><span class="rounded-full px-2 py-0.5 text-[10px] font-bold ' + (paid ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700') + '">' + esc(item.status) + '</span></td>' +
           '<td class="px-2 py-2 text-right">' + action + '</td></tr>';
       }).join('');
-      box.innerHTML = '<table class="w-full min-w-[640px] text-left text-sm"><thead class="text-[11px] uppercase tracking-wide text-slate-500"><tr>' +
-        '<th class="px-2 py-2">Date</th><th class="px-2 py-2">Plan</th><th class="px-2 py-2 text-right">Amount</th><th class="px-2 py-2">GST</th><th class="px-2 py-2">Status</th><th class="px-2 py-2 text-right">Invoice</th>' +
+      box.innerHTML = '<table class="w-full min-w-[720px] text-left text-sm"><thead class="text-[11px] uppercase tracking-wide text-slate-500"><tr>' +
+        '<th class="px-2 py-2">Date</th><th class="px-2 py-2">Plan</th><th class="px-2 py-2">Mode / UTR</th><th class="px-2 py-2 text-right">Amount</th><th class="px-2 py-2">GST</th><th class="px-2 py-2">Status</th><th class="px-2 py-2 text-right">Invoice</th>' +
         '</tr></thead><tbody>' + rows + '</tbody></table>';
     }
 
@@ -2145,7 +2159,7 @@
             '<p>GSTIN: <span class="font-mono">' + esc(v.gstin || '—') + '</span></p>' +
             '<p>Legal name: ' + esc(v.legal_name || '—') + '</p>' +
             '<p>GST rate: ' + esc(rateLabel) + '</p>' +
-            '<p>' + (v.allow_pay_at_venue ? 'Pay at Venue: On' : 'Pay at Venue: Off') + ' · ' + (v.allow_online_payment !== false ? 'Online / Cashfree: On' : 'Online / Cashfree: Off') + '</p>' +
+            '<p>' + (v.allow_pay_at_venue ? 'Pay at Venue: On' : 'Pay at Venue: Off') + ' · Online Gateway: ' + (hasLiveGatewayKeys(v) ? 'Configured' : 'Setup Needed') + '</p>' +
           '</div>' +
         '</div>';
       }).join('');
@@ -2174,6 +2188,32 @@
       } else {
         note = 'Your first venue starts at <strong>' + inrWhole(first) + '/mo incl. 1 category</strong>.';
       }
+      var upcoming = info.upcoming_plan;
+      var upcomingBanner = '';
+      if (upcoming) {
+        var effectiveLabel = '';
+        try {
+          var effectiveDate = new Date(upcoming.effective_from);
+          if (!isNaN(effectiveDate.getTime())) {
+            effectiveLabel = effectiveDate.toLocaleDateString('en-IN', {
+              day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata'
+            });
+          }
+        } catch (err) { effectiveLabel = ''; }
+        if (!effectiveLabel) effectiveLabel = String(upcoming.effective_from || '');
+        var upcomingMessage = String(upcoming.notice_message || info.notice_banner || '').trim();
+        upcomingBanner = '<div class="mt-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">' +
+          '<p class="text-[11px] font-black uppercase tracking-widest text-amber-800">Upcoming Rate Change</p>' +
+          (effectiveLabel ? '<p class="mt-1 font-bold">New rates take effect from ' + esc(effectiveLabel) + ' IST</p>' : '') +
+          '<div class="mt-1 space-y-0.5">' +
+            '<p class="flex items-baseline justify-between gap-2"><span>1st Venue + 1 Category</span><span class="text-right font-semibold">' + inrWhole(Number(upcoming.first_venue_price || 0)) + '/mo</span></p>' +
+            '<p class="flex items-baseline justify-between gap-2"><span>Additional Venue + 1 Category</span><span class="text-right font-semibold">' + inrWhole(Number(upcoming.additional_venue_price || 0)) + '/mo</span></p>' +
+            '<p class="flex items-baseline justify-between gap-2"><span>Each Additional Category</span><span class="text-right font-semibold">' + inrWhole(Number(upcoming.additional_category_price || 0)) + '/mo</span></p>' +
+          '</div>' +
+          (upcomingMessage ? '<p class="mt-2 break-words italic">Notice: ' + esc(upcomingMessage) + '</p>' : '') +
+          '<p class="mt-2 text-[11px] font-semibold">You stay on today\'s rates until then, and will be asked to accept the new price before the next renewal after that date.</p>' +
+        '</div>';
+      }
       return '<div class="rounded-2xl border border-indigo-200 bg-indigo-50/70 p-5 shadow-sm">' +
         '<div class="flex flex-wrap items-center justify-between gap-2">' +
           '<div><p class="text-sm font-bold uppercase tracking-widest text-indigo-700">Live Billing Breakdown</p>' +
@@ -2182,6 +2222,7 @@
         '</div>' +
         '<div class="mt-3 space-y-1 border-t border-indigo-100 pt-2 text-sm text-indigo-900">' + (lines.join('') || '<p>No active venues yet.</p>') + '</div>' +
         '<p class="mt-2 text-xs text-indigo-800">' + note + ' · Venue cap: ' + maxVenues + '.</p>' +
+        upcomingBanner +
       '</div>';
     }
 
