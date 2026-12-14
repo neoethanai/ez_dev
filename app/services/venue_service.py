@@ -1482,6 +1482,7 @@ def initiate_venue_registration_payment(
         gateway_order_id=_generate_gateway_order_id(db),
         amount_paise=amount_paise,
         included_facilities_quota=included_quota,
+        plan_id=plan.id,
         status="created",
     )
     db.add(venue)
@@ -1506,13 +1507,50 @@ def initiate_extra_facility_payment(
         venue_id=venue.id,
         purpose=EXTRA_FACILITY_PURPOSE,
         gateway_order_id=_generate_gateway_order_id(db),
-        amount_paise=plan.extra_facility_paise,
+        amount_paise=plan.additional_category_price,
         status="created",
     )
     db.add(payment)
     db.commit()
     db.refresh(payment)
     return _payment_response(payment)
+
+
+def _auto_invoice_for_venue_payment(
+    db: Session,
+    payment: PaymentTransaction,
+    *,
+    purpose: str,
+    description: str,
+) -> None:
+    """Issue the GST invoice for a registration / extra-slot payment once paid."""
+    venue = db.get(Venue, payment.venue_id) if payment.venue_id is not None else None
+    owner = db.get(User, payment.user_id)
+    if venue is None or owner is None:
+        return
+    candidates = (
+        (getattr(venue, "gstin", None) or "").strip(),
+        (venue.registration_number or "").strip(),
+        (getattr(owner, "gstin", None) or "").strip(),
+    )
+    gstin = next(
+        (value.upper() for value in candidates if is_valid_gstin(value)), None
+    )
+    invoice_service.issue_invoice(
+        db,
+        recipient_legal_name=(owner.full_name or "").strip() or owner.phone,
+        purpose=purpose,
+        amount_paise=int(payment.amount_paise),
+        venue=venue,
+        recipient_gstin=gstin,
+        recipient_state_code=gstin[:2] if gstin else None,
+        recipient_address=venue.address,
+        description=description,
+        payment_id=payment.id,
+        # The charged amount is what the owner paid, so the invoice total must
+        # match it (GST is back-calculated, exactly like a subscription renewal).
+        gst_inclusive=True,
+    )
 
 
 def confirm_mock_payment(db: Session, gateway_order_id: str) -> dict[str, Any]:
@@ -1554,6 +1592,31 @@ def confirm_mock_payment(db: Session, gateway_order_id: str) -> dict[str, Any]:
             venue.is_paid_active = True
             if payment.included_facilities_quota is not None:
                 venue.included_facilities_quota = payment.included_facilities_quota
+            db.add(venue)
+            owner = db.get(User, payment.user_id)
+            if owner is not None:
+                # Paying the first registration starts the 30-day billing cycle so
+                # Billing & GST and the venue share one active paid period.
+                now = utc_now()
+                current_end = subscription_service.subscription_period_end(owner)
+                if current_end is None or current_end < now:
+                    owner.subscription_ends_at = now + timedelta(
+                        days=subscription_service.SUBSCRIPTION_PERIOD_DAYS
+                    )
+                    owner.last_reminder_stage = None
+                    owner.last_reminder_sent_at = None
+                    owner.last_reminder_period_end = None
+                # The quoted registration price is the plan the owner just paid,
+                # so Billing & GST does not ask them to accept it again.
+                if payment.plan_id is not None:
+                    owner.accepted_pricing_plan_id = payment.plan_id
+                db.add(owner)
+            _auto_invoice_for_venue_payment(
+                db,
+                payment,
+                purpose="VENUE_REGISTRATION",
+                description=f"Venue registration - {venue.name}",
+            )
     elif payment.purpose == EXTRA_FACILITY_PURPOSE and payment.venue_id is not None:
         venue = db.get(Venue, payment.venue_id)
         if venue is not None:
@@ -1561,6 +1624,12 @@ def confirm_mock_payment(db: Session, gateway_order_id: str) -> dict[str, Any]:
             # Legacy extra-slot purchases also unlock one category on the new quota model.
             venue.max_facilities = _quota_limit(venue) + 1
             db.add(venue)
+            _auto_invoice_for_venue_payment(
+                db,
+                payment,
+                purpose="EXTRA_FACILITY",
+                description="Additional facility slot",
+            )
 
     db.add(payment)
     db.commit()

@@ -37,6 +37,7 @@ from app.schemas.booking import (
     RescheduleRequest,
     TicketOut,
     TicketQrOut,
+    VenueContactOut,
 )
 from app.services import booking_service
 
@@ -288,6 +289,23 @@ def get_ticket_qr(
 ) -> TicketQrOut:
     """Gate QR is only returned to the host or a JOINED participant."""
     return booking_service.get_ticket_qr(
+        db=db, booking_code=booking_code, viewer=viewer, wa_token=wa_token
+    )
+
+
+@router.get(
+    "/bookings/{booking_code}/venue-contact",
+    response_model=VenueContactOut,
+    response_model_exclude_unset=True,
+)
+def get_venue_contact(
+    booking_code: str,
+    viewer: User | None = Depends(get_optional_user),
+    db: Session = Depends(get_db),
+    wa_token: str | None = Query(default=None, max_length=4096),
+) -> VenueContactOut:
+    """Reveal the venue contact on request from a valid booking pass."""
+    return booking_service.get_venue_contact(
         db=db, booking_code=booking_code, viewer=viewer, wa_token=wa_token
     )
 

@@ -123,6 +123,28 @@ class PricingPlanCreate(PricingGstFieldsMixin):
     additional_venue_price: int = Field(default=109_900, ge=0)
     additional_category_price: int = Field(default=69_900, ge=0)
 
+    @model_validator(mode="after")
+    def _sync_legacy_and_modular_rates(self) -> "PricingPlanCreate":
+        """Keep legacy paise fields and modular rates in lockstep.
+
+        The admin UI edits the modular monthly rates while older clients still
+        send the legacy fields. Whichever side is supplied explicitly wins and
+        the other mirrors it, so a plan can never quote one price and charge
+        another.
+        """
+        supplied = self.model_fields_set
+        pairs = (
+            ("first_venue_paise", "first_venue_price"),
+            ("additional_venue_paise", "additional_venue_price"),
+            ("extra_facility_paise", "additional_category_price"),
+        )
+        for legacy, modular in pairs:
+            if legacy in supplied and modular not in supplied:
+                setattr(self, modular, getattr(self, legacy))
+            elif modular in supplied and legacy not in supplied:
+                setattr(self, legacy, getattr(self, modular))
+        return self
+
 
 class PublicPricingOut(BaseModel):
     """Anonymous-safe view of the live platform price and published notice."""

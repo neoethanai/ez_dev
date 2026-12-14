@@ -411,17 +411,28 @@ def record_manual_invoice(db: Session, admin: User, payload: InvoiceCreate) -> I
     if payload.venue_id is not None and venue is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Venue not found")
     plan = pricing_service.get_current_pricing(db)
-    amount_paise = (
-        payload.amount_paise
-        if payload.amount_paise is not None
-        else pricing_service.rupees_to_paise(
-            payload.amount_inr if payload.amount_inr is not None else plan.assisted_setup_fee_inr
+    purpose = (payload.purpose or "ASSISTED_SETUP").strip().upper()
+    # The live assisted-setup fee is only a safe default for an assisted-setup
+    # invoice. Renewals and registrations must state their own charged amount so
+    # a ₹1,000 onboarding fee can never be booked as a subscription/venue fee.
+    if payload.amount_paise is not None:
+        amount_paise = int(payload.amount_paise)
+    elif payload.amount_inr is not None:
+        amount_paise = pricing_service.rupees_to_paise(payload.amount_inr)
+    elif purpose == "ASSISTED_SETUP":
+        amount_paise = pricing_service.rupees_to_paise(plan.assisted_setup_fee_inr)
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "amount_paise or amount_inr is required for invoice purposes "
+                "other than ASSISTED_SETUP"
+            ),
         )
-    )
     invoice = issue_invoice(
         db,
         recipient_legal_name=payload.recipient_legal_name,
-        purpose=payload.purpose,
+        purpose=purpose,
         amount_paise=amount_paise,
         venue=venue,
         recipient_gstin=payload.recipient_gstin,

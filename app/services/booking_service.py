@@ -49,6 +49,7 @@ from app.schemas.booking import (
     TicketOut,
     TicketParticipantOut,
     TicketQrOut,
+    VenueContactOut,
     WalkInBookingRequest,
 )
 from app.schemas.cart import (
@@ -409,6 +410,26 @@ def build_owner_upi_link(venue: Venue, amount_paise: int, booking_code: str) -> 
     )
 
 
+def _normalized_payment_mode(value: str | None) -> str:
+    mode = (value or "BOTH").strip().upper()
+    return mode if mode in {"ONLINE_ONLY", "PAY_AT_VENUE", "BOTH"} else "BOTH"
+
+
+def _venue_has_online_payment(venue: Venue | None) -> bool:
+    if venue is None:
+        return False
+    has_razorpay = bool(
+        (venue.razorpay_key_id or "").strip()
+        and (venue.razorpay_key_secret or "").strip()
+    )
+    has_manual_upi = bool(
+        getattr(venue, "allow_manual_upi", False)
+        and getattr(venue, "is_verified", False)
+        and (venue.upi_id or "").strip()
+    )
+    return has_razorpay or has_manual_upi
+
+
 def public_payment_options(
     venue: Venue | None, facilities: list[Facility] | None = None
 ) -> dict[str, Any]:
@@ -429,10 +450,19 @@ def public_payment_options(
         getattr(venue, "allow_manual_upi", False) and getattr(venue, "is_verified", False)
     )
     modes = (
-        {getattr(item, "payment_mode", "BOTH") or "BOTH" for item in facilities}
+        {_normalized_payment_mode(getattr(item, "payment_mode", None)) for item in facilities}
         if facilities
-        else {getattr(venue, "payment_mode", "BOTH") or "BOTH"}
+        else {_normalized_payment_mode(getattr(venue, "payment_mode", None))}
     )
+    pay_at_venue_modes = modes & {"BOTH", "PAY_AT_VENUE"}
+    venue_mode = _normalized_payment_mode(getattr(venue, "payment_mode", None))
+    if not pay_at_venue_modes and (
+        venue_mode == "PAY_AT_VENUE"
+        or (venue_mode == "BOTH" and not (has_razorpay or allow_manual_upi))
+    ):
+        # The venue-level Pay at Venue switch must not be defeated by a stale
+        # unit-level ONLINE_ONLY flag, especially when no online route exists.
+        pay_at_venue_modes = {venue_mode}
     return {
         "has_razorpay": has_razorpay,
         "razorpay_key_id": venue.razorpay_key_id if has_razorpay else None,
@@ -440,7 +470,7 @@ def public_payment_options(
         "upi_payee_name": ((venue.upi_payee_name or "").strip() or None)
         if allow_manual_upi
         else None,
-        "allow_pay_at_venue": bool(modes & {"BOTH", "PAY_AT_VENUE"}),
+        "allow_pay_at_venue": bool(pay_at_venue_modes),
     }
 
 
@@ -473,10 +503,6 @@ def _venue_support_phone(db: Session, venue: Venue | None) -> str | None:
         return contact
     owner = db.get(User, venue.owner_id)
     return (owner.phone or "").strip() or None if owner is not None else None
-
-
-def _venue_contact_visible_for_refund(booking: Booking) -> bool:
-    return _refund_status(booking) in REFUND_CONTACT_VISIBLE_STATUSES
 
 
 def _to_out(db: Session, booking: Booking) -> BookingOut:
@@ -562,7 +588,6 @@ def _to_out(db: Session, booking: Booking) -> BookingOut:
         can_cancel=can_manage,
         can_reschedule=can_manage,
         reschedule_cutoff_at=reschedule_cutoff_at,
-        venue_contact_phone=_venue_support_phone(db, venue),
         is_open_game=bool(getattr(booking, "is_open_game", False)),
         players_needed=int(getattr(booking, "players_needed", 0) or 0),
         skill_level=getattr(booking, "skill_level", None),
@@ -795,9 +820,17 @@ def _notify_owner_manual_upi(db: Session, booking: Booking, venue: Venue, custom
     whatsapp_service.send_whatsapp_text(phone=owner.phone, text=text)
 
 
-def _facility_payment_mode(facility: Facility) -> str:
-    mode = getattr(facility, "payment_mode", None) or "BOTH"
-    return mode if mode in {"ONLINE_ONLY", "PAY_AT_VENUE", "BOTH"} else "BOTH"
+def _facility_payment_mode(facility: Facility, venue: Venue | None = None) -> str:
+    mode = _normalized_payment_mode(getattr(facility, "payment_mode", None))
+    if venue is not None and mode == "ONLINE_ONLY":
+        venue_mode = _normalized_payment_mode(getattr(venue, "payment_mode", None))
+        if venue_mode == "PAY_AT_VENUE" or (
+            venue_mode == "BOTH" and not _venue_has_online_payment(venue)
+        ):
+            # A venue-level Pay at Venue switch must not be defeated by a stale
+            # unit-level ONLINE_ONLY flag, especially with no online route.
+            return "PAY_AT_VENUE"
+    return mode
 
 
 def create_booking(db: Session, user: User, payload: BookingCreateRequest) -> BookingOut:
@@ -841,7 +874,7 @@ def create_booking(db: Session, user: User, payload: BookingCreateRequest) -> Bo
         slot.custom_price_paise if slot.custom_price_paise is not None else facility.price_per_slot_paise
     )
     is_free_booking = not facility.is_paid_booking or effective_price == 0
-    facility_payment_mode = _facility_payment_mode(facility)
+    facility_payment_mode = _facility_payment_mode(facility, venue)
 
     if is_free_booking:
         _assert_no_active_free_booking(
@@ -1617,7 +1650,7 @@ def create_cart_booking(
             db.rollback()
             raise
 
-    modes = {_facility_payment_mode(facility) for _, _, facility, _ in locked}
+    modes = {_facility_payment_mode(facility, venue) for _, _, facility, _ in locked}
     any_paid = any(price > 0 for _, _, _, price in locked)
     requested_method = (payload.payment_method or "").strip().upper() or None
     if not any_paid:
@@ -2238,8 +2271,6 @@ def get_cart_ticket(db: Session, group_code: str) -> TicketOut:
         refund_status = "REFUNDED"
     else:
         refund_status = _refund_status(first)
-    support_visible = refund_status in REFUND_CONTACT_VISIBLE_STATUSES
-    venue_support_phone = _venue_support_phone(db, venue) if support_visible else None
     refund_amount_paise = (
         total_paise if refund_status in {*REFUND_CONTACT_VISIBLE_STATUSES, "REFUNDED"} else 0
     )
@@ -2286,8 +2317,6 @@ def get_cart_ticket(db: Session, group_code: str) -> TicketOut:
         "refund_amount_paise": refund_amount_paise,
         "qr_payload": build_qr_payload(group_code.strip().upper()),
         "ticket_url": build_ticket_url(group_code.strip().upper()),
-        "venue_contact_phone": venue_support_phone,
-        "venue_support_phone": venue_support_phone,
         "venue_latitude": getattr(venue, "latitude", None),
         "venue_longitude": getattr(venue, "longitude", None),
         "google_maps_url": getattr(venue, "google_maps_url", None),
@@ -2490,14 +2519,10 @@ def get_booking_ticket(
         "refund_amount_paise": refund_amount_paise,
     }
     if can_view_pass:
-        support_visible = _venue_contact_visible_for_refund(booking)
-        venue_support_phone = _venue_support_phone(db, venue) if support_visible else None
         data.update(
             booking_code=booking.booking_code,
             qr_payload=build_qr_payload(booking.booking_code),
             ticket_url=build_ticket_url(booking.booking_code),
-            venue_contact_phone=venue_support_phone,
-            venue_support_phone=venue_support_phone,
             venue_latitude=getattr(venue, "latitude", None),
             venue_longitude=getattr(venue, "longitude", None),
             google_maps_url=getattr(venue, "google_maps_url", None),
@@ -2506,6 +2531,33 @@ def get_booking_ticket(
             ),
         )
     return TicketOut(**data)
+
+
+def get_venue_contact(
+    db: Session, booking_code: str, viewer: User | None = None, wa_token: str | None = None
+) -> VenueContactOut:
+    """Reveal the venue contact only when the viewer holds a valid booking pass."""
+    try:
+        booking = _get_booking_by_code(db, booking_code)
+    except HTTPException as exc:
+        if exc.status_code != status.HTTP_404_NOT_FOUND:
+            raise
+        booking = _cart_bookings(db, booking_code)[0]
+    if viewer is None and wa_token:
+        viewer = whatsapp_service.whatsapp_pass_viewer(
+            db,
+            wa_token,
+            booking_code=booking.booking_code,
+            cart_group_code=booking.cart_group_code,
+        )
+    can_view_pass, _ = _entry_pass_access(db, booking, viewer)
+    if not can_view_pass:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="A valid booking pass is required",
+        )
+    venue = db.get(Venue, booking.venue_id)
+    return VenueContactOut(venue_contact_phone=_venue_support_phone(db, venue))
 
 
 def get_ticket_qr(

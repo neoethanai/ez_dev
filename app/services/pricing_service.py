@@ -169,21 +169,26 @@ def get_public_pricing(db: Session) -> PublicPricingOut:
 
 
 def venue_fee_and_quota(plan: PlatformPricingPlan, existing_paid_count: int) -> tuple[int, int]:
-    """Return (fee in paise, included facility quota) for the next venue."""
+    """Return (fee in paise, included facility quota) for the next venue.
+
+    The registration fee is the active plan's modular monthly rate, the same
+    number the owner sees as CURRENT PLAN, so a venue can never be billed a
+    separate legacy amount.
+    """
     if existing_paid_count == 0:
-        return plan.first_venue_paise, plan.first_venue_included_facilities
-    return plan.additional_venue_paise, plan.additional_venue_included_facilities
+        return plan.first_venue_price, plan.first_venue_included_facilities
+    return plan.additional_venue_price, plan.additional_venue_included_facilities
 
 
 def build_pricing_notice(plan: PlatformPricingPlan) -> str:
     """Text used for the owner WhatsApp broadcast and the dashboard banner."""
     message = plan.notice_message or "New platform charges take effect."
     charges = (
-        f"First venue {format_rupees(plan.first_venue_paise)} "
+        f"First venue {format_rupees(plan.first_venue_price)} "
         f"({plan.first_venue_included_facilities} facilities), "
-        f"additional venue {format_rupees(plan.additional_venue_paise)} "
+        f"additional venue {format_rupees(plan.additional_venue_price)} "
         f"({plan.additional_venue_included_facilities} facilities), "
-        f"extra facility {format_rupees(plan.extra_facility_paise)}."
+        f"extra facility {format_rupees(plan.additional_category_price)}."
     )
     return f"EzziBook pricing update from {format_effective_from(plan.effective_from)}: {message} {charges}"
 

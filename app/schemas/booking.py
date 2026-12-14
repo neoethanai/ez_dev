@@ -55,7 +55,6 @@ class BookingOut(PublicPaymentOptionsOut):
     can_cancel: bool = False
     can_reschedule: bool = False
     reschedule_cutoff_at: datetime | None = None
-    venue_contact_phone: str | None = None
     is_open_game: bool = False
     players_needed: int = 0
     skill_level: SkillLevel | None = None
@@ -124,8 +123,6 @@ class TicketOut(BaseModel):
     venue_name: str
     venue_address: str
     venue_city: str
-    venue_contact_phone: str | None = None
-    venue_support_phone: str | None = None
     venue_latitude: float | None = None
     venue_longitude: float | None = None
     google_maps_url: str | None = None
@@ -169,6 +166,12 @@ class TicketOut(BaseModel):
     cart_group_code: str | None = None
     items: list[TicketItemOut] = Field(default_factory=list)
     total_paise: int | None = None
+
+
+class VenueContactOut(BaseModel):
+    """Venue contact revealed on request from a valid booking pass."""
+
+    venue_contact_phone: str | None = None
 
 
 class TicketQrOut(BaseModel):

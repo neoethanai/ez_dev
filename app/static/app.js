@@ -105,9 +105,10 @@
     try {
       var me = await api('/auth/me');
       if (me) {
-        localStorage.setItem(PHONE_KEY, me.phone || '');
-        localStorage.setItem(ROLE_KEY, me.role || '');
-        localStorage.setItem(NAME_KEY, me.full_name || '');
+        var cached = session();
+        localStorage.setItem(PHONE_KEY, me.phone || cached.phone || '');
+        localStorage.setItem(ROLE_KEY, me.role || cached.role || '');
+        localStorage.setItem(NAME_KEY, me.full_name || cached.full_name || '');
         renderIdentityPill();
       }
     } catch (error) {
@@ -1249,6 +1250,117 @@
     });
   }
 
+  function openPhoneChangeRequestModal(options) {
+    var opts = options || {};
+    var current = session() || {};
+    var currentPhone = String(opts.currentPhone || current.phone || '').trim();
+    var overlay = document.createElement('div');
+    overlay.className = 'fixed inset-0 z-[70] hidden items-center justify-center bg-slate-900/40 p-4';
+    overlay.innerHTML =
+      '<div class="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl space-y-3 text-slate-900">' +
+        '<h3 class="text-lg font-bold">Request Phone Number Change</h3>' +
+        '<p class="text-xs text-slate-500">Submit a request for Super Admin review. Your login phone number will not change until it is verified and approved by Super Admin.</p>' +
+        '<div class="rounded-xl border border-slate-200 bg-slate-50 p-3">' +
+          '<p class="text-[11px] font-bold uppercase tracking-wide text-slate-500">Current account phone (saved)</p>' +
+          '<p class="mt-1 text-sm font-semibold text-slate-800">' + esc(currentPhone || '—') + '</p>' +
+        '</div>' +
+        '<div data-phone-mount="new-phone"></div>' +
+        '<label class="block text-xs font-semibold uppercase tracking-wide text-slate-500" for="ezb-phone-change-reason">Reason (optional)</label>' +
+        '<textarea id="ezb-phone-change-reason" maxlength="300" rows="2" class="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" placeholder="Why do you need this change?"></textarea>' +
+        '<div class="rounded-xl border border-amber-200 bg-amber-50 p-3 space-y-2">' +
+          '<p class="text-xs font-semibold text-amber-900">Important security confirmation</p>' +
+          '<p class="text-[11px] leading-snug text-amber-800">Phone number change is only possible while the old/current number is active and working. If the old/current number is not active/working, the change is not possible for owner verification/security.</p>' +
+          '<label class="flex items-start gap-2 text-xs text-amber-900">' +
+            '<input id="ezb-phone-change-confirm" type="checkbox" class="mt-0.5 h-4 w-4 accent-amber-600">' +
+            '<span>I confirm my current/old phone number is active and working. I understand this request is for Super Admin review and my login phone number will not be changed automatically.</span>' +
+          '</label>' +
+        '</div>' +
+        '<div class="flex justify-end gap-2 pt-1">' +
+          '<button data-phone-cancel type="button" class="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-600">Cancel</button>' +
+          '<button data-phone-submit type="button" class="rounded-lg bg-amber-600 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50" disabled>Submit Request</button>' +
+        '</div>' +
+      '</div>';
+    document.body.appendChild(overlay);
+    overlay.classList.remove('hidden');
+    overlay.classList.add('flex');
+    overlay.style.display = 'flex';
+
+    var phoneField = mountPhoneInput(overlay.querySelector('[data-phone-mount="new-phone"]'), {
+      id: 'ezb-new-phone',
+      label: 'New phone number (requested)',
+      placeholder: '98765 43210',
+    });
+    var confirmBox = overlay.querySelector('#ezb-phone-change-confirm');
+    var submitBtn = overlay.querySelector('[data-phone-submit]');
+    var reasonInput = overlay.querySelector('#ezb-phone-change-reason');
+
+    function close() { overlay.remove(); }
+    function syncSubmit() {
+      var nextPhone = phoneField.getE164();
+      var digits = phoneDigits(nextPhone);
+      var sameAsCurrent = phoneDigits(currentPhone) && digits === phoneDigits(currentPhone);
+      submitBtn.disabled = !(confirmBox.checked && digits.length >= 8 && !sameAsCurrent);
+    }
+
+    confirmBox.addEventListener('change', syncSubmit);
+    if (phoneField.elements.input) phoneField.elements.input.addEventListener('input', syncSubmit);
+    if (phoneField.elements.select) phoneField.elements.select.addEventListener('change', syncSubmit);
+    syncSubmit();
+    overlay.querySelector('[data-phone-cancel]').addEventListener('click', close);
+    overlay.addEventListener('click', function (event) { if (event.target === overlay) close(); });
+
+    submitBtn.addEventListener('click', async function () {
+      var newPhone = phoneField.getE164();
+      var newDigits = phoneDigits(newPhone);
+      if (!confirmBox.checked) {
+        toast('Please confirm the disclaimer before submitting.');
+        return;
+      }
+      if (newDigits.length < 8) {
+        toast('Enter the new phone number you want to request.');
+        return;
+      }
+      if (phoneDigits(currentPhone) && newDigits === phoneDigits(currentPhone)) {
+        toast('New phone number must be different from the current number.');
+        return;
+      }
+      if (!opts.venueId) {
+        toast('Create/select a venue first so the request can be sent for Super Admin review.');
+        return;
+      }
+      submitBtn.disabled = true;
+      try {
+        var reason = (reasonInput.value || '').trim();
+        var message = [
+          'Phone number change request (owner account).',
+          'Current/old phone (active & working): ' + (currentPhone || '—'),
+          'Requested new phone: ' + newPhone,
+          'Owner confirmed old/current number is active and working: YES',
+          'Security note: Change is only possible while old/current number is active and working; otherwise not possible for owner verification/security.',
+          reason ? ('Reason: ' + reason) : 'Reason: Not provided',
+          'Requested from: Owner portal Profile & Settings'
+        ].join('\n');
+        await api('/api/v1/owner/support-tickets', {
+          method: 'POST',
+          body: JSON.stringify({
+            venue_id: Number(opts.venueId),
+            subject: 'Phone number change request',
+            message: message,
+          }),
+        });
+        close();
+        toast('Phone number change request submitted for Super Admin review.', 'success');
+        if (typeof opts.onSuccess === 'function') opts.onSuccess({ requested_phone: newPhone });
+      } catch (error) {
+        toast(error.message);
+        syncSubmit();
+      }
+    });
+
+    if (typeof phoneField.focus === 'function') phoneField.focus();
+    return overlay;
+  }
+
   function openEditNameModal(options) {
     var opts = options || {};
     var current = session();
@@ -1278,8 +1390,15 @@
     overlay.querySelector('[data-name-save]').addEventListener('click', async function () {
       var newName = input.value.trim() || null;
       try {
-        var me = await updateProfileName(newName);
-        saveSession(current.token, me.role || current.role, me.phone || current.phone, me.full_name || '');
+        var me = (await updateProfileName(newName)) || {};
+        var latest = session();
+        var savedName = newName || me.full_name || me.name || '';
+        saveSession(
+          latest.token || current.token,
+          me.role || latest.role || current.role,
+          me.phone || latest.phone || current.phone,
+          savedName
+        );
         renderIdentityPill();
         close();
         toast('Name updated.', 'success');
@@ -1396,6 +1515,7 @@
     openCancelBookingModal: openCancelBookingModal,
     openEditNameModal: openEditNameModal,
     openFollowupWhatsApp: openFollowupWhatsApp,
+    openPhoneChangeRequestModal: openPhoneChangeRequestModal,
     openRescheduleModal: openRescheduleModal,
     parsePhone: parsePhone,
     paymentLabel: paymentLabel,

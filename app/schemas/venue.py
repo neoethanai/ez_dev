@@ -659,7 +659,6 @@ class PublicVenueOut(PublicPaymentOptionsOut):
     venue_code: str
     address: str
     city: str
-    contact_phone: str | None = None
     latitude: float | None = None
     longitude: float | None = None
     google_maps_url: str | None = None
@@ -673,6 +672,7 @@ class PublicVenueOut(PublicPaymentOptionsOut):
     venue_type: str | None = None
     photos_json: VenuePhotos = None
     house_rules: str | None = None
+    about_text: str | None = None
     facilities: list[FacilityOut]
     whatsapp_deep_link: str | None
     pass_style: str = "standard"

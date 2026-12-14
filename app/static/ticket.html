@@ -275,6 +275,30 @@
         return ticket.host_name || ticket.primary_booker_phone || 'EzziBook host';
       }
 
+      async function revealVenueContact(button) {
+        var code = currentTicket && currentTicket.booking_code;
+        if (!code) return;
+        button.disabled = true;
+        try {
+          var path = '/bookings/' + encodeURIComponent(code) + '/venue-contact';
+          if (waToken) path += '?wa_token=' + encodeURIComponent(waToken);
+          var result = await EZB.api(path, {
+            auth: waToken ? false : undefined,
+            authRedirect: false,
+          });
+          var phone = String(result && result.venue_contact_phone || '').trim();
+          if (!phone) throw new Error('Venue contact is not available.');
+          var link = document.createElement('a');
+          link.href = 'tel:' + phone;
+          link.textContent = 'Call Venue: ' + phone;
+          link.className = 'underline';
+          button.replaceWith(link);
+        } catch (error) {
+          button.disabled = false;
+          EZB.toast(error.message || 'Could not load venue contact.');
+        }
+      }
+
       function renderOpenGame(ticket, loggedIn, tokenOnlyView) {
         var box = document.getElementById('ticket-open-game');
         var invite = document.getElementById('og-invite');
@@ -434,17 +458,17 @@
           document.getElementById('ticket-code').textContent = ticket.booking_code;
           document.getElementById('ticket-venue').textContent = ticket.venue_name;
           document.getElementById('ticket-address').textContent = ticket.venue_address + ', ' + ticket.venue_city;
-          var contact = ticket.venue_contact_phone || '';
           var contactEl = document.getElementById('ticket-contact');
           contactEl.innerHTML = '';
-          if (contact) {
-            var contactLink = document.createElement('a');
-            contactLink.href = 'tel:' + contact;
-            contactLink.textContent = 'Contact: ' + contact;
-            contactLink.className = 'underline';
-            contactEl.appendChild(contactLink);
+          if (showPass) {
+            var contactButton = document.createElement('button');
+            contactButton.type = 'button';
+            contactButton.textContent = 'Show / Call Venue';
+            contactButton.className = 'underline';
+            contactButton.addEventListener('click', function () { revealVenueContact(contactButton); });
+            contactEl.appendChild(contactButton);
           }
-          contactEl.classList.toggle('hidden', !contact);
+          contactEl.classList.toggle('hidden', !showPass);
 
           var mapsUrl = ticket.google_maps_url || (
             ticket.venue_latitude != null && ticket.venue_longitude != null
@@ -520,7 +544,6 @@
         var refundStatus = String(ticket.refund_status || ticket.payment_status || '').toUpperCase();
         var refundBox = document.getElementById('ticket-refund-box');
         var canDispute = showPass && !isCombined && ['REFUND_DUE','PARTIAL_REFUND_DUE','REFUNDED','REFUND_DISPUTED'].indexOf(refundStatus) >= 0;
-        var showSupport = !!(ticket.venue_support_phone || ticket.venue_contact_phone) && ['REFUND_DUE','PARTIAL_REFUND_DUE','REFUND_DISPUTED'].indexOf(refundStatus) >= 0;
         if (showPass && !isCombined && ['REFUND_DUE','PARTIAL_REFUND_DUE','REFUNDED','REFUND_DISPUTED'].indexOf(refundStatus) >= 0) {
           var tone = refundStatus === 'REFUND_DISPUTED' ? 'border-amber-400/40 bg-amber-500/10 text-amber-100'
             : refundStatus === 'REFUNDED' ? 'border-emerald-400/40 bg-emerald-500/10 text-emerald-100'
@@ -528,19 +551,17 @@
           var title = refundStatus === 'REFUND_DISPUTED' ? 'Refund follow-up in progress'
             : refundStatus === 'REFUNDED' ? 'Refund marked as paid'
             : 'Refund due';
-          var supportPhone = ticket.venue_support_phone || ticket.venue_contact_phone || '';
           var lines = ['<p class="font-bold">' + EZB.esc(title) + '</p>'];
           if (ticket.refund_amount_paise) lines.push('<p class="mt-1">Amount: <span class="font-semibold">' + EZB.esc(EZB.money(ticket.refund_amount_paise)) + '</span></p>');
           if (ticket.customer_refund_upi) lines.push('<p class="mt-1">Refund To: <span class="font-mono font-semibold">' + EZB.esc(ticket.customer_refund_upi) + '</span></p>');
           if (ticket.refund_reference) lines.push('<p class="mt-1">Owner UTR/Reference: <span class="font-mono font-semibold">' + EZB.esc(ticket.refund_reference) + '</span></p>');
           if (ticket.refund_escalation_note) lines.push('<p class="mt-1">Your note: ' + EZB.esc(ticket.refund_escalation_note) + '</p>');
-          if (showSupport && supportPhone) {
-            var wa = 'https://wa.me/' + String(supportPhone).replace(/[^0-9]/g, '');
-            lines.push('<p class="mt-2">Venue support: <a class="font-semibold underline" href="' + EZB.esc(wa) + '" target="_blank" rel="noopener">' + EZB.esc(supportPhone) + '</a></p>');
-          }
+          lines.push('<p class="mt-2"><button type="button" data-reveal-venue-contact class="font-semibold underline">Show / Call Venue</button></p>');
           if (refundStatus === 'REFUNDED') lines.push('<p class="mt-2 text-[11px] opacity-90">If you have not received it, use Report Refund Issue below.</p>');
           refundBox.className = 'mt-3 rounded-xl border p-3 text-xs ' + tone;
           refundBox.innerHTML = lines.join('');
+          var refundContact = refundBox.querySelector('[data-reveal-venue-contact]');
+          if (refundContact) refundContact.addEventListener('click', function () { revealVenueContact(refundContact); });
           refundBox.classList.remove('hidden');
         } else {
           refundBox.classList.add('hidden');

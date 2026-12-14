@@ -231,15 +231,13 @@
           var paymentStatus = String(booking.payment_status || '').toUpperCase();
           var refundIssueHtml = '';
           if (isCancelled && Number(booking.amount_paise || 0) > 0 && paymentStatus !== 'REFUNDED' && paymentStatus !== 'CANCELLED') {
-            var supportPhone = String(booking.support_phone || booking.venue_phone || '').replace(/[^+\d]/g, '');
-            var supportHtml = supportPhone
-              ? '<a href="tel:' + EZB.esc(supportPhone) + '" class="mt-2 inline-flex min-h-[36px] items-center rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-700">Call Venue · ' + EZB.esc(supportPhone) + '</a>'
-              : '<p class="mt-2 text-xs text-slate-500">Reply on WhatsApp with your booking code for help.</p>';
+            var contactReveal = '<button type="button" data-reveal-contact="' + EZB.esc(code) + '" class="mt-2 inline-flex min-h-[36px] items-center rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-700">Show / Call Venue</button>' +
+              '<span data-contact-slot class="block"></span>';
             var disputeUnderReview = String(booking.dispute_status || '').toUpperCase().indexOf('REVIEW') !== -1;
             refundIssueHtml = disputeUnderReview
-              ? '<div class="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-3"><p class="text-xs font-bold text-amber-800">Dispute Under Review</p>' + supportHtml + '</div>'
+              ? '<div class="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-3"><p class="text-xs font-bold text-amber-800">Dispute Under Review</p>' + contactReveal + '</div>'
               : '<button type="button" data-refund-issue class="mt-2 text-xs font-semibold text-rose-700 underline">Report Refund Issue</button>' +
-                '<div class="hidden">' + supportHtml + '</div>';
+                '<div class="hidden">' + contactReveal + '</div>';
           }
           var bookAgainHref = EZB.esc(booking.venue_code ? '/book/' + encodeURIComponent(booking.venue_code) : '/');
           var manageHtml = '';
@@ -455,6 +453,25 @@
         }
       }
 
+      async function revealVenueContact(code, button) {
+        var slot = button.nextElementSibling;
+        button.disabled = true;
+        try {
+          var path = '/bookings/' + encodeURIComponent(code) + '/venue-contact';
+          if (waToken) path += '?wa_token=' + encodeURIComponent(waToken);
+          var result = await EZB.api(path, { auth: waToken ? false : undefined });
+          var phone = String(result && result.venue_contact_phone || '').replace(/[^+\d]/g, '');
+          if (!phone) throw new Error('Venue contact is not available.');
+          button.classList.add('hidden');
+          if (slot) {
+            slot.innerHTML = '<a href="tel:' + EZB.esc(phone) + '" class="mt-2 inline-flex min-h-[36px] items-center rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-700">Call Venue · ' + EZB.esc(phone) + '</a>';
+          }
+        } catch (error) {
+          button.disabled = false;
+          EZB.toast(error.message || 'Could not load venue contact.');
+        }
+      }
+
       async function cancelBooking(code, button) {
         if (!window.confirm('Cancel this booking? This cannot be undone.')) return;
         if (button) button.disabled = true;
@@ -495,6 +512,11 @@
         var cancelButton = event.target.closest('[data-cancel]');
         if (cancelButton) {
           cancelBooking(cancelButton.getAttribute('data-cancel'), cancelButton);
+          return;
+        }
+        var revealButton = event.target.closest('[data-reveal-contact]');
+        if (revealButton) {
+          revealVenueContact(revealButton.getAttribute('data-reveal-contact'), revealButton);
           return;
         }
         var button = event.target.closest('[data-refund-issue]');

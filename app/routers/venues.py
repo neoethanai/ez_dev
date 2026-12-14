@@ -80,7 +80,6 @@ def list_my_venues(
 @router.get("/venues/code/{venue_code}", response_model=PublicVenueOut)
 def get_venue_by_code(venue_code: str, db: Session = Depends(get_db)) -> PublicVenueOut:
     venue, facilities = venue_service.get_public_venue_by_code(db=db, venue_code=venue_code)
-    contact_phone = venue_service.resolve_venue_contact_phone(db=db, venue=venue)
     return PublicVenueOut(
         id=venue.id,
         name=venue.name,
@@ -88,7 +87,6 @@ def get_venue_by_code(venue_code: str, db: Session = Depends(get_db)) -> PublicV
         pass_style=getattr(venue, "pass_style", "standard") or "standard",
         address=venue.address,
         city=venue.city,
-        contact_phone=contact_phone,
         latitude=getattr(venue, "latitude", None),
         longitude=getattr(venue, "longitude", None),
         google_maps_url=getattr(venue, "google_maps_url", None),
@@ -102,13 +100,14 @@ def get_venue_by_code(venue_code: str, db: Session = Depends(get_db)) -> PublicV
         venue_type=getattr(venue, "venue_type", None),
         photos_json=getattr(venue, "photos_json", None),
         house_rules=getattr(venue, "house_rules", None),
+        about_text=getattr(venue, "about_text", None),
         cancellation_cutoff_hours=int(getattr(venue, "cancellation_cutoff_hours", 12) or 0)
         if getattr(venue, "cancellation_cutoff_hours", 12) is not None
         else 12,
         max_free_bookings_per_day=int(getattr(venue, "max_free_bookings_per_day", 1) or 0)
         if getattr(venue, "max_free_bookings_per_day", 1) is not None
         else 1,
-        whatsapp_deep_link=venue_service.build_whatsapp_booking_link_for_venue(db=db, venue=venue),
+        whatsapp_deep_link=None,
         facilities=[
             FacilityOut(
                 id=facility.id,

@@ -107,7 +107,7 @@
         </div>
 
         <div id="booking-blocked-banner" class="mx-4 mb-4 hidden rounded-xl border border-amber-300 bg-amber-50 p-4 sm:mx-5">
-          <p class="text-xs font-semibold leading-snug text-amber-900">Online &amp; Pay-at-Venue bookings are not yet enabled for this venue. Please call the venue directly to book a slot.</p>
+          <p class="text-xs font-semibold leading-snug text-amber-900">Online &amp; Pay-at-Venue bookings are not yet enabled for this venue. Please contact the venue on WhatsApp to book a slot.</p>
           <div id="booking-blocked-call"></div>
         </div>
 
@@ -1284,6 +1284,9 @@
       function cartPayAtVenueAllowed() {
         if (venue && venue.allow_pay_at_venue === false) return false;
         if (!venue) return true;
+        // No online route: a venue-level Pay at Venue switch is the only way to
+        // book, so a stale unit-level ONLINE_ONLY flag must not hide it.
+        if (!venueCanPayOnline() && venue.allow_pay_at_venue !== false) return true;
         var facilities = Array.isArray(venue.facilities) ? venue.facilities : [];
         var scoped = [];
         if (cartItems.length) {
@@ -1318,11 +1321,6 @@
         return key.indexOf('rzp_test_') === 0 || !!venue.upi_id;
       }
 
-      function venueContactPhoneDigits() {
-        var digits = String((venue && venue.contact_phone) || '').replace(/[^0-9+]/g, '');
-        return digits.replace(/[^0-9]/g, '').length >= 8 ? digits : '';
-      }
-
       function venuePaymentsBlocked() {
         if (!venue) return false;
         var hasPaidFacility = venueFacilities().some(function (facility) {
@@ -1353,10 +1351,9 @@
         if (banner) banner.classList.remove('hidden');
         var callMount = document.getElementById('booking-blocked-call');
         if (callMount) {
-          var digits = venueContactPhoneDigits();
-          callMount.innerHTML = digits
-            ? '<a href="tel:' + EZB.esc(digits) + '" class="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-sm font-bold text-white hover:bg-emerald-700">📞 Call Venue</a>'
-            : '<p class="mt-2 text-xs font-semibold text-amber-800">The venue phone number is not listed yet — please use the WhatsApp link above.</p>';
+          callMount.innerHTML = venue.whatsapp_deep_link
+            ? '<a href="' + EZB.esc(venue.whatsapp_deep_link) + '" target="_blank" rel="noopener noreferrer" class="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-sm font-bold text-white hover:bg-emerald-700">Message Venue on WhatsApp</a>'
+            : '<p class="mt-2 text-xs font-semibold text-amber-800">Please contact the venue on WhatsApp to book a slot.</p>';
         }
         return true;
       }
@@ -1886,15 +1883,11 @@
             ? 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(venue.latitude + ',' + venue.longitude)
             : ''
         );
-        var venuePhoneDigits = venueContactPhoneDigits();
-        var callLink = venuePhoneDigits
-          ? '<a href="tel:' + EZB.esc(venuePhoneDigits) + '" class="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-700 hover:bg-emerald-100">📞 Call Venue</a>'
-          : '';
         var mapLink = mapUrl
           ? '<a href="' + EZB.esc(mapUrl) + '" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-700 hover:bg-indigo-100">Map ↗</a>'
           : '';
-        var contactActions = (callLink || mapLink)
-          ? '<div class="mt-2 flex flex-wrap items-center gap-2">' + callLink + mapLink + '</div>'
+        var contactActions = mapLink
+          ? '<div class="mt-2 flex flex-wrap items-center gap-2">' + mapLink + '</div>'
           : '';
         var codePill = venue.venue_code
           ? '<span class="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-500">' + EZB.esc(venue.venue_code) + '</span>'
@@ -1924,6 +1917,10 @@
               : '') +
             '</div></div>'
           : '';
+        var aboutText = String(venue.about_text || '').trim();
+        var about = aboutText
+          ? '<p class="mt-2 text-sm leading-relaxed text-slate-600">' + EZB.esc(aboutText).replace(/\n/g, '<br>') + '</p>'
+          : '';
         var rules = venue.house_rules
           ? '<div class="mx-4 mt-4 rounded-xl bg-amber-50 p-3 text-xs text-amber-900 sm:mx-5"><p class="font-bold uppercase tracking-wide">House Rules</p><p class="mt-1">' + EZB.esc(venue.house_rules).replace(/\n/g, '<br>') + '</p></div>'
           : '';
@@ -1938,6 +1935,7 @@
           '      </div>',
           '      <p class="mt-1 text-sm text-slate-500">📍 ' + EZB.esc(venue.address) + ', ' + EZB.esc(venue.city) + '</p>',
           contactActions,
+          about,
           '    </div>',
           '  </div>',
           '</div>',
@@ -2906,6 +2904,38 @@
         });
       }
 
+      async function revealPassVenueContact(ticket, button) {
+        var code = ticket && ticket.booking_code;
+        if (!code) return;
+        button.disabled = true;
+        try {
+          var result = await EZB.api('/bookings/' + encodeURIComponent(code) + '/venue-contact');
+          var phone = String(result && result.venue_contact_phone || '').replace(/[^+\d]/g, '');
+          if (!phone) throw new Error('Venue contact is not available.');
+          button.classList.add('hidden');
+          var slot = document.getElementById('pass-contact-slot');
+          if (slot) slot.innerHTML = '<a href="tel:' + EZB.esc(phone) + '" class="underline">Call Venue · ' + EZB.esc(phone) + '</a>';
+        } catch (error) {
+          button.disabled = false;
+          EZB.toast(error.message || 'Could not load venue contact.');
+        }
+      }
+
+      async function revealBookingContact(code, button) {
+        var slot = button.nextElementSibling;
+        button.disabled = true;
+        try {
+          var result = await EZB.api('/bookings/' + encodeURIComponent(code) + '/venue-contact');
+          var phone = String(result && result.venue_contact_phone || '').replace(/[^+\d]/g, '');
+          if (!phone) throw new Error('Venue contact is not available.');
+          button.classList.add('hidden');
+          if (slot) slot.innerHTML = '<a href="tel:' + EZB.esc(phone) + '" class="font-bold underline">Call Venue · ' + EZB.esc(phone) + '</a>';
+        } catch (error) {
+          button.disabled = false;
+          EZB.toast(error.message || 'Could not load venue contact.');
+        }
+      }
+
       function renderEntryPass(ticket) {
         if (String(ticket.pass_style || 'standard') === 'standard') {
           renderStandardConfirmation(ticket);
@@ -2915,7 +2945,7 @@
         var ticketStatus = String(ticket.status || 'confirmed');
         var statusLabel = checkedIn ? 'CHECKED IN' : ticketStatus.toUpperCase() + (ticketStatus === 'confirmed' ? ' ✓' : '');
         var statusClass = checkedIn ? 'bg-amber-300 text-amber-950' : 'bg-emerald-400 text-emerald-950';
-        var contact = ticket.venue_contact_phone || '';
+        var contactReveal = '<button type="button" id="pass-contact-reveal" class="text-[11px] font-semibold text-emerald-300 underline">Show / Call Venue</button><span id="pass-contact-slot" class="block text-[11px] font-semibold text-emerald-300"></span>';
         var items = Array.isArray(ticket.items) ? ticket.items : [];
         var isCombined = !!ticket.combined && items.length > 0;
         var singleItem = isCombined && items.length === 1;
@@ -2955,7 +2985,7 @@
           '      <p class="mt-2 text-[11px] text-slate-400">Optional — for gate scanning</p>',
           '    </div>',
           '    <dl class="mt-4 grid grid-cols-2 gap-3 text-sm">',
-          '      <div><dt class="text-[10px] uppercase tracking-wide text-slate-400">Venue</dt><dd class="font-semibold">' + EZB.esc(ticket.venue_name) + '</dd>' + (contact ? '<a class="text-[11px] font-semibold text-emerald-300 underline" href="tel:' + encodeURIComponent(contact) + '">Contact: ' + EZB.esc(contact) + '</a>' : '') + '</div>',
+          '      <div><dt class="text-[10px] uppercase tracking-wide text-slate-400">Venue</dt><dd class="font-semibold">' + EZB.esc(ticket.venue_name) + '</dd>' + contactReveal + '</div>',
           '      <div><dt class="text-[10px] uppercase tracking-wide text-slate-400">Facility</dt><dd class="font-semibold">' + (multiItem ? ticket.items.length + ' units' : EZB.esc((firstItem && firstItem.facility_name) || ticket.facility_name || '')) + '</dd></div>',
           '      <div><dt class="text-[10px] uppercase tracking-wide text-slate-400">Date</dt><dd class="font-semibold">' + (multiItem ? 'Multiple slots' : firstItem ? humanDateLabel(firstItem.slot_date) : EZB.esc(ticket.slot_date)) + '</dd></div>',
           '      <div><dt class="text-[10px] uppercase tracking-wide text-slate-400">Time</dt><dd class="font-semibold">' + (multiItem ? 'See items below' : firstItem ? EZB.timeShort(firstItem.start_time) + ' - ' + EZB.timeShort(firstItem.end_time) : EZB.timeShort(ticket.start_time) + ' - ' + EZB.timeShort(ticket.end_time)) + '</dd></div>',
@@ -2987,6 +3017,8 @@
         document.getElementById('ticket-share').addEventListener('click', function () {
           shareTicket(ticket);
         });
+        var passContactReveal = document.getElementById('pass-contact-reveal');
+        if (passContactReveal) passContactReveal.addEventListener('click', function () { revealPassVenueContact(ticket, passContactReveal); });
         document.getElementById('pass-open-game').addEventListener('change', async function (event) {
           var enabled = event.target.checked;
           try {
@@ -3354,11 +3386,7 @@
         var cutoffBlocked = confirmed && isUpcomingBooking(booking) && !booking.checked_in_at && !booking.can_reschedule && !booking.can_cancel;
         var cutoffNotice = '';
         if (cutoffBlocked) {
-          var waPhone = String(booking.venue_contact_phone || '').replace(/[^0-9]/g, '');
-          var cutoffLabel = 'Cutoff passed — Contact Venue';
-          cutoffNotice = waPhone
-            ? '<a href="https://wa.me/' + waPhone + '?text=' + encodeURIComponent('Hi, I need help with booking ' + code) + '" target="_blank" rel="noopener" class="mt-2 inline-block text-[11px] font-bold text-amber-700 underline">' + cutoffLabel + '</a>'
-            : '<p class="mt-2 text-[11px] font-bold text-amber-700">' + cutoffLabel + '</p>';
+          cutoffNotice = '<button type="button" data-booking-contact="' + EZB.esc(code) + '" class="mt-2 inline-block text-[11px] font-bold text-amber-700 underline">Cutoff passed — Show / Call Venue</button><span data-booking-contact-slot class="block text-[11px] font-bold text-amber-700"></span>';
         }
         var bookAgainLink = cancelled || pendingPayment
           ? ''
@@ -3514,6 +3542,11 @@
         if (pastMore) {
           pastPage += 1;
           renderBookings();
+          return;
+        }
+        var contactButton = event.target.closest('[data-booking-contact]');
+        if (contactButton) {
+          await revealBookingContact(contactButton.dataset.bookingContact, contactButton);
           return;
         }
         var passButton = event.target.closest('[data-pass-code]');

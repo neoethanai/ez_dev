@@ -860,12 +860,18 @@
         <p class="mt-1 text-xs text-slate-500">Account preferences for your EzziBook portal.</p>
         <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div class="min-w-0 rounded-xl border border-slate-200 p-3">
-            <p class="text-xs font-bold uppercase tracking-wide text-slate-500">Display name</p>
+            <p class="text-xs font-bold uppercase tracking-wide text-slate-500">Display name (saved)</p>
             <p class="mt-1 flex min-w-0 flex-wrap items-center gap-2">
-              <span id="settings-name" class="min-w-0 break-words text-sm font-semibold text-slate-800">—</span>
+              <span id="settings-name" class="min-w-0 flex-1 break-words text-sm font-semibold text-slate-800">—</span>
               <span id="settings-role-badge" class="shrink-0 rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-700">Owner</span>
             </p>
             <button id="settings-edit-name" type="button" class="mt-2 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white">Edit Name</button>
+          </div>
+          <div class="min-w-0 rounded-xl border border-slate-200 p-3">
+            <p class="text-xs font-bold uppercase tracking-wide text-slate-500">Account phone number</p>
+            <p id="settings-phone" class="mt-1 break-words text-sm font-semibold text-slate-800">—</p>
+            <p class="mt-1 text-[11px] leading-snug text-slate-500">This is the phone number used for login and owner verification.</p>
+            <button id="settings-request-phone-change" type="button" class="mt-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100">Request Phone Number Change</button>
           </div>
           <div class="min-w-0 rounded-xl border border-slate-200 p-3">
             <p class="text-xs font-bold uppercase tracking-wide text-slate-500">New-booking sound</p>
@@ -1148,11 +1154,11 @@
     </form>
   </aside>
 
-  <script src="/static/app.js?v=47"></script>
+  <script src="/static/app.js?v=48"></script>
 
   <script>
   (function () {
-    var state = { venues: [], facilities: [], presets: [], selectedFacilityId: null, slotCategoryKey: '', slotAllCategory: false, bookings: [], bookingOffset: 0, bookingFilter: 'today', needsActionOnly: false, bookingSearch: '', bookingFacilityId: '', bookingStatusFilter: 'all', bookingSort: 'newest', bookingCategory: '', bookingTotal: 0, bookingsRequestSeq: 0, ledgerStartDate: '', ledgerEndDate: '', slotModal: null, isStaff: false, staffRole: null, pricingInfo: null, staffByVenue: {}, extraFacilityFeePaise: null, gstEnabled: false, gstRatePercent: 0, gstInclusive: false, assistedSetupFeePaise: null, assistedSetupFeeInr: null, supportWhatsappNumber: '', platformNotice: '', followupVenueId: null, followups: null, seenBookingIds: Object.create(null), syncInFlight: false, quotaError: null, scheduleAlerts: [], scheduleAlertsHidden: false, scheduleAlertsShowAll: false, scheduleOverview: null, scheduleHistoryLogs: [], scheduleHistoryShowAll: false, scheduleHistoryFilter: 'all', quotaUnlockOrder: null, supportTickets: [], selectedVenueId: null, activeVenueCategory: '', quickSlotIds: [], quickShowPast: false, showPastSlots: false, scheduleView: 'list', matrixSlots: [], matrixBookings: [], dailyRows: [], subscription: null, invoices: [], deskOpenSections: {} };
+    var state = { venues: [], facilities: [], presets: [], selectedFacilityId: null, slotCategoryKey: '', slotAllCategory: false, bookings: [], bookingOffset: 0, bookingFilter: 'today', needsActionOnly: false, bookingSearch: '', bookingFacilityId: '', bookingStatusFilter: 'all', bookingSort: 'newest', bookingCategory: '', bookingTotal: 0, bookingsRequestSeq: 0, ledgerStartDate: '', ledgerEndDate: '', slotModal: null, isStaff: false, staffRole: null, pricingInfo: null, staffByVenue: {}, extraFacilityFeePaise: null, gstEnabled: false, gstRatePercent: 0, gstInclusive: false, assistedSetupFeePaise: null, assistedSetupFeeInr: null, supportWhatsappNumber: '', platformNotice: '', followupVenueId: null, followups: null, seenBookingIds: Object.create(null), syncInFlight: false, quotaError: null, scheduleAlerts: [], scheduleAlertsHidden: false, scheduleAlertsShowAll: false, scheduleOverview: null, scheduleHistoryLogs: [], scheduleHistoryShowAll: false, scheduleHistoryFilter: 'all', quotaUnlockOrder: null, supportTickets: [], selectedVenueId: null, activeVenueCategory: '', quickSlotIds: [], quickShowPast: false, showPastSlots: false, scheduleView: 'list', matrixSlots: [], matrixBookings: [], dailyRows: [], subscription: null, invoices: [], deskOpenSections: {}, deskOpenCards: Object.create(null) };
     var NOTICE_DISMISS_KEY = 'ezzibook_platform_notice_dismissed';
     var QUOTA_UTR_PATTERN = /^[A-Za-z0-9]{12,35}$/;
     // Keep this identical to WALK_IN_ROUTE in app/routers/owner.py (plus the router prefix).
@@ -1230,13 +1236,14 @@
     }
 
     function paymentBadge(v) {
-      if (v && (v.is_verified || hasLiveGatewayKeys(v))) {
-        return v.is_verified
-          ? { label: '✓ Verified · Online Payments Active', cls: 'border-emerald-200 bg-emerald-50 text-emerald-700' }
-          : { label: '✓ Online Gateway Active', cls: 'border-emerald-200 bg-emerald-50 text-emerald-700' };
+      if (v && v.is_verified) {
+        return { label: '✓ Verified · Public Listing Active', cls: 'border-emerald-200 bg-emerald-50 text-emerald-700' };
+      }
+      if (v && hasLiveGatewayKeys(v)) {
+        return { label: '✓ Online Gateway Active · Verification Pending', cls: 'border-emerald-200 bg-emerald-50 text-emerald-700' };
       }
       if (v && (v.upi_id || v.payment_mode === 'BOTH' || v.payment_mode === 'PAY_AT_VENUE')) {
-        return { label: 'Pay at Venue Active', cls: 'border-sky-200 bg-sky-50 text-sky-700' };
+        return { label: 'Pay at Venue Active · Verification Pending', cls: 'border-sky-200 bg-sky-50 text-sky-700' };
       }
       return { label: 'Payment Setup Needed', cls: 'border-amber-200 bg-amber-50 text-amber-700' };
     }
@@ -1843,7 +1850,7 @@
       if (!s.token) { location.href = '/'; return false; }
       if (s.role !== 'owner' && s.role !== 'staff') { EZB.toast('Counter account required.'); location.href='/'; return false; }
       state.isStaff = s.role === 'staff';
-      $('owner-name').textContent = EZB.maskPhone(s.phone || '');
+      $('owner-name').textContent = s.full_name || EZB.maskPhone(s.phone || '');
       $('owner-identity-pill').classList.remove('hidden');
       return true;
     }
@@ -1933,12 +1940,20 @@
     async function loadSubscription() {
       if (state.isStaff) return;
       try {
-        var results = await Promise.all([
+        var requests = [
           EZB.api('/api/v1/owner/subscription'),
           EZB.api('/api/v1/owner/invoices'),
-        ]);
+        ];
+        // Refresh the live pricing snapshot with the subscription so a newly
+        // activated venue appears in the breakdown at the same total shown in
+        // the plan-acceptance line (e.g. ₹1,299 + ₹1,099 = ₹2,398/mo).
+        if (!state.isStaff) {
+          requests.push(EZB.api('/venues/pricing-info').catch(function(){ return null; }));
+        }
+        var results = await Promise.all(requests);
         state.subscription = results[0];
         state.invoices = results[1] || [];
+        if (!state.isStaff && results[2]) state.pricingInfo = results[2];
       } catch (err) {
         state.subscription = null;
         state.invoices = [];
@@ -2005,9 +2020,9 @@
           upcoming_plan: sub.upcoming_plan,
           notice_banner: sub.upcoming_notice || state.pricingInfo.notice_banner || ''
         });
-        var breakdownBox = $('billing-breakdown');
-        if (breakdownBox) breakdownBox.innerHTML = renderBillingBreakdown(state.pricingInfo);
       }
+      var breakdownBox = $('billing-breakdown');
+      if (breakdownBox) breakdownBox.innerHTML = renderBillingBreakdown(state.pricingInfo, sub);
     }
 
     function renderInvoiceHistory() {
@@ -2140,13 +2155,16 @@
       var breakdown = $('billing-breakdown');
       renderSubscriptionCard();
       renderInvoiceHistory();
-      if (breakdown) breakdown.innerHTML = renderBillingBreakdown(state.pricingInfo);
+      if (breakdown) breakdown.innerHTML = renderBillingBreakdown(state.pricingInfo, state.subscription);
       if (!box) return;
       if (!state.venues.length) {
         box.innerHTML = '<p class="text-xs text-slate-400">No venues yet. Create one under Venues &amp; Setup.</p>';
         return;
       }
-      var billingVenues = state.venues.filter(function(v){ return String(v.id) === String(activeVenueId()); });
+      // Billing & GST is owner-wide, so list every active venue instead of
+      // limiting the cards to whichever venue the workspace switcher has open.
+      var billingVenues = state.venues.filter(function(v){ return !!v.is_paid_active; });
+      if (!billingVenues.length) billingVenues = state.venues.slice();
       box.innerHTML = billingVenues.map(function(v){
         var rateBps = Number(v.gst_rate_bps || 0);
         var rateLabel = rateBps ? (rateBps / 100) + '%' : '0%';
@@ -2165,23 +2183,48 @@
       }).join('');
     }
 
-    function renderBillingBreakdown(info) {
-      if (!info || !info.current_plan) return '';
+    function renderBillingBreakdown(info, subscription) {
+      if (!info || !info.current_plan) {
+        var fallbackTotal = Number((subscription && subscription.amount_due_paise) || 0);
+        if (!fallbackTotal) return '';
+        return '<div class="rounded-2xl border border-indigo-200 bg-indigo-50/70 p-5 shadow-sm">' +
+          '<div class="flex flex-wrap items-center justify-between gap-2">' +
+            '<div><p class="text-sm font-bold uppercase tracking-widest text-indigo-700">Live Billing Breakdown</p>' +
+            '<p class="mt-0.5 text-sm text-indigo-900">Active venues = <strong>' + inrWhole(fallbackTotal) + '/mo</strong></p></div>' +
+            '<span class="rounded-full bg-indigo-600 px-2.5 py-1 text-xs font-black text-white">' + inrWhole(fallbackTotal) + '/mo</span>' +
+          '</div></div>';
+      }
       var first = Number(info.current_plan.first_venue_price || 0);
       var addVenue = Number(info.current_plan.additional_venue_price || 0);
       var addCat = Number(info.current_plan.additional_category_price || 0);
       var venues = Number(info.active_venue_count || 0);
       var extra = Number(info.extra_category_count || 0);
-      var total = Number(info.monthly_total_paise || 0);
+      var computedTotal = venues > 0
+        ? first + (venues - 1) * addVenue + extra * addCat
+        : 0;
+      // Plan acceptance reads subscription.amount_due_paise, so prefer it as the
+      // single displayed total and fall back to the identical pricing formula.
+      var total = subscription && subscription.amount_due_paise != null
+        ? Number(subscription.amount_due_paise)
+        : (Number(info.monthly_total_paise || 0) || computedTotal);
       var maxVenues = Number(info.max_venues || 3);
       var lines = [];
       if (venues) {
-        lines.push('<p class="flex items-baseline justify-between gap-2"><span>' + venues + ' Venue' + (venues === 1 ? '' : 's') + ' (' + inrWhole(first) + ')</span><span class="text-right">' + inrWhole(first) + '</span></p>');
-        if (venues > 1) lines.push('<p class="flex items-baseline justify-between gap-2"><span>' + (venues - 1) + ' Additional Venue' + (venues === 2 ? '' : 's') + ' (' + inrWhole(addVenue) + ' each)</span><span class="text-right">' + inrWhole((venues - 1) * addVenue) + '</span></p>');
+        lines.push('<p class="flex items-baseline justify-between gap-2"><span>1 Venue (' + inrWhole(first) + ')</span><span class="text-right">' + inrWhole(first) + '</span></p>');
+        if (venues > 1) {
+          lines.push('<p class="flex items-baseline justify-between gap-2"><span>' + (venues - 1) + ' Additional Venue' + (venues === 2 ? '' : 's') + ' (' + inrWhole(addVenue) + ' each)</span><span class="text-right">' + inrWhole((venues - 1) * addVenue) + '</span></p>');
+        }
       }
       if (extra) lines.push('<p class="flex items-baseline justify-between gap-2"><span>' + extra + ' Extra Categor' + (extra === 1 ? 'y' : 'ies') + ' (' + inrWhole(addCat) + ' each)</span><span class="text-right">' + inrWhole(extra * addCat) + '</span></p>');
-      var summary = (venues ? venues + ' Venue' + (venues === 1 ? '' : 's') + ' (' + inrWhole(first) + ')' : '') +
-        (extra ? ' + ' + extra + ' Extra Categor' + (extra === 1 ? 'y' : 'ies') + ' (' + inrWhole(addCat) + ')' : '');
+      var summaryParts = [];
+      if (venues) {
+        var summaryFormula = venues === 1
+          ? inrWhole(first)
+          : inrWhole(first) + ' + ' + (venues === 2 ? inrWhole(addVenue) : (venues - 1) + ' × ' + inrWhole(addVenue));
+        summaryParts.push(venues + ' Venue' + (venues === 1 ? '' : 's') + ' (' + summaryFormula + ')');
+      }
+      if (extra) summaryParts.push(extra + ' Extra Categor' + (extra === 1 ? 'y' : 'ies') + ' (' + inrWhole(addCat) + ')');
+      var summary = summaryParts.join(' + ');
       var note = '';
       if (venues > 0) {
         note = 'Adding a venue: <strong>' + inrWhole(addVenue) + '/mo incl. 1 category</strong> · Adding a category: <strong>+' + inrWhole(addCat) + '/mo</strong>';
@@ -2241,6 +2284,18 @@
       }
       var soundBtn = $('settings-sound-btn');
       if (soundBtn) soundBtn.textContent = EZB.soundEnabled() ? 'Sound On' : 'Muted';
+      var phoneEl = $('settings-phone');
+      if (phoneEl) phoneEl.textContent = s.phone || '—';
+      var phoneChangeBtn = $('settings-request-phone-change');
+      if (phoneChangeBtn) {
+        var canRequest = !state.isStaff;
+        phoneChangeBtn.disabled = !canRequest;
+        phoneChangeBtn.classList.toggle('opacity-50', !canRequest);
+        phoneChangeBtn.classList.toggle('cursor-not-allowed', !canRequest);
+        phoneChangeBtn.title = state.isStaff
+          ? 'Only the venue owner account can request a login phone number change.'
+          : 'Submit a Super Admin review request';
+      }
     }
 
     function openSidebar() {
@@ -2285,7 +2340,8 @@
     $('owner-edit-name').addEventListener('click', function(){
       closeOwnerMenu();
       EZB.openEditNameModal({ onSuccess: function(me){
-        $('owner-name').textContent = EZB.maskPhone(me.phone || '');
+        renderSettings();
+        $('owner-name').textContent = (me && me.full_name) || EZB.maskPhone((me && me.phone) || '');
       }});
     });
 
@@ -2665,6 +2721,12 @@
         if (!key) return;
         state.deskOpenSections[key] = !!el.open;
       });
+      root.querySelectorAll('[data-booking-card]').forEach(function (card) {
+        var key = card.getAttribute('data-booking-card');
+        var details = card.querySelector('[data-card-details]');
+        if (!key || !details) return;
+        state.deskOpenCards[key] = !details.classList.contains('hidden');
+      });
     }
 
     function restoreDeskSectionState() {
@@ -2674,6 +2736,12 @@
         var key = el.getAttribute('data-desk-section');
         if (!key || !(key in state.deskOpenSections)) return;
         el.open = !!state.deskOpenSections[key];
+      });
+      root.querySelectorAll('[data-booking-card]').forEach(function (card) {
+        var key = card.getAttribute('data-booking-card');
+        var details = card.querySelector('[data-card-details]');
+        if (!key || !details || !(key in state.deskOpenCards)) return;
+        details.classList.toggle('hidden', !state.deskOpenCards[key]);
       });
     }
 
@@ -2742,7 +2810,12 @@
       var card = event.target.closest('[data-booking-card]');
       if (!card) return;
       var details = card.querySelector('[data-card-details]');
-      if (details) details.classList.toggle('hidden');
+      if (!details) return;
+      // Taps inside the open details (text, pills, inputs) must not fold it shut.
+      if (event.target.closest('[data-card-details]')) return;
+      details.classList.toggle('hidden');
+      var key = card.getAttribute('data-booking-card');
+      if (key) state.deskOpenCards[key] = !details.classList.contains('hidden');
     });
     // Track collapsible desk sections so background refreshes preserve open/closed state.
     $('owner-bookings').addEventListener('toggle', function(event){
@@ -3964,7 +4037,7 @@
       '</form>';
     }
 
-    function groupedFacilities(facilities, collapsedByDefault, venueId) {
+    function groupedFacilities(facilities, collapsedByDefault, venueId, canAdd) {
       // Single-active-category workspace: tabs pick one category, only its units render.
       var groups = [];
       var byCategory = Object.create(null);
@@ -3984,7 +4057,7 @@
           (active ? 'border-emerald-600 bg-emerald-600 text-white' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50') + '">' +
           esc(group.label) + ' <span class="text-[10px] font-semibold opacity-75">' + group.items.length + '</span></button>';
       }).join('') +
-        '<button type="button" data-venue-add-category="' + venueId + '" class="shrink-0 rounded-full border border-dashed border-indigo-300 bg-white px-3 py-1.5 text-xs font-bold text-indigo-600 hover:bg-indigo-50">+ Add Category</button>';
+        (canAdd === false ? '' : '<button type="button" data-venue-add-category="' + venueId + '" class="shrink-0 rounded-full border border-dashed border-indigo-300 bg-white px-3 py-1.5 text-xs font-bold text-indigo-600 hover:bg-indigo-50">+ Add Category</button>');
       var group = byCategory[state.activeVenueCategory];
       var rows = group.items.map(function(f){
         return '<div data-facility-card="'+f.id+'" class="rounded-lg border border-slate-200 p-2.5">' +
@@ -4158,13 +4231,13 @@
       var manualUpi = v.allow_manual_upi === true;
       var onlineReady = verified || hasLiveGatewayKeys(v);
       var verificationStatus = verified
-        ? '<div class="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800"><p class="font-bold">✓ Verified Venue · Listed on Public Discovery &amp; Online UPI Active</p></div>'
-        : onlineReady
-          ? '<div class="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800"><p class="font-bold">✓ Online Gateway Active · Direct UPI QR &amp; Online Payments Unlocked</p></div>'
-          : (payAtVenue ? '<div class="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800"><p class="font-bold">Pay at Venue Active — Connect a live Payment Gateway to accept instant online payments &amp; unlock Public Listing</p></div>' : '<div class="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800"><p class="font-bold">No Payment Mode Active Yet — Check \'Allow Pay at Venue\' on the right or connect a live Payment Gateway to start accepting bookings</p></div>');
+        ? '<div class="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800"><p class="font-bold">✓ Verified Venue · Public Listing Active</p></div>'
+        : hasLiveGatewayKeys(v)
+          ? '<div class="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800"><p class="font-bold">✓ Online Gateway Active · Public Listing unlocks after Admin verification</p></div>'
+          : (payAtVenue ? '<div class="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800"><p class="font-bold">Pay at Venue Active — Public Listing unlocks after Admin verification; connect a live Payment Gateway for instant online payments</p></div>' : '<div class="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800"><p class="font-bold">No Payment Mode Active Yet — Check \'Allow Pay at Venue\' on the right or connect a live Payment Gateway; Public Listing unlocks after Admin verification</p></div>');
       var upiCardTitle = onlineReady ? 'Direct UPI Fallback & Counter' : 'Venue UPI ID (VPA)';
       var upiHelper = onlineReady ? '' :
-        '<p class="mt-2 rounded-lg bg-amber-50 px-2 py-1.5 text-[11px] font-semibold text-amber-800">Save your UPI ID now. Direct UPI QR unlocks once your venue is Admin-verified or a live gateway is connected — GSTIN/Udyam is optional.</p>';
+        '<p class="mt-2 rounded-lg bg-amber-50 px-2 py-1.5 text-[11px] font-semibold text-amber-800">Save your UPI ID and Pay at Venue settings now — live gateway keys are optional for saving. Direct UPI QR unlocks once your venue is Admin-verified or a live gateway is connected; GSTIN/Udyam is optional.</p>';
       var upiFields = manualUpi
         ? '<p class="text-xs font-bold uppercase tracking-wide text-slate-700">' + upiCardTitle + '</p>' +
           '<label class="mt-2 block text-[11px] font-semibold uppercase tracking-wide text-slate-500">Venue UPI ID (VPA)' +
@@ -4240,7 +4313,7 @@
                 '<h4 class="text-sm font-bold text-slate-800">Units &amp; Categories</h4>' +
                 '<span class="ezb-count-badge whitespace-nowrap">'+unitCount+' units • '+categoryCount+'/'+maxCategories+' categories</span></div>' +
               '<div class="px-3 py-2.5">' +
-                groupedFacilities(facilities, categoryCount >= 2, v.id) +
+                groupedFacilities(facilities, categoryCount >= 2, v.id, !!v.is_paid_active) +
                 (state.quotaError && String(state.quotaError.venue_id) === String(v.id)
                   ? '<div class="mt-3 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">' +
                     '<p class="font-semibold">' + esc(state.quotaError.detail.message || 'Facility category quota reached.') + '</p>' +
@@ -4781,7 +4854,9 @@
         try {
           var order = await EZB.api('/venues/' + payBtn.dataset.payVenue + '/pay-registration', { method:'POST' });
           await EZB.api('/payments/mock-confirm/' + order.gateway_order_id, { method:'POST' });
-          EZB.toast('Venue activated.', 'success'); loadVenues();
+          EZB.toast('Venue activated. GST invoice added to Billing & GST.', 'success');
+          await loadVenues();
+          await loadSubscription();
         } catch(err){ EZB.toast(err.message); }
         return;
       }
@@ -4912,13 +4987,15 @@
         var hasOnline = !!razorpayId || !!merchantId || !!upiId;
         var body = {
           venue_id: Number(paymentForm.dataset.paymentForm),
-          upi_id: upiId,
-          upi_payee_name: String(pfd.get('upi_payee_name') || '').trim() || null,
           payment_mode: payAtVenue ? (hasOnline ? 'BOTH' : 'PAY_AT_VENUE') : 'ONLINE_ONLY',
           business_reg_no: String(pfd.get('business_reg_no') || '').trim() || null,
           payment_gateway: gateway,
           apply_to_all_venues: !!pfd.get('apply_to_all')
         };
+        // Only send fields that are actually on screen, so saving Pay at Venue
+        // (or a gateway switch) never clears a saved UPI ID that is hidden.
+        if (pfd.has('upi_id')) body.upi_id = upiId;
+        if (pfd.has('upi_payee_name')) body.upi_payee_name = String(pfd.get('upi_payee_name') || '').trim() || null;
         if (gateway === 'razorpay') {
           body.razorpay_key_id = razorpayId;
           body.razorpay_key_secret = String(pfd.get('razorpay_key_secret') || '').trim() || null;
@@ -6453,11 +6530,33 @@
       var value = $('subscription-gstin').value.trim().toUpperCase();
       saveSubscriptionConsent({ gstin: value }, 'Business GSTIN saved');
     });
-    $('settings-edit-name').addEventListener('click', function(){
+    $('settings-edit-name').addEventListener('click', function(event){
+      if (event) event.preventDefault();
       EZB.openEditNameModal({ onSuccess: function(me){
-        $('owner-name').textContent = EZB.maskPhone(me.phone || '');
+        var savedName = (me && (me.full_name || me.name)) || '';
+        var cached = EZB.session() || {};
+        if (savedName && cached.full_name !== savedName) {
+          EZB.saveSession(cached.token, cached.role, cached.phone, savedName);
+        }
         renderSettings();
+        $('owner-name').textContent = savedName || EZB.maskPhone((me && me.phone) || '');
       }});
+    });
+    $('settings-request-phone-change').addEventListener('click', function(event){
+      if (event) event.preventDefault();
+      var s = EZB.session() || {};
+      var venueId = state.selectedVenueId || (state.venues[0] && state.venues[0].id) || null;
+      EZB.openPhoneChangeRequestModal({
+        venueId: venueId,
+        currentPhone: s.phone,
+        onSuccess: function(result){
+          renderSettings();
+          if (typeof loadSupportTickets === 'function') loadSupportTickets();
+          if (result && result.requested_phone) {
+            EZB.toast('Requested: ' + result.requested_phone + ' · awaiting Super Admin review.', 'success');
+          }
+        }
+      });
     });
     $('settings-sound-btn').addEventListener('click', function(){
       EZB.setSoundEnabled(!EZB.soundEnabled());
