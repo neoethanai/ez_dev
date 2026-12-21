@@ -279,7 +279,10 @@ class FacilityCreate(BaseModel):
     slot_duration_minutes: int = 60
     payment_mode: PaymentMode = "BOTH"
     weekend_price: Decimal | None = None
+    duration_prices_json: str | None = None
     allow_player_joins: bool | None = None
+    allow_duration_extend: bool | None = None
+    extension_step_minutes: int | None = Field(default=None, ge=5, le=1440)
 
 
 class FacilityUpdate(BaseModel):
@@ -291,8 +294,11 @@ class FacilityUpdate(BaseModel):
     slot_duration_minutes: int | None = None
     payment_mode: PaymentMode | None = None
     weekend_price: Decimal | None = None
+    duration_prices_json: str | None = None
     is_active: bool | None = None
     allow_player_joins: bool | None = None
+    allow_duration_extend: bool | None = None
+    extension_step_minutes: int | None = Field(default=None, ge=5, le=1440)
 
 
 class FacilityOut(BaseModel):
@@ -305,9 +311,13 @@ class FacilityOut(BaseModel):
     price_per_slot_paise: int
     slot_duration_minutes: int
     payment_mode: str = "BOTH"
+    booking_mode: BookingMode = "BOTH"
     weekend_price: Decimal | None = None
+    duration_prices_json: str | None = None
     is_active: bool
     allow_player_joins: bool = True
+    allow_duration_extend: bool = True
+    extension_step_minutes: int | None = None
 
 
 class CategoryBulkUpdate(BaseModel):
@@ -324,6 +334,8 @@ class CategoryBulkUpdate(BaseModel):
     booking_mode: BookingMode | None = None
     is_paid_booking: bool | None = None
     allow_player_joins: bool | None = None
+    allow_duration_extend: bool | None = None
+    extension_step_minutes: int | None = Field(default=None, ge=5, le=1440)
     update_existing_available_slots: bool = True
 
     @field_validator("category")
@@ -362,6 +374,7 @@ class FacilityBulkCreate(BaseModel):
     """Generate `count` numbered units in one transaction.
 
     `price_per_slot` follows the project convention and is an integer in paise.
+    Extension settings mirror single-unit creation and apply to every unit.
     """
 
     category: str = Field(min_length=1, max_length=80)
@@ -371,6 +384,8 @@ class FacilityBulkCreate(BaseModel):
     price_per_slot: int = Field(default=0, ge=0)
     is_paid: bool = True
     slot_duration_minutes: int = Field(default=60, ge=15, le=1440)
+    allow_extension: bool = False
+    extension_increment_mins: int | None = Field(default=None, ge=5, le=1440)
 
 
 class VenuePhotoOut(BaseModel):
@@ -424,9 +439,13 @@ class CounterFacilityOut(BaseModel):
     price_per_slot_paise: int
     slot_duration_minutes: int
     payment_mode: str = "BOTH"
+    booking_mode: BookingMode = "BOTH"
     weekend_price: Decimal | None = None
+    duration_prices_json: str | None = None
     is_active: bool
     allow_player_joins: bool = True
+    allow_duration_extend: bool = True
+    extension_step_minutes: int | None = None
 
 
 class WhatsAppLinkOut(BaseModel):

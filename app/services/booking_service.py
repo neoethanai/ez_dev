@@ -49,6 +49,7 @@ from app.schemas.booking import (
     TicketOut,
     TicketParticipantOut,
     TicketQrOut,
+    UpdateWalkInCustomerRequest,
     VenueContactOut,
     WalkInBookingRequest,
 )
@@ -67,7 +68,7 @@ from app.schemas.payment import (
     RazorpayOrderOut,
     RazorpayVerifyIn,
 )
-from app.services import staff_service, whatsapp_service
+from app.services import booking_pricing_service, staff_service, whatsapp_service
 
 SLOT_BOOKING_PURPOSE = "slot_booking"
 RESCHEDULE_TOPUP_PURPOSE = "slot_reschedule_topup"
@@ -339,13 +340,10 @@ def _slot_amount(db: Session, slot: Slot) -> tuple[Facility, Venue, int]:
     venue = db.get(Venue, facility.venue_id)
     if venue is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Venue not found")
-    effective_price = (
-        slot.custom_price_paise
-        if slot.custom_price_paise is not None
-        else facility.price_per_slot_paise
+    effective_price = booking_pricing_service.effective_slot_price_paise(
+        facility, slot, slot.slot_date
     )
-    amount_paise = 0 if (not facility.is_paid_booking or effective_price == 0) else effective_price
-    return facility, venue, amount_paise
+    return facility, venue, effective_price
 
 
 def _require_owner(owner: User) -> None:
@@ -549,19 +547,29 @@ def _to_out(db: Session, booking: Booking) -> BookingOut:
         else None
     )
 
+    start_time = getattr(booking, "start_time", None) or (slot.start_time if slot is not None else None)
+    end_time = slot.end_time if slot is not None else None
+    duration_minutes = getattr(booking, "duration_minutes", None)
+    if start_time is not None and duration_minutes:
+        try:
+            end_time = booking_pricing_service.interval_end_time(start_time, int(duration_minutes))
+        except Exception:
+            pass
+
     return BookingOut(
         id=booking.id,
         booking_code=booking.booking_code,
         cart_group_code=getattr(booking, "cart_group_code", None),
         slot_id=booking.slot_id,
+        duration_minutes=duration_minutes,
         facility_id=booking.facility_id,
         venue_id=booking.venue_id,
         venue_name=venue.name if venue is not None else None,
         venue_code=venue.venue_code if venue is not None else None,
         facility_name=facility.name if facility is not None else None,
-        slot_date=slot.slot_date if slot is not None else None,
-        start_time=slot.start_time if slot is not None else None,
-        end_time=slot.end_time if slot is not None else None,
+        slot_date=(getattr(booking, "slot_date", None) or (slot.slot_date if slot is not None else None)),
+        start_time=start_time,
+        end_time=end_time,
         booking_source=booking.booking_source,
         amount_paise=booking.amount_paise,
         status=booking.status,
@@ -759,35 +767,139 @@ def backfill_booking_slot_fields(db: Session) -> int:
     return updated
 
 
+def _cart_group_key(booking: Booking) -> str:
+    """Shared key for rows that should render as one customer pass card.
+
+    Multi-court cart checkouts share cart_group_code and are consolidated into
+    one pass (grouped by cart+date). Owner desk uses its own per-court grouping.
+    """
+    group_code = (getattr(booking, "cart_group_code", None) or "").strip().upper()
+    booking_date = getattr(booking, "slot_date", None)
+    date_key = booking_date.isoformat() if hasattr(booking_date, "isoformat") else str(booking_date or "")
+    if group_code:
+        return f"GROUP:{group_code}:{date_key}"
+    return f"BOOKING:{(booking.booking_code or '').strip().upper()}"
+
+
+def _group_cart_bookings(bookings: list[Booking]) -> list[list[Booking]]:
+    """Group rows into pass cards, keeping first-seen order."""
+    grouped: dict[str, list[Booking]] = {}
+    for booking in bookings:
+        grouped.setdefault(_cart_group_key(booking), []).append(booking)
+    return list(grouped.values())
+
+
+def _dedupe_cart_bookings(bookings: list[Booking]) -> list[Booking]:
+    """Keep one representative row per cart group (or per booking when ungrouped)."""
+    return [rows[0] for rows in _group_cart_bookings(bookings)]
+
+
+def _grouped_booking_out(db: Session, rows: list[Booking]) -> BookingOut:
+    """Collapse one cart into a single customer pass card.
+
+    Multi-court carts are consolidated: all courts shown, exact booked time
+    window (earliest start + booked duration, not slot-grid end), combined amount.
+    Cancel stays scoped to the group; Reschedule is only offered for single-slot carts.
+    """
+    item = _to_out(db, rows[0])
+    if len(rows) < 2:
+        return item
+    parts = [_to_out(db, row) for row in rows]
+    starts = [part.start_time for part in parts if part.start_time is not None]
+    ends = [part.end_time for part in parts if part.end_time is not None]
+    if starts:
+        item.start_time = min(starts)
+    if ends:
+        durations = [int(getattr(row, "duration_minutes", 0) or 0) for row in rows]
+        unique_durations = {d for d in durations if d > 0}
+        if item.start_time is not None and len(unique_durations) == 1 and max(starts) is not None:
+            total_minutes = next(iter(unique_durations))
+            total_end = booking_pricing_service.interval_end_time(item.start_time, total_minutes)
+            # create_booking stores total duration on each row; when it extends
+            # beyond the last row start, treat as total. Otherwise fall back to
+            # per-row max end (legacy per-row duration shape).
+            item.end_time = total_end if total_end > max(starts) else max(ends)
+        else:
+            item.end_time = max(ends)
+    item.amount_paise = sum(int(part.amount_paise or 0) for part in parts)
+    item.refund_amount_paise = sum(int(part.refund_amount_paise or 0) for part in parts)
+    item.can_cancel = all(part.can_cancel for part in parts)
+    item.can_reschedule = False
+    # Consolidated pass shows all booked courts/units.
+    names: list[str] = []
+    for part in parts:
+        name = (part.facility_name or "").strip()
+        if name and name not in names:
+            names.append(name)
+    if names:
+        item.facility_name = ", ".join(names)
+    group_code = (rows[0].cart_group_code or "").strip().upper()
+    if group_code:
+        # Point the customer pass to the combined cart/group ticket.
+        item.booking_code = group_code
+        item.cart_group_code = group_code
+        item.ticket_url = build_ticket_url(group_code)
+        venue = db.get(Venue, rows[0].venue_id)
+        if item.upi_payment_link and venue is not None:
+            item.upi_payment_link = build_owner_upi_link(
+                venue, item.amount_paise, group_code
+            )
+    return item
+
+
 def _send_entry_pass(db: Session, booking: Booking) -> None:
     """Send the digital ENTRY PASS with a reusable, zero-login pass link."""
     if getattr(booking, "wa_pass_sent_at", None) is not None:
         return
     # A cart shares one combined pass code across every unit, so send it once.
-    if booking.cart_group_code:
+    group_code = (getattr(booking, "cart_group_code", None) or "").strip().upper() or None
+    if group_code:
         already_sent = db.execute(
             select(Booking.id).where(
-                Booking.cart_group_code == booking.cart_group_code,
+                Booking.cart_group_code == group_code,
                 Booking.wa_pass_sent_at.is_not(None),
             )
         ).first()
         if already_sent is not None:
             return
-    user = db.get(User, booking.user_id)
-    venue = db.get(Venue, booking.venue_id)
-    facility = db.get(Facility, booking.facility_id)
-    slot = db.get(Slot, booking.slot_id)
+
+    bookings = _cart_bookings(db, group_code) if group_code else [booking]
+    first = bookings[0]
+    user = db.get(User, first.user_id)
+    venue = db.get(Venue, first.venue_id)
+    facility = db.get(Facility, first.facility_id)
+    slot = db.get(Slot, first.slot_id)
     if user is None or venue is None or facility is None or slot is None:
         return
 
-    amount = "Free" if booking.amount_paise == 0 else f"₹{booking.amount_paise / 100:.2f}"
-    pass_code = (booking.cart_group_code or booking.booking_code).strip().upper()
+    total_paise = sum(int(b.amount_paise or 0) for b in bookings)
+    starts: list[time] = []
+    ends: list[time] = []
+    for b in bookings:
+        b_slot = db.get(Slot, b.slot_id)
+        start = b.start_time or (b_slot.start_time if b_slot is not None else None)
+        if start is None:
+            continue
+        duration = int(getattr(b, "duration_minutes", 0) or 0)
+        end = (
+            booking_pricing_service.interval_end_time(start, duration)
+            if duration > 0
+            else (b_slot.end_time if b_slot is not None else None)
+        )
+        starts.append(start)
+        if end is not None:
+            ends.append(end)
+
+    display_start = min(starts) if starts else slot.start_time
+    display_end = max(ends) if ends else slot.end_time
+    amount = "Free" if total_paise == 0 else f"₹{total_paise / 100:.2f}"
+    pass_code = group_code or (booking.booking_code or "").strip().upper()
     body_text = "\n".join(
         [
             "🎟️ EZZIBOOK ENTRY PASS",
             f"{venue.name} · {facility.name}",
             f"{slot.slot_date.strftime('%d %b %Y')} · "
-            f"{slot.start_time.strftime('%H:%M')} - {slot.end_time.strftime('%H:%M')}",
+            f"{display_start.strftime('%H:%M')} - {display_end.strftime('%H:%M')}",
             f"Amount: {amount}",
         ]
     )
@@ -797,9 +909,133 @@ def _send_entry_pass(db: Session, booking: Booking) -> None:
         url=whatsapp_service.build_whatsapp_pass_url(pass_code, user.phone),
         footer_text=f"{pass_code} · Show this at the counter",
     )
-    booking.wa_pass_sent_at = utc_now()
-    db.add(booking)
+    now = utc_now()
+    for row in bookings:
+        row.wa_pass_sent_at = now
+        db.add(row)
     db.commit()
+
+
+def _resolve_venue_alert_phone(db: Session, venue: Venue) -> str | None:
+    contact = (getattr(venue, "contact_phone", None) or "").strip()
+    if contact:
+        return contact
+    owner = db.get(User, venue.owner_id)
+    if owner is None:
+        return None
+    owner_phone = (getattr(owner, "phone", None) or "").strip()
+    return owner_phone or None
+
+
+def _safe_send_whatsapp_text(phone: str | None, text: str, context: str) -> None:
+    target = (phone or "").strip()
+    message = (text or "").strip()
+    if not target or not message:
+        return
+    try:
+        whatsapp_service.send_whatsapp_text(phone=target, text=message)
+    except Exception:
+        logger.exception("WhatsApp notification failed (%s)", context)
+
+
+def _booking_amount_label(amount_paise: int) -> str:
+    return "Free" if int(amount_paise or 0) == 0 else f"₹{int(amount_paise) / 100:.2f}"
+
+
+def _booking_slot_label(booking: Booking) -> str:
+    start = _short_time(getattr(booking, "start_time", None))
+    slot_date = getattr(booking, "slot_date", None)
+    date_label = slot_date.strftime("%d %b %Y") if hasattr(slot_date, "strftime") else str(slot_date or "")
+    return f"{date_label} {start}".strip()
+
+
+def _notify_venue_booking_confirmed(
+    db: Session, *, venue: Venue, booking: Booking, facility: Facility | None, customer: User
+) -> None:
+    phone = _resolve_venue_alert_phone(db, venue)
+    facility_name = facility.name if facility is not None else f"Facility #{booking.facility_id}"
+    text = "\n".join(
+        [
+            "✅ New booking confirmed",
+            f"Booking: {booking.booking_code}",
+            f"Venue: {venue.name}",
+            f"Unit: {facility_name}",
+            f"Slot: {_booking_slot_label(booking)}",
+            f"Amount: {_booking_amount_label(int(booking.amount_paise or 0))}",
+            f"Customer: {customer.phone}",
+        ]
+    )
+    _safe_send_whatsapp_text(phone, text, f"booking_confirmed:{booking.booking_code}")
+
+
+def _notify_venue_cart_booking_confirmed(
+    db: Session, *, venue: Venue, bookings: list[Booking], customer: User
+) -> None:
+    if not bookings:
+        return
+    phone = _resolve_venue_alert_phone(db, venue)
+    group_code = (bookings[0].cart_group_code or bookings[0].booking_code or "").strip().upper()
+    lines = [
+        "✅ New booking confirmed",
+        f"Booking: {group_code}",
+        f"Venue: {venue.name}",
+        f"Slots: {len(bookings)}",
+        f"Total: {_booking_amount_label(sum(int(b.amount_paise or 0) for b in bookings))}",
+        f"Customer: {customer.phone}",
+    ]
+    for booking in bookings[:5]:
+        facility = db.get(Facility, booking.facility_id)
+        facility_name = facility.name if facility is not None else f"Facility #{booking.facility_id}"
+        lines.append(f"- {facility_name}: {_booking_slot_label(booking)}")
+    if len(bookings) > 5:
+        lines.append(f"- +{len(bookings) - 5} more")
+    _safe_send_whatsapp_text(phone, "\n".join(lines), f"cart_booking_confirmed:{group_code}")
+
+
+def _notify_venue_booking_cancelled(
+    db: Session, *, venue: Venue, booking: Booking, facility: Facility | None, customer: User
+) -> None:
+    phone = _resolve_venue_alert_phone(db, venue)
+    facility_name = facility.name if facility is not None else f"Facility #{booking.facility_id}"
+    text = "\n".join(
+        [
+            "❌ Booking cancelled by customer",
+            f"Booking: {booking.booking_code}",
+            f"Venue: {venue.name}",
+            f"Unit: {facility_name}",
+            f"Slot: {_booking_slot_label(booking)}",
+            f"Customer: {customer.phone}",
+        ]
+    )
+    _safe_send_whatsapp_text(phone, text, f"booking_cancelled:{booking.booking_code}")
+
+
+def _notify_venue_booking_rescheduled(
+    db: Session,
+    *,
+    venue: Venue,
+    booking: Booking,
+    facility: Facility | None,
+    customer: User,
+    old_slot: Slot,
+    new_slot: Slot,
+) -> None:
+    phone = _resolve_venue_alert_phone(db, venue)
+    facility_name = facility.name if facility is not None else f"Facility #{booking.facility_id}"
+    old_label = f"{old_slot.slot_date.strftime('%d %b %Y')} {_short_time(old_slot.start_time)}"
+    new_label = f"{new_slot.slot_date.strftime('%d %b %Y')} {_short_time(new_slot.start_time)}"
+    text = "\n".join(
+        [
+            "🔁 Booking rescheduled by customer",
+            f"Booking: {booking.booking_code}",
+            f"Venue: {venue.name}",
+            f"Unit: {facility_name}",
+            f"From: {old_label}",
+            f"To: {new_label}",
+            f"Customer: {customer.phone}",
+        ]
+    )
+    _safe_send_whatsapp_text(phone, text, f"booking_rescheduled:{booking.booking_code}")
 
 
 def _notify_owner_manual_upi(db: Session, booking: Booking, venue: Venue, customer: User) -> None:
@@ -834,22 +1070,26 @@ def _facility_payment_mode(facility: Facility, venue: Venue | None = None) -> st
 
 
 def create_booking(db: Session, user: User, payload: BookingCreateRequest) -> BookingOut:
-    """Reserve an available slot and create either a confirmed free or a pending paid booking."""
+    """Reserve every slot in the requested duration and create one booking row per slot."""
     release_expired_reservations(db)
 
-    slot = db.query(Slot).filter(Slot.id == payload.slot_id).with_for_update().first()
-    if slot is None:
+    primary = db.get(Slot, payload.slot_id)
+    if primary is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Slot not found")
-    if slot.status != "available":
-        stale, holding = _slot_hold_state(db, slot, phone=user.phone)
-        if not stale:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Slot is not available for booking",
-            )
-        _release_slot_hold(db, slot, holding)
-
-    facility = db.get(Facility, slot.facility_id)
+    slots = booking_pricing_service.select_covered_slots(
+        db,
+        primary.facility_id,
+        primary.slot_date,
+        primary.start_time,
+        payload.duration_minutes,
+        for_update=True,
+    )
+    if not slots or not any(slot.id == primary.id for slot in slots):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Selected duration is not available as consecutive slots",
+        )
+    facility = db.get(Facility, primary.facility_id)
     if facility is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Facility not found")
     venue = db.get(Venue, facility.venue_id)
@@ -860,6 +1100,13 @@ def create_booking(db: Session, user: User, payload: BookingCreateRequest) -> Bo
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Venue registration payment is not active",
         )
+    if not booking_pricing_service.has_contiguous_coverage(
+        primary.start_time, payload.duration_minutes, slots
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Selected duration is not available as consecutive slots",
+        )
     if payload.wa_token:
         # Burn the signed WhatsApp link before any slot mutation. A later
         # failure rolls this consumption back with the booking transaction.
@@ -869,11 +1116,19 @@ def create_booking(db: Session, user: User, payload: BookingCreateRequest) -> Bo
             expected_phone=user.phone,
             expected_venue_code=venue.venue_code,
         )
-
-    effective_price = (
-        slot.custom_price_paise if slot.custom_price_paise is not None else facility.price_per_slot_paise
+    resolved = booking_pricing_service.resolve_interval_price(
+        facility, primary.slot_date, primary.start_time, payload.duration_minutes, slots
     )
-    is_free_booking = not facility.is_paid_booking or effective_price == 0
+    _require_interval_open(
+        db,
+        facility,
+        slots,
+        requested_start=primary.start_time,
+        requested_end=resolved.end_time,
+        phone=user.phone,
+        user_id=user.id,
+    )
+    is_free_booking = resolved.amount_paise == 0
     facility_payment_mode = _facility_payment_mode(facility, venue)
 
     if is_free_booking:
@@ -882,63 +1137,53 @@ def create_booking(db: Session, user: User, payload: BookingCreateRequest) -> Bo
             phone=user.phone,
             venue_id=venue.id,
             facility_id=facility.id,
-            slot_date=slot.slot_date,
+            slot_date=primary.slot_date,
         )
         _assert_free_booking_daily_limit(
             db,
             phone=user.phone,
             venue=venue,
-            slot_date=slot.slot_date,
+            slot_date=primary.slot_date,
         )
 
     requested_method = payload.payment_method
     if is_free_booking:
         payment_method = "FREE"
+    elif requested_method == "PAY_AT_VENUE":
+        if facility_payment_mode == "ONLINE_ONLY":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="This facility does not accept pay-at-venue bookings",
+            )
+        if (getattr(user, "no_show_count", 0) or 0) >= 2:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Online prepayment is required due to prior no-shows",
+            )
+        payment_method = "PAY_AT_VENUE"
+    elif requested_method is None and facility_payment_mode == "PAY_AT_VENUE":
+        payment_method = "PAY_AT_VENUE"
     else:
-        if requested_method == "PAY_AT_VENUE":
-            if facility_payment_mode == "ONLINE_ONLY":
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="This facility does not accept pay-at-venue bookings",
-                )
-            if (getattr(user, "no_show_count", 0) or 0) >= 2:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Online prepayment is required due to prior no-shows",
-                )
-            payment_method = "PAY_AT_VENUE"
-        else:
-            # Default ONLINE; if facility is PAY_AT_VENUE only, require PAY_AT_VENUE.
-            if requested_method is None and facility_payment_mode == "PAY_AT_VENUE":
-                payment_method = "PAY_AT_VENUE"
-            else:
-                if facility_payment_mode == "PAY_AT_VENUE":
-                    raise HTTPException(
-                        status_code=status.HTTP_400_BAD_REQUEST,
-                        detail="This facility only accepts pay-at-venue bookings",
-                    )
-                payment_method = "ONLINE"
+        if facility_payment_mode == "PAY_AT_VENUE":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="This facility only accepts pay-at-venue bookings",
+            )
+        payment_method = "ONLINE"
 
-    slot.status = "booked"
-    slot.reserved_until = (
+    group_code = _generate_cart_group_code(db) if len(slots) > 1 else None
+    reserved_until = (
         None
         if payment_method in {"FREE", "PAY_AT_VENUE"}
         else utc_now() + timedelta(minutes=RESERVATION_HOLD_MINUTES)
     )
-    db.add(slot)
+    for slot in slots:
+        slot.status = "booked"
+        slot.reserved_until = reserved_until
+        db.add(slot)
 
     payment: PaymentTransaction | None = None
-    if payment_method == "FREE":
-        amount_paise = 0
-        booking_status = "confirmed"
-        payment_status = "PAID"
-        confirmation_sent_via: str | None = payload.booking_source
-    elif payment_method == "PAY_AT_VENUE":
-        amount_paise = effective_price
-        booking_status = "confirmed"
-        payment_status = "PENDING"
-        confirmation_sent_via = payload.booking_source
-    else:
+    if payment_method == "ONLINE":
         payment = PaymentTransaction(
             user_id=user.id,
             venue_id=venue.id,
@@ -949,54 +1194,73 @@ def create_booking(db: Session, user: User, payload: BookingCreateRequest) -> Bo
                 if venue.payout_mode == PAYOUT_MODE_GATEWAY_DIRECT
                 else None
             ),
-            amount_paise=effective_price,
+            amount_paise=resolved.amount_paise,
             status="created",
         )
         db.add(payment)
         db.flush()
-        amount_paise = effective_price
-        booking_status = "pending_payment"
-        payment_status = "PENDING"
-        confirmation_sent_via = None
 
-    booking = Booking(
-        booking_code=_generate_booking_code(db),
-        user_id=user.id,
-        slot_id=slot.id,
-        facility_id=facility.id,
-        venue_id=venue.id,
-        slot_date=slot.slot_date,
-        start_time=slot.start_time,
-        customer_name=user.full_name or user.phone,
-        customer_phone=user.phone,
-        booking_source=payload.booking_source,
-        amount_paise=amount_paise,
-        status=booking_status,
-        payment_method=payment_method,
-        payment_status=payment_status,
-        payment_transaction_id=payment.id if payment is not None else None,
-        confirmation_sent_via=confirmation_sent_via,
+    booking_status = (
+        "confirmed" if payment_method in {"FREE", "PAY_AT_VENUE"} else "pending_payment"
     )
-    _cancel_unpaid_slot_holds(db, slot)
-    db.add(booking)
+    payment_status = "PAID" if payment_method == "FREE" else "PENDING"
+    confirmation_sent_via: str | None = (
+        None if payment_method == "ONLINE" else payload.booking_source
+    )
+    bookings: list[Booking] = []
+    for index, slot in enumerate(slots):
+        _cancel_unpaid_slot_holds(db, slot)
+        booking = Booking(
+            booking_code=_generate_booking_code(db),
+            cart_group_code=group_code,
+            user_id=user.id,
+            slot_id=slot.id,
+            duration_minutes=payload.duration_minutes,
+            facility_id=facility.id,
+            venue_id=venue.id,
+            slot_date=slot.slot_date,
+            start_time=slot.start_time,
+            customer_name=user.full_name or user.phone,
+            customer_phone=user.phone,
+            booking_source=payload.booking_source,
+            amount_paise=resolved.slot_amounts[index],
+            status=booking_status,
+            payment_method=payment_method,
+            payment_status=payment_status,
+            payment_transaction_id=payment.id if payment is not None else None,
+            confirmation_sent_via=confirmation_sent_via,
+        )
+        db.add(booking)
+        bookings.append(booking)
+
     try:
         db.commit()
     except IntegrityError as exc:
         db.rollback()
-        label = _cart_slot_label(
-            facility, slot.slot_date, slot.start_time, slot.end_time
-        )
+        labels = [
+            _cart_slot_label(facility, slot.slot_date, slot.start_time, resolved.end_time)
+            for slot in slots
+        ]
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=_integrity_conflict_detail(exc, [label]),
+            detail=_integrity_conflict_detail(exc, labels),
         ) from exc
-    db.refresh(booking)
+    for booking in bookings:
+        db.refresh(booking)
 
     if payment_method in {"FREE", "PAY_AT_VENUE"}:
-        _send_entry_pass(db, booking)
+        for booking in bookings:
+            _send_entry_pass(db, booking)
+        if len(bookings) > 1:
+            _notify_venue_cart_booking_confirmed(db, venue=venue, bookings=bookings, customer=user)
+        else:
+            _notify_venue_booking_confirmed(
+                db, venue=venue, booking=bookings[0], facility=facility, customer=user
+            )
     elif payment_method == "ONLINE" and venue.payout_mode == PAYOUT_MODE_OWNER_UPI:
-        _notify_owner_manual_upi(db, booking, venue, user)
-    return _to_out(db, booking)
+        for booking in bookings:
+            _notify_owner_manual_upi(db, booking, venue, user)
+    return _to_out(db, bookings[0])
 
 
 
@@ -1014,14 +1278,198 @@ def _generate_cart_group_code(db: Session) -> str:
     )
 
 
-def _cart_item_price(facility: Facility, slot: Slot, slot_date: date) -> int:
-    if not facility.is_paid_booking:
-        return 0
-    if slot.custom_price_paise is not None:
-        return max(0, int(slot.custom_price_paise))
-    if slot_date.weekday() >= 5 and facility.weekend_price is not None:
-        return max(0, int(facility.weekend_price))
-    return max(0, int(facility.price_per_slot_paise or 0))
+def _booking_interval(booking: Booking) -> tuple[time | None, time | None]:
+    start = getattr(booking, "start_time", None)
+    duration = int(getattr(booking, "duration_minutes", 0) or 0)
+    if start is None or duration <= 0:
+        return (start, None)
+    return (start, booking_pricing_service.interval_end_time(start, duration))
+
+
+def _intervals_overlap(start_a: time, end_a: time, start_b: time, end_b: time) -> bool:
+    return start_a < end_b and start_b < end_a
+
+
+def _active_slot_booking_conflict(
+    db: Session,
+    slot: Slot,
+    *,
+    requested_start: time,
+    requested_end: time,
+    phone: str | None,
+    user_id: int | None = None,
+) -> Booking | None:
+    """Return an active booking only when its real interval overlaps the request."""
+    rows = db.execute(
+        select(Booking)
+        .where(
+            Booking.slot_id == slot.id,
+            func.upper(Booking.status).notin_(("CANCELLED", "NO_SHOW", "EXPIRED")),
+        )
+        .order_by(Booking.created_at.desc())
+    ).scalars().all()
+    for holding in rows:
+        holding_status = str(holding.status or "").strip().upper()
+        payment_status = str(holding.payment_status or "").strip().upper()
+        if payment_status != "PAID" and holding_status in {"HOLD", "PENDING", "PENDING_PAYMENT", PAYMENT_CLAIMED_STATUS}:
+            stale, _ = _slot_hold_state(db, slot, phone=phone, user_id=user_id)
+            if stale:
+                continue
+        h_start, h_end = _booking_interval(holding)
+        if h_start is None or h_end is None:
+            h_start, h_end = slot.start_time, slot.end_time
+        if h_start is None or h_end is None:
+            return holding
+        if _intervals_overlap(requested_start, requested_end, h_start, h_end):
+            return holding
+    return None
+
+
+def _slot_is_blocked(slot: Slot) -> bool:
+    return str(getattr(slot, "status", "") or "").strip().lower() == "blocked"
+
+
+def _interval_overlap_conflict_detail(
+    facility: Facility,
+    slot_date: date,
+    slot: Slot,
+    holding: Booking | None,
+    *,
+    requested_start: time,
+    requested_end: time,
+) -> str:
+    if holding is not None:
+        return _slot_conflict_detail(facility, slot_date, slot, holding)
+    label = _cart_slot_label(facility, slot_date, requested_start, requested_end)
+    return f"{label} overlaps a blocked/unavailable slot. Pick another time."
+
+
+def _require_interval_open(
+    db: Session,
+    facility: Facility,
+    slots: tuple[Slot, ...],
+    *,
+    requested_start: time,
+    requested_end: time,
+    phone: str | None,
+    user_id: int | None = None,
+) -> None:
+    """Reject interval conflicts against active/booked/held/blocked intervals.
+
+    Checks every covered slot row (interval-overlap based), not just exact slot
+    id/status. Stale unpaid holds are released before re-checking.
+    """
+    ist_now = datetime.now(IST_TIMEZONE)
+    if any(slot.slot_date == ist_now.date() and requested_start <= ist_now.time() for slot in slots):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Slot has already started")
+
+    # Also reject overlaps with any active/blocked slot row in the same facility/date
+    # range that is not part of the covered set (defensive for misaligned grids).
+    covered_ids = {int(slot.id) for slot in slots}
+    slot_date = slots[0].slot_date
+    neighbor_rows = db.execute(
+        select(Slot)
+        .where(
+            Slot.facility_id == facility.id,
+            Slot.slot_date == slot_date,
+            Slot.start_time < requested_end,
+            Slot.end_time > requested_start,
+        )
+        .with_for_update()
+    ).scalars().all()
+    for row in neighbor_rows:
+        if int(row.id) in covered_ids:
+            continue
+        if _slot_is_blocked(row):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_interval_overlap_conflict_detail(facility, slot_date, row, None, requested_start=requested_start, requested_end=requested_end))
+        stale, holding = _slot_hold_state(db, row, phone=phone, user_id=user_id)
+        if stale and holding is not None:
+            _release_slot_hold(db, row, holding)
+            stale, holding = _slot_hold_state(db, row, phone=phone, user_id=user_id)
+        if stale:
+            continue
+        conflict = _active_slot_booking_conflict(
+            db, row, requested_start=requested_start, requested_end=requested_end, phone=phone, user_id=user_id
+        )
+        if conflict is not None:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_slot_conflict_detail(facility, slot_date, row, conflict))
+
+    for slot in slots:
+        stale, holding = _slot_hold_state(db, slot, phone=phone, user_id=user_id)
+        if stale and holding is not None:
+            _release_slot_hold(db, slot, holding)
+            stale, holding = _slot_hold_state(db, slot, phone=phone, user_id=user_id)
+
+        if _slot_is_blocked(slot):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=_interval_overlap_conflict_detail(
+                    facility, slot.slot_date, slot, holding, requested_start=requested_start, requested_end=requested_end
+                ),
+            )
+
+        conflict = _active_slot_booking_conflict(
+            db, slot, requested_start=requested_start, requested_end=requested_end, phone=phone, user_id=user_id
+        )
+        if conflict is not None:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_slot_conflict_detail(facility, slot.slot_date, slot, conflict))
+
+        if stale:
+            continue
+        # Slot row marked unavailable but no real interval overlap (e.g. adjacent
+        # 90m booking inside 60m rows): only the actual interval matters.
+        if not booking_pricing_service.slot_is_open(slot):
+            continue
+
+
+def _lock_cart_interval(
+    db: Session,
+    venue: Venue,
+    item: Any,
+    *,
+    phone: str | None,
+    user_id: int | None = None,
+) -> tuple[Facility, tuple[Slot, ...], booking_pricing_service.ResolvedPrice]:
+    """Lock every slot row covering one cart item's requested interval."""
+    slots = booking_pricing_service.select_covered_slots(
+        db,
+        item.facility_id,
+        item.booking_date,
+        item.start_time,
+        item.duration_minutes,
+        for_update=True,
+    )
+    if not slots:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Slot not found for facility {item.facility_id}",
+        )
+    facility = db.get(Facility, item.facility_id)
+    if facility is None or facility.venue_id != venue.id or not facility.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cart contains a unit from another venue or an inactive unit",
+        )
+    if not booking_pricing_service.has_contiguous_coverage(
+        item.start_time, item.duration_minutes, slots
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Selected duration is not available as consecutive slots",
+        )
+    resolved = booking_pricing_service.resolve_interval_price(
+        facility, item.booking_date, item.start_time, item.duration_minutes, slots
+    )
+    _require_interval_open(
+        db,
+        facility,
+        slots,
+        requested_start=item.start_time,
+        requested_end=resolved.end_time,
+        phone=phone,
+        user_id=user_id,
+    )
+    return facility, slots, resolved
 
 
 def _cart_slot_label(
@@ -1170,6 +1618,10 @@ def _slot_hold_state(
         and payment_status != "PAID"
         and getattr(holding, "user_id", None) == user_id
     )
+    if holding_status == "CONFIRMED" and payment_status != "PAID":
+        # Pay-at-venue bookings stay unpaid until check-in, but they are real
+        # reservations. Never classify a confirmed row as a stale cart hold.
+        return False, holding
     if expired or stale_unpaid or same_phone_hold or same_user_hold:
         return True, holding
     # Defensive: any unpaid, non-PAID row that is no longer an active hold is stale.
@@ -1272,28 +1724,41 @@ def _cart_hold_owner_filter(user: User) -> Any:
 
 
 def _hold_view(
-    booking: Booking, slot: Slot, facility: Facility, deadline: datetime
+    booking: Booking,
+    slot: Slot,
+    facility: Facility,
+    deadline: datetime,
+    *,
+    slot_ids: list[int] | None = None,
+    duration_minutes: int | None = None,
+    end_time: time | None = None,
+    price_paise: int | None = None,
 ) -> CartHoldItemOut:
+    duration = int(duration_minutes or _slot_duration_minutes(slot))
     return CartHoldItemOut(
         hold_code=str(booking.booking_code or ""),
         slot_id=slot.id,
+        slot_ids=slot_ids or [slot.id],
         facility_id=facility.id,
         facility_name=facility.name,
         category=getattr(facility, "category", None),
         booking_date=slot.slot_date,
         start_time=slot.start_time,
-        end_time=slot.end_time,
-        duration_minutes=_slot_duration_minutes(slot),
-        price_paise=int(getattr(booking, "amount_paise", 0) or 0),
+        end_time=end_time or booking_pricing_service.interval_end_time(slot.start_time, duration),
+        duration_minutes=duration,
+        price_paise=(
+            int(price_paise)
+            if price_paise is not None
+            else int(getattr(booking, "amount_paise", 0) or 0)
+        ),
         expires_at=deadline,
     )
 
 
 def hold_cart_slots(db: Session, user: User, payload: CartHoldCreate) -> CartHoldListOut:
-    """Lock every add-to-cart slot to this customer for STALE_HOLD_MINUTES."""
+    """Lock every slot covering each cart item for STALE_HOLD_MINUTES."""
     now = utc_now()
     deadline = _cart_hold_deadline(now)
-    stale_cutoff = now - timedelta(minutes=STALE_HOLD_MINUTES)
     venue = db.execute(
         select(Venue).where(
             func.upper(Venue.venue_code) == payload.venue_slug.strip().upper(),
@@ -1304,93 +1769,37 @@ def hold_cart_slots(db: Session, user: User, payload: CartHoldCreate) -> CartHol
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Venue not found")
     holder_phone = (payload.customer_phone or "").strip() or (user.phone or "")
     phone_key = _phone_digits(holder_phone)[-10:]
-    hold_code = _generate_cart_group_code(db)
-    seen: set[tuple[int, date, time]] = set()
+    seen: set[tuple[int, date, time, int]] = set()
+    claimed_slot_ids: set[int] = set()
     holds: list[CartHoldItemOut] = []
     try:
         for item in payload.items:
-            item_key = (item.facility_id, item.booking_date, item.start_time)
+            item_key = (item.facility_id, item.booking_date, item.start_time, item.duration_minutes)
             if item_key in seen:
                 continue
             seen.add(item_key)
-            slot = db.execute(
-                select(Slot)
-                .where(
-                    Slot.facility_id == item.facility_id,
-                    Slot.slot_date == item.booking_date,
-                    Slot.start_time == item.start_time,
-                )
-                .with_for_update()
-            ).scalars().first()
-            if slot is None:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail=f"Slot not found for facility {item.facility_id}",
-                )
-            facility = db.get(Facility, slot.facility_id)
-            if facility is None or facility.venue_id != venue.id or not facility.is_active:
+            facility, slots, resolved = _lock_cart_interval(
+                db, venue, item, phone=phone_key, user_id=user.id
+            )
+            if any(slot.id in claimed_slot_ids for slot in slots):
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Cart contains a unit from another venue or an inactive unit",
+                    detail="Cart contains overlapping durations for the same unit",
                 )
-            existing: Booking | None = None
-            if str(slot.status or "").strip().lower() != "available":
-                holding = db.execute(
-                    select(Booking)
-                    .where(
-                        Booking.slot_id == slot.id,
-                        func.upper(Booking.status).in_(
-                            (
-                                CART_HOLD_STATUS,
-                                "PENDING",
-                                "PENDING_PAYMENT",
-                                PAYMENT_CLAIMED_STATUS,
-                            )
-                        ),
-                        or_(
-                            Booking.payment_status.is_(None),
-                            func.upper(Booking.payment_status) != "PAID",
-                        ),
-                    )
-                    .order_by(Booking.created_at.desc())
-                    .with_for_update()
-                ).scalars().first()
-                if holding is not None:
-                    owned = holding.user_id == user.id or (
-                        bool(phone_key)
-                        and _phone_digits(holding.customer_phone)[-10:] == phone_key
-                    )
-                    holding_created_at = _as_utc(holding.created_at)
-                    reserved_until = _as_utc(slot.reserved_until)
-                    expired = (
-                        holding_created_at is None
-                        or holding_created_at <= stale_cutoff
-                        or (
-                            reserved_until is not None
-                            and reserved_until <= now
-                        )
-                    )
-                    if not owned and not expired:
-                        raise HTTPException(
-                            status_code=status.HTTP_409_CONFLICT,
-                            detail=_slot_conflict_detail(
-                                facility, item.booking_date, slot, holding
-                            ),
-                        )
-                    if owned and str(holding.status or "").upper() == CART_HOLD_STATUS:
-                        existing = holding
-                    else:
-                        _release_slot_hold(db, slot, holding)
-            price = _cart_item_price(facility, slot, item.booking_date)
-            slot.status = "hold"
-            slot.reserved_until = deadline
-            db.add(slot)
-            if existing is None:
-                existing = Booking(
+            item_hold_code = _generate_cart_group_code(db)
+            item_bookings: list[Booking] = []
+            for index, slot in enumerate(slots):
+                claimed_slot_ids.add(slot.id)
+                _cancel_unpaid_slot_holds(db, slot)
+                slot.status = "hold"
+                slot.reserved_until = deadline
+                db.add(slot)
+                hold_booking = Booking(
                     booking_code=_generate_booking_code(db),
-                    cart_group_code=hold_code,
+                    cart_group_code=item_hold_code,
                     user_id=user.id,
                     slot_id=slot.id,
+                    duration_minutes=item.duration_minutes,
                     facility_id=facility.id,
                     venue_id=venue.id,
                     slot_date=slot.slot_date,
@@ -1398,20 +1807,25 @@ def hold_cart_slots(db: Session, user: User, payload: CartHoldCreate) -> CartHol
                     customer_name=user.full_name,
                     customer_phone=holder_phone or None,
                     booking_source="web",
-                    amount_paise=price,
+                    amount_paise=resolved.slot_amounts[index],
                     status=CART_HOLD_STATUS,
                     payment_method=CART_HOLD_STATUS,
                     payment_status="PENDING",
                 )
-                db.add(existing)
-            else:
-                # Re-adding the same slot refreshes the 5-minute window.
-                existing.created_at = now
-                existing.cart_group_code = hold_code
-                existing.customer_phone = holder_phone or existing.customer_phone
-                existing.amount_paise = price
-                db.add(existing)
-            holds.append(_hold_view(existing, slot, facility, deadline))
+                db.add(hold_booking)
+                item_bookings.append(hold_booking)
+            holds.append(
+                _hold_view(
+                    item_bookings[0],
+                    slots[0],
+                    facility,
+                    deadline,
+                    slot_ids=[slot.id for slot in slots],
+                    duration_minutes=item.duration_minutes,
+                    end_time=resolved.end_time,
+                    price_paise=resolved.amount_paise,
+                )
+            )
         db.commit()
     except HTTPException:
         db.rollback()
@@ -1468,7 +1882,7 @@ def release_cart_holds(db: Session, user: User, payload: CartHoldRelease) -> int
 def active_cart_holds(
     db: Session, user: User, venue_slug: str | None = None
 ) -> CartHoldListOut:
-    """Restore unexpired 5-minute cart holds and clear any that timed out."""
+    """Restore unexpired cart holds, grouping multi-slot intervals into one row."""
     now = utc_now()
     stale_cutoff = now - timedelta(minutes=STALE_HOLD_MINUTES)
     query = (
@@ -1479,36 +1893,58 @@ def active_cart_holds(
             func.upper(Booking.status) == CART_HOLD_STATUS,
             _cart_hold_owner_filter(user),
         )
-        .order_by(Booking.created_at.desc())
+        .order_by(Booking.created_at.desc(), Slot.start_time)
     )
     if venue_slug:
         query = (
             query.join(Venue, Venue.id == Booking.venue_id)
             .where(func.upper(Venue.venue_code) == venue_slug.strip().upper())
         )
-    rows = db.execute(query).all()
+    grouped: dict[str, list[tuple[Booking, Slot, Facility]]] = {}
+    for booking, slot, facility in db.execute(query).all():
+        key = str(booking.cart_group_code or booking.booking_code)
+        grouped.setdefault(key, []).append((booking, slot, facility))
+
     holds: list[CartHoldItemOut] = []
     released = 0
-    for booking, slot, facility in rows:
-        created_at = _as_utc(booking.created_at)
+    for rows in grouped.values():
+        rows.sort(key=lambda row: (row[1].slot_date, row[1].start_time, row[1].id))
+        first_booking, first_slot, first_facility = rows[0]
+        created_at = _as_utc(first_booking.created_at)
         deadline = _cart_hold_deadline(created_at or now)
-        reserved_until = _as_utc(slot.reserved_until)
-        expired = (
-            created_at is None
-            or created_at <= stale_cutoff
+        expired = any(
+            _as_utc(booking.created_at) is None
+            or (_as_utc(booking.created_at) or now) <= stale_cutoff
             or deadline <= now
-            or (reserved_until is not None and reserved_until <= now)
+            or (_as_utc(slot.reserved_until) is not None and (_as_utc(slot.reserved_until) or now) <= now)
             or str(slot.status or "").strip().lower() != "hold"
+            or str(booking.status or "").strip().upper() != CART_HOLD_STATUS
+            for booking, slot, _facility in rows
         )
         if expired:
-            db.delete(booking)
-            if str(slot.status or "").strip().lower() == "hold":
-                slot.status = "available"
-                slot.reserved_until = None
-                db.add(slot)
-            released += 1
+            for booking, slot, _facility in rows:
+                db.delete(booking)
+                if str(slot.status or "").strip().lower() == "hold":
+                    slot.status = "available"
+                    slot.reserved_until = None
+                    db.add(slot)
+                released += 1
             continue
-        holds.append(_hold_view(booking, slot, facility, deadline))
+        duration = int(
+            getattr(first_booking, "duration_minutes", None) or _slot_duration_minutes(first_slot)
+        )
+        holds.append(
+            _hold_view(
+                first_booking,
+                first_slot,
+                first_facility,
+                deadline,
+                slot_ids=[slot.id for _booking, slot, _facility in rows],
+                duration_minutes=duration,
+                end_time=booking_pricing_service.interval_end_time(first_slot.start_time, duration),
+                price_paise=sum(int(booking.amount_paise or 0) for booking, _slot, _facility in rows),
+            )
+        )
     if released:
         db.commit()
     return CartHoldListOut(
@@ -1519,7 +1955,7 @@ def active_cart_holds(
 def create_cart_booking(
     db: Session, user: User, payload: CartBookingCreate
 ) -> CartBookingOut:
-    """Reserve every slot in one transaction; any conflict rolls the whole cart back."""
+    """Reserve every covered slot in one transaction; any conflict rolls the cart back."""
     release_expired_reservations(db)
 
     venue = db.execute(
@@ -1544,72 +1980,61 @@ def create_cart_booking(
 
     normalized_items = sorted(
         payload.items,
-        key=lambda item: (item.facility_id, item.booking_date, item.start_time),
+        key=lambda item: (
+            item.facility_id, item.booking_date, item.start_time, item.duration_minutes
+        ),
     )
-    seen_slots: set[tuple[int, date, time]] = set()
+    seen_slots: set[tuple[int, date, time, int]] = set()
+    claimed_slot_ids: set[int] = set()
+    claimed_windows: list[tuple[int, date, time, time]] = []
     holder_phone = payload.customer_phone.strip() or user.phone
-    locked: list[tuple[Any, Slot, Facility, int]] = []
+    locked: list[
+        tuple[Any, tuple[Slot, ...], Facility, booking_pricing_service.ResolvedPrice]
+    ] = []
     try:
         for item in normalized_items:
-            key = (item.facility_id, item.booking_date, item.start_time)
+            key = (item.facility_id, item.booking_date, item.start_time, item.duration_minutes)
             if key in seen_slots:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Duplicate slot in cart",
                 )
             seen_slots.add(key)
-            slot = db.execute(
-                select(Slot)
-                .where(
-                    Slot.facility_id == item.facility_id,
-                    Slot.slot_date == item.booking_date,
-                    Slot.start_time == item.start_time,
-                )
-                .with_for_update()
-            ).scalars().first()
-            if slot is None:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail=f"Slot not found for facility {item.facility_id}",
-                )
-            expected_end = (
-                datetime.combine(date.min, item.start_time)
-                + timedelta(minutes=item.duration_minutes)
-            ).time()
-            if slot.end_time != expected_end:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Slot duration does not match the requested time",
-                )
-            facility = db.get(Facility, slot.facility_id)
-            if facility is None or facility.venue_id != venue.id or not facility.is_active:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Cart contains a unit from another venue or an inactive unit",
-                )
-            if slot.status != "available":
-                stale, holding = _slot_hold_state(
-                    db, slot, phone=holder_phone, user_id=user.id
-                )
-                if not stale:
-                    raise HTTPException(
-                        status_code=status.HTTP_409_CONFLICT,
-                        detail=_slot_conflict_detail(
-                            facility, item.booking_date, slot, holding
-                        ),
-                    )
-                _release_slot_hold(db, slot, holding)
-            locked.append(
-                (item, slot, facility, _cart_item_price(facility, slot, item.booking_date))
+            requested_end = booking_pricing_service.interval_end_time(
+                item.start_time, item.duration_minutes
             )
+            for facility_id, slot_date, start_time, end_time in claimed_windows:
+                if (
+                    facility_id == item.facility_id
+                    and slot_date == item.booking_date
+                    and item.start_time < end_time
+                    and start_time < requested_end
+                ):
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Cart contains overlapping durations for the same unit",
+                    )
+            facility, slots, resolved = _lock_cart_interval(
+                db, venue, item, phone=holder_phone, user_id=user.id
+            )
+            if any(slot.id in claimed_slot_ids for slot in slots):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Cart contains overlapping durations for the same unit",
+                )
+            claimed_slot_ids.update(slot.id for slot in slots)
+            claimed_windows.append(
+                (item.facility_id, item.booking_date, item.start_time, resolved.end_time)
+            )
+            locked.append((item, slots, facility, resolved))
     except HTTPException:
         db.rollback()
         raise
 
     free_items = [
         (facility.id, item.booking_date)
-        for item, _slot, facility, price in locked
-        if price == 0
+        for item, _slots, facility, resolved in locked
+        if resolved.amount_paise == 0
     ]
     if free_items:
         if len(free_items) != len(set(free_items)):
@@ -1641,8 +2066,9 @@ def create_cart_booking(
                     requested_count=len(
                         {
                             item.start_time
-                            for item, _slot, _facility, price in locked
-                            if price == 0 and item.booking_date == booking_date
+                            for item, _slots, _facility, resolved in locked
+                            if resolved.amount_paise == 0
+                            and item.booking_date == booking_date
                         }
                     ),
                 )
@@ -1651,7 +2077,7 @@ def create_cart_booking(
             raise
 
     modes = {_facility_payment_mode(facility, venue) for _, _, facility, _ in locked}
-    any_paid = any(price > 0 for _, _, _, price in locked)
+    any_paid = any(resolved.amount_paise > 0 for _, _, _, resolved in locked)
     requested_method = (payload.payment_method or "").strip().upper() or None
     if not any_paid:
         payment_method = "FREE"
@@ -1682,7 +2108,7 @@ def create_cart_booking(
     else:
         payment_method = "ONLINE"
 
-    total_paise = sum(price for _, _, _, price in locked)
+    total_paise = sum(resolved.amount_paise for _, _, _, resolved in locked)
     payment: PaymentTransaction | None = None
     if payment_method == "ONLINE":
         payment = PaymentTransaction(
@@ -1710,49 +2136,45 @@ def create_cart_booking(
         "PAID" if payment_method == "FREE" else "PENDING"
     )
     source = payload.booking_source if payload.booking_source in {"web", "whatsapp"} else "web"
+    reserved_until = (
+        utc_now() + timedelta(minutes=RESERVATION_HOLD_MINUTES)
+        if payment_method == "ONLINE"
+        else None
+    )
     bookings: list[Booking] = []
-    for item, slot, facility, price in locked:
-        slot.status = "booked"
-        slot.reserved_until = (
-            utc_now() + timedelta(minutes=RESERVATION_HOLD_MINUTES)
-            if payment_method == "ONLINE"
-            else None
-        )
-        db.add(slot)
-        _cancel_unpaid_slot_holds(db, slot)
-        booking = Booking(
-            booking_code=_generate_booking_code(db),
-            cart_group_code=group_code,
-            user_id=user.id,
-            slot_id=slot.id,
-            facility_id=facility.id,
-            venue_id=venue.id,
-            slot_date=slot.slot_date,
-            start_time=slot.start_time,
-            customer_name=holder_name,
-            customer_phone=holder_phone,
-            booking_source=source,
-            amount_paise=price,
-            status=booking_status,
-            payment_method=payment_method,
-            payment_status=payment_status,
-            payment_transaction_id=payment.id if payment is not None else None,
-            confirmation_sent_via=source if payment_method != "ONLINE" else None,
-        )
-        db.add(booking)
-        bookings.append(booking)
+    for item, slots, facility, resolved in locked:
+        for index, slot in enumerate(slots):
+            slot.status = "booked"
+            slot.reserved_until = reserved_until
+            db.add(slot)
+            _cancel_unpaid_slot_holds(db, slot)
+            booking = Booking(
+                booking_code=_generate_booking_code(db),
+                cart_group_code=group_code,
+                user_id=user.id,
+                slot_id=slot.id,
+                duration_minutes=item.duration_minutes,
+                facility_id=facility.id,
+                venue_id=venue.id,
+                slot_date=slot.slot_date,
+                start_time=item.start_time,
+                customer_name=holder_name,
+                customer_phone=holder_phone,
+                booking_source=source,
+                amount_paise=resolved.slot_amounts[index],
+                status=booking_status,
+                payment_method=payment_method,
+                payment_status=payment_status,
+                payment_transaction_id=payment.id if payment is not None else None,
+                confirmation_sent_via=source if payment_method != "ONLINE" else None,
+            )
+            db.add(booking)
+            bookings.append(booking)
 
     locked_labels = [
-        _cart_slot_label(
-            facility,
-            item.booking_date,
-            item.start_time,
-            (
-                datetime.combine(date.min, item.start_time)
-                + timedelta(minutes=item.duration_minutes)
-            ).time(),
-        )
-        for item, _slot, facility, _price in locked
+        _cart_slot_label(facility, item.booking_date, slot.start_time, resolved.end_time)
+        for item, slots, facility, resolved in locked
+        for slot in slots
     ]
     try:
         db.commit()
@@ -1760,30 +2182,28 @@ def create_cart_booking(
         db.rollback()
         conflicts: list[str] = []
         slot_context: list[str] = []
-        for index, (item, _slot, _facility, _price) in enumerate(locked):
-            current = db.execute(
-                select(Slot).where(
-                    Slot.facility_id == item.facility_id,
-                    Slot.slot_date == item.booking_date,
-                    Slot.start_time == item.start_time,
-                )
-            ).scalars().first()
-            if current is None:
-                continue
-            label = locked_labels[index]
-            active = db.execute(
-                select(Booking.id).where(
-                    Booking.slot_id == current.id,
-                    func.upper(Booking.status).notin_(
-                        ("CANCELLED", "NO_SHOW", "EXPIRED")
-                    ),
-                )
-            ).first()
-            if current.status != "available" or active is not None:
-                slot_context.append(label)
-            stale, _holding = _slot_hold_state(db, current, phone=holder_phone)
-            if current.status != "available" and not stale:
-                conflicts.append(f"{label} • {current.status}")
+        index = 0
+        for _item, slots, _facility, _resolved in locked:
+            for slot in slots:
+                current = db.get(Slot, slot.id)
+                if current is None:
+                    index += 1
+                    continue
+                label = locked_labels[index]
+                active = db.execute(
+                    select(Booking.id).where(
+                        Booking.slot_id == current.id,
+                        func.upper(Booking.status).notin_(
+                            ("CANCELLED", "NO_SHOW", "EXPIRED")
+                        ),
+                    )
+                ).first()
+                if current.status != "available" or active is not None:
+                    slot_context.append(label)
+                stale, _holding = _slot_hold_state(db, current, phone=holder_phone)
+                if current.status != "available" and not stale:
+                    conflicts.append(f"{label} • {current.status}")
+                index += 1
         if conflicts:
             detail = (
                 f"{'; '.join(conflicts)}. "
@@ -1802,6 +2222,8 @@ def create_cart_booking(
             _send_entry_pass(db, booking)
         elif payment_method == "ONLINE" and venue.payout_mode == PAYOUT_MODE_OWNER_UPI:
             _notify_owner_manual_upi(db, booking, venue, user)
+    if payment_method in {"FREE", "PAY_AT_VENUE"}:
+        _notify_venue_cart_booking_confirmed(db, venue=venue, bookings=bookings, customer=user)
 
     return CartBookingOut(
         cart_group_code=group_code,
@@ -2244,21 +2666,59 @@ def get_cart_ticket(db: Session, group_code: str) -> TicketOut:
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Booking details are incomplete",
         )
-    items: list[TicketItemOut] = []
+    # Group by facility+date so multi-court carts show per-court exact windows.
+    by_facility: dict[tuple[int, Any], list[Booking]] = {}
+    order: list[tuple[int, Any]] = []
     for booking in bookings:
+        key = (int(getattr(booking, "facility_id", 0) or 0), getattr(booking, "slot_date", None))
+        if key not in by_facility:
+            by_facility[key] = []
+            order.append(key)
+        by_facility[key].append(booking)
+
+    items: list[TicketItemOut] = []
+    for key in order:
+        group = sorted(by_facility[key], key=lambda b: (getattr(b, "start_time", None) or time.min, b.id))
+        booking = group[0]
         unit = db.get(Facility, booking.facility_id)
         booked_slot = db.get(Slot, booking.slot_id)
         if unit is None or booked_slot is None:
             continue
+        starts: list[time] = []
+        ends: list[time] = []
+        durations: list[int] = []
+        for row in group:
+            row_slot = db.get(Slot, row.slot_id)
+            st = getattr(row, "start_time", None) or (row_slot.start_time if row_slot is not None else None)
+            if st is not None:
+                starts.append(st)
+            dur = int(getattr(row, "duration_minutes", 0) or 0)
+            if dur > 0:
+                durations.append(dur)
+            row_end = (
+                booking_pricing_service.interval_end_time(st, dur)
+                if st is not None and dur > 0
+                else (row_slot.end_time if row_slot is not None else None)
+            )
+            if row_end is not None:
+                ends.append(row_end)
+        req_start = min(starts) if starts else (booking.start_time or booked_slot.start_time)
+        unique_durations = {d for d in durations if d > 0}
+        if req_start is not None and len(unique_durations) == 1 and starts:
+            total_minutes = next(iter(unique_durations))
+            total_end = booking_pricing_service.interval_end_time(req_start, total_minutes)
+            req_end = total_end if total_end > max(starts) else (max(ends) if ends else booked_slot.end_time)
+        else:
+            req_end = max(ends) if ends else booked_slot.end_time
         items.append(
             TicketItemOut(
                 booking_code=booking.booking_code,
                 facility_id=unit.id,
                 facility_name=unit.name,
                 slot_date=booked_slot.slot_date,
-                start_time=booked_slot.start_time,
-                end_time=booked_slot.end_time,
-                amount_paise=booking.amount_paise,
+                start_time=req_start,
+                end_time=req_end,
+                amount_paise=sum(int(r.amount_paise or 0) for r in group),
             )
         )
     total_paise = sum(booking.amount_paise for booking in bookings)
@@ -2274,6 +2734,17 @@ def get_cart_ticket(db: Session, group_code: str) -> TicketOut:
     refund_amount_paise = (
         total_paise if refund_status in {*REFUND_CONTACT_VISIBLE_STATUSES, "REFUNDED"} else 0
     )
+    # Overall window from exact booked intervals (duration-based), not slot-grid ends.
+    starts = [it.start_time for it in items if it.start_time is not None]
+    ends = [it.end_time for it in items if it.end_time is not None]
+    overall_start = min(starts) if starts else slot.start_time
+    overall_end = max(ends) if ends else slot.end_time
+    court_names: list[str] = []
+    for it in items:
+        n = (it.facility_name or "").strip()
+        if n and n not in court_names:
+            court_names.append(n)
+    facility_label = ", ".join(court_names) if court_names else facility.name
     data: dict[str, Any] = {
         "booking_code": group_code.strip().upper(),
         "status": first.status,
@@ -2283,10 +2754,10 @@ def get_cart_ticket(db: Session, group_code: str) -> TicketOut:
         "venue_address": venue.address,
         "venue_city": venue.city,
         "is_verified": bool(getattr(venue, "is_verified", False)),
-        "facility_name": facility.name,
+        "facility_name": facility_label,
         "slot_date": slot.slot_date,
-        "start_time": slot.start_time,
-        "end_time": slot.end_time,
+        "start_time": overall_start,
+        "end_time": overall_end,
         "amount_paise": total_paise,
         "payment_status": refund_status,
         "refund_status": refund_status,
@@ -2432,6 +2903,10 @@ def get_booking_ticket(
         if exc.status_code != status.HTTP_404_NOT_FOUND:
             raise
         return get_cart_ticket(db, booking_code)
+    group_code = (getattr(booking, "cart_group_code", None) or "").strip().upper()
+    if group_code:
+        # Consolidated pass: child code or group code opens the full cart pass.
+        return get_cart_ticket(db, group_code)
     if viewer is None and wa_token:
         viewer = whatsapp_service.whatsapp_pass_viewer(
             db,
@@ -2819,16 +3294,38 @@ def leave_open_game(db: Session, user: User, booking_id: int) -> OpenGameActionO
     )
 
 
-def _get_my_booking(db: Session, user: User, booking_code: str) -> Booking:
+def _get_my_booking_rows(db: Session, user: User, booking_code: str) -> list[Booking]:
+    """Resolve a booking code or any child code to its whole cart group."""
     code = booking_code.strip().upper()
     booking = db.execute(
         select(Booking)
         .where(Booking.booking_code == code, Booking.user_id == user.id)
         .with_for_update(of=Booking)
     ).scalars().first()
+    group_code = (
+        (getattr(booking, "cart_group_code", None) or "").strip().upper()
+        if booking is not None
+        else code
+    )
+    if group_code:
+        rows = db.execute(
+            select(Booking)
+            .where(
+                func.upper(Booking.cart_group_code) == group_code,
+                Booking.user_id == user.id,
+            )
+            .order_by(Booking.slot_date, Booking.start_time, Booking.id)
+            .with_for_update(of=Booking)
+        ).scalars().all()
+        if rows:
+            return list(rows)
     if booking is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
-    return booking
+    return [booking]
+
+
+def _get_my_booking(db: Session, user: User, booking_code: str) -> Booking:
+    return _get_my_booking_rows(db, user, booking_code)[0]
 
 
 def _create_refund(
@@ -2866,58 +3363,77 @@ def _refund_out(db: Session, dispute: RefundDispute) -> RefundDisputeOut:
 def cancel_booking(
     db: Session, user: User, booking_code: str, payload: CustomerCancelRequest
 ) -> CancelBookingOut:
-    """Cancel a customer's booking, creating a refund record when payment was made."""
-    booking = _get_my_booking(db, user, booking_code)
-    was_open_game = bool(getattr(booking, "is_open_game", False))
-    joined_participants = _active_participants(db, booking.id) if was_open_game else []
-    if booking.status in {"CANCELLED", "NO_SHOW"}:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Booking already closed")
-    if booking.checked_in_at is not None:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Booking is already checked in")
-    slot = db.query(Slot).filter(Slot.id == booking.slot_id).with_for_update().first()
-    if slot is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Slot not found")
-    # Unpaid/pending holds must always be releasable, regardless of the paid-booking cutoff.
-    payment_status = str(booking.payment_status or "").strip().upper()
-    booking_status = str(booking.status or "").strip().lower()
-    is_unpaid_pending = payment_status != "PAID" or booking_status == "pending"
-    if not is_unpaid_pending:
-        _require_customer_action(db, booking, slot, "Cancellation")
-
+    """Cancel a customer's booking (or every child of its cart) with refunds."""
+    bookings = _get_my_booking_rows(db, user, booking_code)
     reason = (payload.reason or "").strip() or "Cancelled by customer"
     refund_upi = _normalize_refund_upi(getattr(payload, "customer_refund_upi", None))
-    refund_amount_paise = booking.amount_paise if booking.payment_status == "PAID" and booking.amount_paise > 0 else 0
-    dispute = (
-        _create_refund(db, booking, refund_amount_paise, reason)
-        if refund_amount_paise
-        else None
-    )
+    total_refund_paise = 0
+    first_dispute_id: int | None = None
+    cancelled: list[Booking] = []
+    open_game_cancels: list[tuple[Booking, list[BookingParticipant]]] = []
 
-    booking.status = "CANCELLED"
-    booking.cancelled_by = "CUSTOMER"
-    booking.cancellation_reason = reason
-    if refund_upi:
-        booking.customer_refund_upi = refund_upi
-    if was_open_game:
-        booking.is_open_game = False
-        for participant in joined_participants:
-            participant.status = "CANCELLED_BY_HOST"
-            db.add(participant)
-    if refund_amount_paise:
-        booking.payment_status = "REFUND_DUE"
-        booking.refund_escalated_at = None
-        booking.refund_escalation_note = None
-    elif booking.payment_status == "PENDING":
-        booking.payment_status = "CANCELLED"
-    slot.status = "available"
-    slot.reserved_until = None
-    db.add(booking)
-    db.add(slot)
+    for booking in bookings:
+        if booking.status in {"CANCELLED", "NO_SHOW"}:
+            continue
+        if booking.checked_in_at is not None:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Booking is already checked in")
+        slot = db.query(Slot).filter(Slot.id == booking.slot_id).with_for_update().first()
+        if slot is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Slot not found")
+        # Unpaid/pending holds must always be releasable, regardless of the paid-booking cutoff.
+        payment_status = str(booking.payment_status or "").strip().upper()
+        booking_status = str(booking.status or "").strip().lower()
+        is_unpaid_pending = payment_status != "PAID" or booking_status == "pending"
+        if not is_unpaid_pending:
+            _require_customer_action(db, booking, slot, "Cancellation")
+
+        refund_amount_paise = (
+            booking.amount_paise
+            if booking.payment_status == "PAID" and booking.amount_paise > 0
+            else 0
+        )
+        dispute = (
+            _create_refund(db, booking, refund_amount_paise, reason)
+            if refund_amount_paise
+            else None
+        )
+        if dispute is not None and first_dispute_id is None:
+            first_dispute_id = dispute.id
+        total_refund_paise += refund_amount_paise
+
+        if bool(getattr(booking, "is_open_game", False)):
+            open_game_cancels.append((booking, _active_participants(db, booking.id)))
+            booking.is_open_game = False
+            for participant in open_game_cancels[-1][1]:
+                participant.status = "CANCELLED_BY_HOST"
+                db.add(participant)
+        booking.status = "CANCELLED"
+        booking.cancelled_by = "CUSTOMER"
+        booking.cancellation_reason = reason
+        if refund_upi:
+            booking.customer_refund_upi = refund_upi
+        if refund_amount_paise:
+            booking.payment_status = "REFUND_DUE"
+            booking.refund_escalated_at = None
+            booking.refund_escalation_note = None
+        elif booking.payment_status == "PENDING":
+            booking.payment_status = "CANCELLED"
+        slot.status = "available"
+        slot.reserved_until = None
+        db.add(booking)
+        db.add(slot)
+        cancelled.append(booking)
+
+    if not cancelled:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Booking already closed")
     db.commit()
-    db.refresh(booking)
+    for booking in cancelled:
+        db.refresh(booking)
 
-    if was_open_game and joined_participants:
-        venue = db.get(Venue, booking.venue_id)
+    venue = db.get(Venue, cancelled[0].venue_id)
+    for booking, joined_participants in open_game_cancels:
+        if not joined_participants:
+            continue
         place = venue.name if venue is not None else "your venue"
         text = "\n".join(
             [
@@ -2928,13 +3444,21 @@ def cancel_booking(
             ]
         )
         _notify_open_game_participants(joined_participants, text)
+    if venue is not None:
+        _notify_venue_booking_cancelled(
+            db,
+            venue=venue,
+            booking=cancelled[0],
+            facility=db.get(Facility, cancelled[0].facility_id),
+            customer=user,
+        )
 
-    payload_data = _to_out(db, booking).model_dump()
+    payload_data = _grouped_booking_out(db, bookings).model_dump()
     payload_data.pop("refund_amount_paise", None)
     return CancelBookingOut(
         **payload_data,
-        refund_amount_paise=refund_amount_paise,
-        refund_dispute_id=dispute.id if dispute is not None else None,
+        refund_amount_paise=total_refund_paise,
+        refund_dispute_id=first_dispute_id,
     )
 
 
@@ -2942,7 +3466,13 @@ def reschedule_booking(
     db: Session, user: User, booking_code: str, payload: RescheduleRequest
 ) -> RescheduleOut:
     """Move a booking to another slot at the same venue with price-difference handling."""
-    booking = _get_my_booking(db, user, booking_code)
+    rows = _get_my_booking_rows(db, user, booking_code)
+    if len(rows) > 1:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This cart covers multiple slots. Reschedule is not available for it.",
+        )
+    booking = rows[0]
     if booking.status != "confirmed":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -3047,10 +3577,10 @@ def reschedule_booking(
         ) from exc
     db.refresh(booking)
 
+    venue = db.get(Venue, booking.venue_id)
     if bool(getattr(booking, "is_open_game", False)):
         joined_participants = _active_participants(db, booking.id)
         if joined_participants:
-            venue = db.get(Venue, booking.venue_id)
             place = venue.name if venue is not None else "your venue"
             text = "\n".join(
                 [
@@ -3062,6 +3592,16 @@ def reschedule_booking(
                 ]
             )
             _notify_open_game_participants(joined_participants, text)
+    if venue is not None:
+        _notify_venue_booking_rescheduled(
+            db,
+            venue=venue,
+            booking=booking,
+            facility=facility,
+            customer=user,
+            old_slot=old_slot,
+            new_slot=target_slot,
+        )
 
     payload_data = _to_out(db, booking).model_dump()
     payload_data.pop("refund_amount_paise", None)
@@ -3325,7 +3865,7 @@ def set_booking_followup(
 def list_my_bookings(
     db: Session, user: User, limit: int = 10, offset: int = 0
 ) -> list[BookingOut]:
-    """Return one page of a customer's bookings, upcoming slots first."""
+    """Return one page of a customer's bookings, one card per cart group."""
     now = datetime.now()
     is_upcoming = or_(
         Slot.slot_date > now.date(),
@@ -3344,10 +3884,9 @@ def list_my_bookings(
             Slot.start_time.asc(),
             Booking.id.asc(),
         )
-        .limit(limit)
-        .offset(offset)
     ).scalars().all()
-    results = [_to_out(db, booking) for booking in bookings]
+    groups = _group_cart_bookings(bookings)[offset : offset + limit]
+    results = [_grouped_booking_out(db, rows) for rows in groups]
     for item in results:
         if item.slot_date is not None and item.start_time is not None:
             item.is_upcoming = datetime.combine(item.slot_date, item.start_time) >= now
@@ -3367,20 +3906,26 @@ def list_whatsapp_passes(
     user = db.execute(select(User).where(User.phone == phone)).scalars().first()
     if user is None:
         return []
-    rows = whatsapp_service.customer_bookings(db, phone)[:limit]
+    groups = _group_cart_bookings(whatsapp_service.customer_bookings(db, phone))[:limit]
     now = datetime.now(IST_TIMEZONE)
 
-    def sort_key(booking: Booking) -> tuple[int, float]:
-        if booking.slot_date is None or booking.start_time is None:
+    def sort_key(rows: list[Booking]) -> tuple[int, float]:
+        starts = [
+            datetime.combine(row.slot_date, row.start_time, tzinfo=IST_TIMEZONE)
+            for row in rows
+            if row.slot_date is not None and row.start_time is not None
+        ]
+        if not starts:
             return 1, 0.0
-        slot_at = datetime.combine(
-            booking.slot_date, booking.start_time, tzinfo=IST_TIMEZONE
+        earliest = min(starts)
+        upcoming = earliest >= now
+        return (
+            0 if upcoming else 1,
+            earliest.timestamp() * (-1 if upcoming else 1),
         )
-        upcoming = slot_at >= now
-        return (0 if upcoming else 1), (slot_at.timestamp() * (-1 if upcoming else 1))
 
-    rows.sort(key=sort_key)
-    results = [_to_out(db, booking) for booking in rows]
+    groups.sort(key=sort_key)
+    results = [_grouped_booking_out(db, rows) for rows in groups]
     for item in results:
         if item.slot_date is not None and item.start_time is not None:
             item.is_upcoming = datetime.combine(
@@ -3410,6 +3955,7 @@ def _apply_ledger_date_filter(
     end_date: date | None,
 ) -> Select[Any]:
     booking_date = func.coalesce(Booking.slot_date, Slot.slot_date)
+    now_ist = datetime.now(IST_TIMEZONE).time()
     if start_date is not None and end_date is not None:
         return stmt.where(booking_date >= start_date, booking_date <= end_date)
     if date_filter == "today":
@@ -3422,7 +3968,13 @@ def _apply_ledger_date_filter(
         month_end = (month_start + timedelta(days=32)).replace(day=1) - timedelta(days=1)
         return stmt.where(booking_date >= month_start, booking_date <= month_end)
     if date_filter == "upcoming":
-        return stmt.where(booking_date >= today_ist)
+        # Exclude today's bookings whose end_time has already passed (IST).
+        return stmt.where(
+            or_(
+                booking_date > today_ist,
+                and_(booking_date == today_ist, Slot.end_time > now_ist),
+            )
+        )
     if date_filter == "past":
         return stmt.where(booking_date < today_ist)
     return stmt
@@ -3444,6 +3996,15 @@ def _owner_booking_query(db: Session, owner: User):
 
 def _owner_booking_out(row: tuple[Booking, Slot, Facility, Venue, User]) -> OwnerBookingOut:
     booking, slot, facility, venue, user = row
+    end_time = slot.end_time
+    start_time = getattr(booking, "start_time", None) or slot.start_time
+    # For duration-based holds, end_time on slot row is the slot block end; prefer booking duration.
+    dur = getattr(booking, "duration_minutes", None)
+    if dur and start_time:
+        try:
+            end_time = booking_pricing_service.interval_end_time(start_time, int(dur))
+        except Exception:
+            end_time = slot.end_time
     return OwnerBookingOut(
         id=booking.id,
         booking_code=booking.booking_code,
@@ -3457,10 +4018,10 @@ def _owner_booking_out(row: tuple[Booking, Slot, Facility, Venue, User]) -> Owne
         customer_name=getattr(booking, "customer_name", None) or user.full_name or user.phone,
         customer_phone=getattr(booking, "customer_phone", None) or user.phone,
         slot_date=getattr(booking, "slot_date", None) or slot.slot_date,
-        start_time=getattr(booking, "start_time", None) or slot.start_time,
-        end_time=slot.end_time,
+        start_time=start_time,
+        end_time=end_time,
         booking_source=booking.booking_source,
-        amount_paise=booking.amount_paise,
+        amount_paise=int(booking.amount_paise or 0),
         status=booking.status,
         payment_method=getattr(booking, "payment_method", "ONLINE") or "ONLINE",
         payment_status=getattr(booking, "payment_status", "PAID") or "PAID",
@@ -3475,7 +4036,73 @@ def _owner_booking_out(row: tuple[Booking, Slot, Facility, Venue, User]) -> Owne
         followup_date=getattr(booking, "followup_date", None),
         cancellation_reason=getattr(booking, "cancellation_reason", None),
         cancelled_by=getattr(booking, "cancelled_by", None),
+        group_booking_ids=[booking.id],
+        group_slot_count=1,
+        group_total_paise=int(booking.amount_paise or 0),
+        group_end_time=end_time,
     )
+
+
+def _group_owner_booking_rows(
+    rows: list[tuple[Booking, Slot, Facility, Venue, User]],
+) -> list[OwnerBookingOut]:
+    grouped: dict[str, list[tuple[Booking, Slot, Facility, Venue, User]]] = {}
+    order: list[str] = []
+    for row in rows:
+        booking, slot = row[0], row[1]
+        code = (getattr(booking, "cart_group_code", None) or "").strip().upper()
+        booking_date = getattr(booking, "slot_date", None) or slot.slot_date
+        # Group contiguous/extended slot rows only on the SAME unit/court and date.
+        # Multi-court cart checkouts share cart_group_code but must render as separate cards.
+        key = (
+            f"GROUP:{code}:{booking.facility_id}:{booking_date.isoformat()}"
+            if code
+            else f"BOOKING:{booking.id}"
+        )
+        if key not in grouped:
+            grouped[key] = []
+            order.append(key)
+        grouped[key].append(row)
+
+    items: list[OwnerBookingOut] = []
+    for key in order:
+        group = grouped[key]
+        # representative: earliest start
+        group_sorted = sorted(
+            group,
+            key=lambda r: (
+                getattr(r[0], "slot_date", None) or r[1].slot_date,
+                getattr(r[0], "start_time", None) or r[1].start_time,
+                r[0].id,
+            ),
+        )
+        rep = _owner_booking_out(group_sorted[0])
+        if len(group_sorted) == 1:
+            items.append(rep)
+            continue
+        ends: list[time] = []
+        for r in group_sorted:
+            o = _owner_booking_out(r)
+            if o.end_time is not None:
+                ends.append(o.end_time)
+        rep.group_booking_ids = [r[0].id for r in group_sorted]
+        rep.group_slot_count = len(group_sorted)
+        rep.group_total_paise = sum(int(r[0].amount_paise or 0) for r in group_sorted)
+        rep.amount_paise = rep.group_total_paise
+        if ends:
+            rep.group_end_time = max(ends)
+            rep.end_time = rep.group_end_time
+        # If any child not checked in, keep representative unchecked-in for action clarity.
+        if any(r[0].checked_in_at is None for r in group_sorted):
+            rep.checked_in_at = None
+        # Preserve a needs-action status if mixed.
+        statuses = {str(r[0].status or "").upper() for r in group_sorted}
+        if "PAYMENT_CLAIMED" in statuses:
+            rep.status = "PAYMENT_CLAIMED"
+        elif "PENDING_PAYMENT" in statuses and rep.payment_method == "PAY_AT_VENUE":
+            rep.status = "pending_payment"
+        items.append(rep)
+    return items
 
 
 def list_owner_bookings(
@@ -3560,8 +4187,6 @@ def list_owner_bookings(
             )
         )
 
-    total = db.execute(select(func.count()).select_from(base.subquery())).scalar() or 0
-
     time_column = func.coalesce(Booking.start_time, Slot.start_time)
     if sort == "oldest":
         ordering = (booking_date.asc(), time_column.asc(), Booking.id.asc())
@@ -3572,7 +4197,11 @@ def list_owner_bookings(
         ordering = (booking_date.asc(), time_column.asc(), Booking.id.asc())
     else:
         ordering = (booking_date.desc(), time_column.desc(), Booking.id.desc())
-    rows = db.execute(base.order_by(*ordering).limit(limit).offset(offset)).all()
+    # Fetch then group so multi-slot carts render as one desk card.
+    all_rows = db.execute(base.order_by(*ordering)).all()
+    grouped_items = _group_owner_booking_rows(list(all_rows))
+    total = len(grouped_items)
+    rows_page = grouped_items[offset : offset + limit]
 
     open_refund_sum = (
         select(func.coalesce(func.sum(RefundDispute.amount_paise), 0))
@@ -3618,6 +4247,11 @@ def list_owner_bookings(
         if str(row[3] or "").upper() not in {"HOLD", "CANCELLED", "NO_SHOW", "EXPIRED"}
         and str(row[1] or "").upper() != "UNPAID_NO_SHOW"
     ]
+    today_pay_at_venue_due_paise = sum(
+        int(row[2] or 0)
+        for row in active_today_rows
+        if str(row[0] or "").upper() == "PAY_AT_VENUE" and str(row[1] or "").upper() == "PENDING"
+    )
     summary_base = _apply_ledger_date_filter(
         summary_base, date_filter, today_ist, start_date, end_date
     )
@@ -3648,13 +4282,14 @@ def list_owner_bookings(
     # (today headline rows are computed before the ledger date filter above.)
 
     return OwnerBookingsResponse(
-        items=[_owner_booking_out(r) for r in rows],
+        items=rows_page,
         total=int(total),
         limit=limit,
         offset=offset,
         summary=summary,
         today_total_paise=sum(int(row[2] or 0) for row in active_today_rows),
         today_count=len(active_today_rows),
+        today_pay_at_venue_due_paise=today_pay_at_venue_due_paise,
     )
 
 
@@ -3727,6 +4362,22 @@ def owner_adjust_booking_time(
             detail=_integrity_conflict_detail(exc, [label]),
         ) from exc
     db.refresh(booking)
+    time_text = "\n".join(
+        [
+            "⏱️ Booking time updated by venue",
+            f"Booking: {booking.booking_code}",
+            f"Venue: {venue.name}",
+            f"Unit: {facility.name}",
+            f"New time: {booking.slot_date.strftime('%d %b %Y')} "
+            f"{_short_time(booking.start_time)} - {_short_time(target_slot.end_time)}",
+            "Please check your updated ENTRY PASS.",
+        ]
+    )
+    _safe_send_whatsapp_text(
+        getattr(customer, "phone", None),
+        time_text,
+        f"owner_adjust_booking_time:{booking.booking_code}",
+    )
     return _owner_booking_out((booking, target_slot, facility, venue, customer))
 
 
@@ -3852,25 +4503,79 @@ def owner_mark_refunded(
     return _owner_booking_out((booking, slot, facility, venue, user))
 
 
+def _sibling_group_rows(db: Session, owner: User, booking: Booking) -> list[tuple[Booking, Slot, User, Venue]]:
+    group_code = (getattr(booking, "cart_group_code", None) or "").strip().upper()
+    if not group_code:
+        row = _get_owner_booking(db, owner, booking.id)
+        return [row]
+    booking_date = getattr(booking, "slot_date", None)
+    date_clause = (
+        func.coalesce(Booking.slot_date, Slot.slot_date) == booking_date
+        if booking_date is not None
+        else func.coalesce(Booking.slot_date, Slot.slot_date) == Slot.slot_date
+    )
+    rows = db.execute(
+        select(Booking, Slot, User, Venue)
+        .join(Slot, Booking.slot_id == Slot.id)
+        .join(User, Booking.user_id == User.id)
+        .join(Venue, Booking.venue_id == Venue.id)
+        .where(
+            func.upper(Booking.cart_group_code) == group_code,
+            Booking.venue_id == booking.venue_id,
+            Booking.user_id == booking.user_id,
+            Booking.facility_id == booking.facility_id,
+            date_clause,
+            staff_service.venue_access_clause(db, owner),
+        )
+        .order_by(Booking.slot_date.asc(), Booking.start_time.asc(), Booking.id.asc())
+        .with_for_update(of=Booking)
+    ).all()
+    if not rows:
+        return [_get_owner_booking(db, owner, booking.id)]
+    return [(r[0], r[1], r[2], r[3]) for r in rows]
+
+
 def owner_check_in_booking(db: Session, owner: User, booking_id: int) -> OwnerBookingOut:
     booking, slot, user, venue = _get_owner_booking(db, owner, booking_id)
-    unpaid_at_venue = (
-        booking.payment_method == "PAY_AT_VENUE" and booking.payment_status == "PENDING"
-    )
-    if booking.status != "confirmed" and not (unpaid_at_venue and booking.status == "pending_payment"):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Booking is not confirmed")
-    if booking.checked_in_at is not None:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Already Checked In")
-    if booking.status == "pending_payment":
-        booking.status = "confirmed"
-    booking.checked_in_at = utc_now()
-    if unpaid_at_venue:
-        booking.payment_status = "PAID"
-    db.add(booking)
+    rows = _sibling_group_rows(db, owner, booking)
+    # Validate first; then apply atomically.
+    for b, _s, _u, _v in rows:
+        unpaid_at_venue = (
+            b.payment_method == "PAY_AT_VENUE" and b.payment_status == "PENDING"
+        )
+        if b.status != "confirmed" and not (unpaid_at_venue and b.status == "pending_payment"):
+            # skip rows already handled/closed in mixed legacy states, but fail if target not actionable
+            if b.id == booking.id:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Booking is not confirmed")
+            continue
+        if b.checked_in_at is not None and b.id == booking.id:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Already Checked In")
+    now = utc_now()
+    for b, s, _u, _v in rows:
+        unpaid_at_venue = b.payment_method == "PAY_AT_VENUE" and b.payment_status == "PENDING"
+        actionable = b.status == "confirmed" or (unpaid_at_venue and b.status == "pending_payment")
+        if not actionable or b.checked_in_at is not None:
+            continue
+        if b.status == "pending_payment":
+            b.status = "confirmed"
+        b.checked_in_at = now
+        if unpaid_at_venue:
+            b.payment_status = "PAID"
+        db.add(b)
     db.commit()
+    # Return grouped representative
     db.refresh(booking)
     facility = db.get(Facility, booking.facility_id)
-    return _owner_booking_out((booking, slot, facility, venue, user))
+    out = _owner_booking_out((booking, slot, facility, venue, user))
+    # attach group meta
+    if len(rows) > 1:
+        out.group_booking_ids = [r[0].id for r in rows]
+        out.group_slot_count = len(rows)
+        out.group_total_paise = sum(int(r[0].amount_paise or 0) for r in rows)
+        out.group_end_time = max((r[1].end_time for r in rows), default=out.end_time)
+        out.end_time = out.group_end_time
+        out.amount_paise = out.group_total_paise
+    return out
 
 
 def owner_undo_check_in(db: Session, owner: User, booking_id: int) -> OwnerBookingOut:
@@ -3892,16 +4597,30 @@ def owner_undo_check_in(db: Session, owner: User, booking_id: int) -> OwnerBooki
 
 def owner_mark_paid(db: Session, owner: User, booking_id: int) -> OwnerBookingOut:
     booking, slot, user, venue = _get_owner_booking(db, owner, booking_id)
-    if booking.payment_method != "PAY_AT_VENUE":
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only pay-at-venue bookings can be marked paid")
-    if booking.status in {"CANCELLED", "NO_SHOW"}:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Booking cannot be marked paid")
-    booking.payment_status = "PAID"
-    db.add(booking)
+    rows = _sibling_group_rows(db, owner, booking)
+    for b, _s, _u, _v in rows:
+        if b.payment_method != "PAY_AT_VENUE":
+            if b.id == booking.id:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only pay-at-venue bookings can be marked paid")
+            continue
+        if b.status in {"CANCELLED", "NO_SHOW"}:
+            if b.id == booking.id:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Booking cannot be marked paid")
+            continue
+        b.payment_status = "PAID"
+        db.add(b)
     db.commit()
     db.refresh(booking)
     facility = db.get(Facility, booking.facility_id)
-    return _owner_booking_out((booking, slot, facility, venue, user))
+    out = _owner_booking_out((booking, slot, facility, venue, user))
+    if len(rows) > 1:
+        out.group_booking_ids = [r[0].id for r in rows]
+        out.group_slot_count = len(rows)
+        out.group_total_paise = sum(int(r[0].amount_paise or 0) for r in rows)
+        out.group_end_time = max((r[1].end_time for r in rows), default=out.end_time)
+        out.end_time = out.group_end_time
+        out.amount_paise = out.group_total_paise
+    return out
 
 
 def _slot_is_future(slot: Slot) -> bool:
@@ -4032,6 +4751,53 @@ def owner_cancel_booking(db: Session, owner: User, booking_id: int, payload: Own
     return _owner_booking_out((booking, slot, facility, venue, user))
 
 
+def owner_update_walk_in_customer(
+    db: Session, owner: User, booking_id: int, payload: UpdateWalkInCustomerRequest
+) -> OwnerBookingOut:
+    staff_service.require_counter_access(db, owner)
+    booking, slot, user, venue = _get_owner_booking(db, owner, booking_id)
+    if (booking.booking_source or "").upper() not in {"WALK_IN", "PHONE", "EXTERNAL"}:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only walk-in, phone, or external bookings can edit customer details",
+        )
+
+    customer_name = payload.customer_name.strip()
+    if not customer_name:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="customer_name is required")
+
+    raw_phone = (payload.customer_phone or "").strip()
+    customer_phone = normalize_phone(raw_phone) if raw_phone else None
+
+    booking.customer_name = customer_name
+    booking.customer_phone = customer_phone
+
+    is_shadow_user = (
+        (user.phone or "").startswith("walkin_")
+        or ((not user.is_verified) and (user.role or "").lower() == "user")
+    )
+    if is_shadow_user:
+        user.full_name = customer_name
+        if customer_phone and not str(customer_phone).startswith("walkin_"):
+            existing = db.execute(
+                select(User).where(User.phone == customer_phone, User.id != user.id)
+            ).scalars().first()
+            if existing is None:
+                user.phone = customer_phone
+            # if another user owns the phone, keep the shadow user's placeholder phone
+        db.add(user)
+
+    db.add(booking)
+    db.commit()
+    db.refresh(booking)
+    db.refresh(user)
+
+    facility = db.get(Facility, booking.facility_id)
+    if facility is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Facility not found")
+    return _owner_booking_out((booking, slot, facility, venue, user))
+
+
 def create_walk_in_booking(
     db: Session, owner: User, facility_id: int, slot_id: int, payload: WalkInBookingRequest
 ) -> OwnerBookingOut:
@@ -4056,9 +4822,11 @@ def create_walk_in_booking(
     if not venue.is_paid_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Venue registration payment is not active")
 
-    effective_price = slot.custom_price_paise if slot.custom_price_paise is not None else facility.price_per_slot_paise
-    is_free = (not facility.is_paid_booking) or effective_price == 0
-    amount_paise = 0 if is_free else effective_price
+    effective_price = booking_pricing_service.effective_slot_price_paise(
+        facility, slot, slot.slot_date
+    )
+    is_free = effective_price == 0
+    amount_paise = effective_price
 
     if payload.paid_at_venue:
         payment_method = "FREE" if is_free else "PAY_AT_VENUE"

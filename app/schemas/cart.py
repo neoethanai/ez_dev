@@ -22,6 +22,11 @@ class AvailabilityFacilityOut(BaseModel):
     id: int
     name: str
     category: str | None = None
+    slot_duration_minutes: int = 60
+    booking_mode: str = "BOTH"
+    duration_prices_json: str | None = None
+    allow_duration_extend: bool = True
+    extension_step_minutes: int | None = None
     slots: list[AvailabilitySlotOut]
 
 
@@ -57,13 +62,16 @@ class CartHoldCreate(BaseModel):
 
 
 class CartHoldRelease(BaseModel):
-    slot_ids: list[int] = Field(default_factory=list, max_length=50)
+    # One extended hold can own dozens of covered rows (24h at 15-min slots is
+    # 96 ids), so the release cap must not be smaller than a cart's own holds.
+    slot_ids: list[int] = Field(default_factory=list, max_length=5000)
     venue_slug: str | None = Field(default=None, max_length=20)
 
 
 class CartHoldItemOut(BaseModel):
     hold_code: str
     slot_id: int
+    slot_ids: list[int] = Field(default_factory=list)
     facility_id: int
     facility_name: str
     category: str | None = None

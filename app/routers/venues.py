@@ -119,9 +119,13 @@ def get_venue_by_code(venue_code: str, db: Session = Depends(get_db)) -> PublicV
                 price_per_slot_paise=facility.price_per_slot_paise,
                 slot_duration_minutes=facility.slot_duration_minutes,
                 payment_mode=getattr(facility, "payment_mode", "BOTH") or "BOTH",
+                booking_mode=getattr(facility, "booking_mode", "BOTH"),
                 weekend_price=getattr(facility, "weekend_price", None),
+                duration_prices_json=getattr(facility, "duration_prices_json", None),
                 is_active=facility.is_active,
                 allow_player_joins=bool(getattr(facility, "allow_player_joins", True)),
+                allow_duration_extend=bool(getattr(facility, "allow_duration_extend", True)),
+                extension_step_minutes=getattr(facility, "extension_step_minutes", None),
             )
             for facility in facilities
         ],

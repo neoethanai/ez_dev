@@ -94,6 +94,7 @@ from app.services.pricing_service import (
 from app.services import (
     auth_service,
     availability_service,
+    booking_pricing_service,
     invoice_service,
     staff_service,
     subscription_service,
@@ -924,6 +925,14 @@ def _category_is_blank(category: str) -> bool:
 PRIVATE_APPOINTMENT_CATEGORIES: frozenset[str] = frozenset(
     {"CLINIC", "DENTAL", "MEDICAL", "SALON", "SPA", "CONSULTATION"}
 )
+APPOINTMENT_CATEGORY_KEYWORDS: tuple[str, ...] = (
+    "clinic",
+    "dental",
+    "medical",
+    "salon",
+    "spa",
+    "consultation",
+)
 SPORTS_RECREATION_CATEGORIES: frozenset[str] = frozenset(
     {"TURF", "POOL", "BADMINTON", "TENNIS", "CRICKET", "SPORTS"}
 )
@@ -937,6 +946,14 @@ def default_player_joins(category: str | None) -> bool:
     if key in SPORTS_RECREATION_CATEGORIES:
         return True
     # Unknown services are treated as recreation unless the owner opts out.
+    return True
+
+
+def default_allow_duration_extend(category: str | None) -> bool:
+    """Fixed/appointment modes do not extend by default; turf/court categories do."""
+    key = _category_key(category).lower()
+    if any(keyword in key for keyword in APPOINTMENT_CATEGORY_KEYWORDS):
+        return False
     return True
 
 
@@ -1052,14 +1069,17 @@ def _assert_category_cap(
 
 
 def _grid_slot_price(facility: Facility, slot: Slot, slot_date: date) -> int:
-    """Mirror the booking cart's exact paise price, including weekend and custom prices."""
-    if not facility.is_paid_booking:
-        return 0
-    if slot.custom_price_paise is not None:
-        return max(0, int(slot.custom_price_paise))
-    if slot_date.weekday() >= 5 and facility.weekend_price is not None:
-        return max(0, int(facility.weekend_price))
-    return max(0, int(facility.price_per_slot_paise or 0))
+    """Mirror the booking cart's exact paise price via the shared resolver."""
+    return booking_pricing_service.effective_slot_price_paise(facility, slot, slot_date)
+
+
+def _clean_duration_prices(value: Any) -> str | None:
+    """Validate and normalize a facility's optional duration-tier price map."""
+    try:
+        parsed = booking_pricing_service.parse_duration_prices(value)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return booking_pricing_service.format_duration_prices(parsed)
 
 
 def get_availability_grid(
@@ -1096,6 +1116,7 @@ def get_availability_grid(
         ]
 
     slots_by_facility: dict[int, list[Slot]] = {}
+    active_booking_slot_ids: set[int] = set()
     facility_ids = [facility.id for facility in facilities]
     if facility_ids:
         rows = db.execute(
@@ -1105,6 +1126,23 @@ def get_availability_grid(
         ).scalars().all()
         for slot in rows:
             slots_by_facility.setdefault(slot.facility_id, []).append(slot)
+        slot_ids = [slot.id for slot in rows]
+        if slot_ids:
+            # A row marked available must still not be offered when an active
+            # booking/hold interval covers it (interval-overlap, not just status).
+            active_booking_slot_ids = {
+                int(slot_id)
+                for slot_id in db.execute(
+                    select(Booking.slot_id)
+                    .where(
+                        Booking.slot_id.in_(slot_ids),
+                        func.upper(func.coalesce(Booking.status, "")).notin_(
+                            ("CANCELLED", "NO_SHOW", "EXPIRED")
+                        ),
+                    )
+                    .distinct()
+                ).scalars().all()
+            }
 
     grouped: dict[str, list[AvailabilityFacilityOut]] = {}
     for facility in facilities:
@@ -1112,7 +1150,9 @@ def get_availability_grid(
         slots_out: list[AvailabilitySlotOut] = []
         for slot in slots_by_facility.get(facility.id, []):
             expired = slot.reserved_until is not None and slot.reserved_until <= utc_now()
-            available = slot.status == "available" or (slot.status == "booked" and expired)
+            available = (
+                slot.status == "available" and slot.id not in active_booking_slot_ids
+            ) or (slot.status == "booked" and expired)
             slots_out.append(
                 AvailabilitySlotOut(
                     slot_id=slot.id,
@@ -1128,6 +1168,11 @@ def get_availability_grid(
                 id=facility.id,
                 name=facility.name,
                 category=getattr(facility, "category", None),
+                slot_duration_minutes=int(getattr(facility, "slot_duration_minutes", 60) or 60),
+                booking_mode=getattr(facility, "booking_mode", "BOTH"),
+                duration_prices_json=getattr(facility, "duration_prices_json", None),
+                allow_duration_extend=bool(getattr(facility, "allow_duration_extend", True)),
+                extension_step_minutes=getattr(facility, "extension_step_minutes", None),
                 slots=slots_out,
             )
         )
@@ -1646,6 +1691,14 @@ def add_facility(db: Session, owner: User, venue_id: int, payload: FacilityCreat
     _assert_category_quota(db, venue, category)
     _assert_category_cap(db, venue.id, category)
 
+    allow_extend = (
+        bool(payload.allow_duration_extend)
+        if getattr(payload, "allow_duration_extend", None) is not None
+        else default_allow_duration_extend(
+            category or _category_key(getattr(payload, "sport_or_category", None))
+        )
+    )
+    ext_step = getattr(payload, "extension_step_minutes", None)
     facility = Facility(
         venue_id=venue.id,
         name=payload.name,
@@ -1656,12 +1709,17 @@ def add_facility(db: Session, owner: User, venue_id: int, payload: FacilityCreat
         slot_duration_minutes=payload.slot_duration_minutes,
         payment_mode=getattr(payload, "payment_mode", "BOTH") or "BOTH",
         weekend_price=getattr(payload, "weekend_price", None),
+        duration_prices_json=_clean_duration_prices(
+            getattr(payload, "duration_prices_json", None)
+        ),
         is_active=True,
         allow_player_joins=(
             bool(payload.allow_player_joins)
             if payload.allow_player_joins is not None
             else default_player_joins(category)
         ),
+        allow_duration_extend=allow_extend,
+        extension_step_minutes=int(ext_step) if ext_step is not None else None,
     )
     db.add(facility)
     _refresh_free_only_verification(db, venue)
@@ -1692,6 +1750,8 @@ def bulk_create_facilities(
     count = max(1, min(MAX_UNITS_PER_CATEGORY, int(payload.count)))
     _assert_category_quota(db, venue, category, adding=count)
     _assert_category_cap(db, venue.id, category, adding=count)
+    allow_extend = bool(payload.allow_extension)
+    extension_step = payload.extension_increment_mins
 
     prefix = payload.unit_prefix.strip()
     facilities: list[Facility] = []
@@ -1708,6 +1768,10 @@ def bulk_create_facilities(
                 payment_mode="BOTH",
                 is_active=True,
                 allow_player_joins=default_player_joins(category),
+                allow_duration_extend=allow_extend,
+                extension_step_minutes=(
+                    int(extension_step) if extension_step is not None else None
+                ),
             )
         )
     db.add_all(facilities)
@@ -1793,6 +1857,11 @@ def bulk_update_category(
             facility.is_paid_booking = resulting_paid
         if data.get("allow_player_joins") is not None:
             facility.allow_player_joins = bool(data["allow_player_joins"])
+        if data.get("allow_duration_extend") is not None:
+            facility.allow_duration_extend = bool(data["allow_duration_extend"])
+        if "extension_step_minutes" in data:
+            step = data.get("extension_step_minutes")
+            facility.extension_step_minutes = int(step) if step is not None else None
         db.add(facility)
 
     changed: list[str] = []
@@ -1809,6 +1878,11 @@ def bulk_update_category(
         changed.append("Paid" if resulting_paid else "Free")
     if data.get("allow_player_joins") is not None:
         changed.append("Joins on" if data["allow_player_joins"] else "Joins off")
+    if data.get("allow_duration_extend") is not None:
+        changed.append("Extend on" if data["allow_duration_extend"] else "Extend off")
+    if "extension_step_minutes" in data:
+        step = data.get("extension_step_minutes")
+        changed.append(f"Extend step {int(step)}m" if step is not None else "Extend step default")
     summary = "Category bulk edit: " + (", ".join(changed) or "no field changes")
 
     today = _ist_today()
@@ -2220,6 +2294,8 @@ def update_facility(
         )
 
     data = payload.model_dump(exclude_unset=True)
+    if "duration_prices_json" in data:
+        data["duration_prices_json"] = _clean_duration_prices(data["duration_prices_json"])
     if "name" in data:
         _reject_external_urls(data["name"])
     if "category" in data:
@@ -2230,6 +2306,13 @@ def update_facility(
         data.pop("allow_player_joins")
     if "category" in data and "allow_player_joins" not in data:
         data["allow_player_joins"] = default_player_joins(proposed_category)
+    if "allow_duration_extend" in data and data["allow_duration_extend"] is None:
+        data["allow_duration_extend"] = default_allow_duration_extend(proposed_category)
+    if "category" in data and "allow_duration_extend" not in data:
+        data["allow_duration_extend"] = default_allow_duration_extend(proposed_category)
+    if "extension_step_minutes" in data:
+        step = data.get("extension_step_minutes")
+        data["extension_step_minutes"] = int(step) if step is not None else None
     if will_be_active:
         _assert_category_quota(
             db,
@@ -2243,10 +2326,33 @@ def update_facility(
             proposed_category,
             exclude_facility_id=facility.id if facility.is_active else None,
         )
+    duration_touched = data.get("slot_duration_minutes") is not None
+    if duration_touched:
+        new_duration = data.get("slot_duration_minutes")
+        if not isinstance(new_duration, int) or new_duration <= 0 or new_duration > 1440:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="slot_duration_minutes must be between 1 and 1440",
+            )
+
     for field, value in data.items():
         setattr(facility, field, value)
 
     db.add(facility)
+    if duration_touched:
+        # Idempotent: a matching grid is left untouched, while a stale grid
+        # (rows from an earlier duration) is pruned and rebuilt. Local import
+        # avoids the venue_service <-> slot_service import cycle.
+        from app.services import slot_service
+
+        try:
+            slot_service.regrid_facility_slots(db, facility)
+        except HTTPException:
+            db.rollback()
+            raise
+        except Exception:
+            db.rollback()
+            raise
     _refresh_free_only_verification(db, venue)
     db.commit()
     db.refresh(facility)
@@ -2693,9 +2799,13 @@ def list_counter_facilities(db: Session, user: User) -> list[CounterFacilityOut]
             price_per_slot_paise=facility.price_per_slot_paise,
             slot_duration_minutes=facility.slot_duration_minutes,
             payment_mode=getattr(facility, "payment_mode", None) or "BOTH",
+            booking_mode=getattr(facility, "booking_mode", "BOTH"),
             weekend_price=getattr(facility, "weekend_price", None),
+            duration_prices_json=getattr(facility, "duration_prices_json", None),
             is_active=facility.is_active,
             allow_player_joins=bool(getattr(facility, "allow_player_joins", True)),
+            allow_duration_extend=bool(getattr(facility, "allow_duration_extend", True)),
+            extension_step_minutes=getattr(facility, "extension_step_minutes", None),
         )
         for facility, venue in rows
     ]

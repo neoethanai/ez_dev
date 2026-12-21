@@ -210,8 +210,16 @@ def request_otp(
     ).scalars().first()
 
     if purpose == "register":
+        if role is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Role is required for registration.",
+            )
         if user is not None and user.hashed_password is not None:
-            if user.role != role:
+            # A verified customer can upgrade to owner via OTP verification.
+            if role == "owner" and user.role == "user" and user.is_verified:
+                otp_role = role
+            elif user.role != role:
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=(
@@ -219,16 +227,23 @@ def request_otp(
                         "Please log in with your password or use a different number."
                     ),
                 )
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="This mobile number is already registered. Please log in with your password.",
-            )
-        if role is None:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Role is required for registration.",
-            )
-        otp_role = role
+            else:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="This mobile number is already registered. Please log in with your password.",
+                )
+        else:
+            # Unverified shadow/booking records must not be auto-granted owner access.
+            # They can complete OTP as a customer; owner upgrade requires a verified customer account.
+            if role == "owner" and user is not None and (not user.is_verified) and user.role == "user":
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=(
+                        "This phone number is linked to an unverified booking record. "
+                        "Please verify your account as a customer first."
+                    ),
+                )
+            otp_role = role
     elif purpose == CONTACT_PHONE_OTP_PURPOSE:
         # The new venue contact number need not have an EzziBook account yet.
         otp_role = role or (user.role if user is not None else "user")
@@ -296,6 +311,17 @@ def verify_otp(
         )
         db.add(user)
     else:
+        # Allow verified customer -> owner upgrade only; block unverified shadow/booking users from owner upgrade.
+        if otp.role == "owner" and user.role == "user":
+            if not user.is_verified:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=(
+                        "This phone number is linked to an unverified booking record. "
+                        "Please verify your account as a customer first."
+                    ),
+                )
+            user.role = "owner"
         if is_admin_phone:
             user.role = "admin"
         user.is_verified = True

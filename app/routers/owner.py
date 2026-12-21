@@ -21,6 +21,7 @@ from app.schemas.booking import (
     RefundDisputeOut,
     RefundDisputeResolveRequest,
     RescheduleRequest,
+    UpdateWalkInCustomerRequest,
     WalkInBookingRequest,
 )
 from app.schemas.slot import BlockRangeRequest, BulkActionOut, BulkPriceUpdateRequest
@@ -354,6 +355,18 @@ def adjust_booking_time(
     db: Session = Depends(get_db),
 ) -> OwnerBookingOut:
     return booking_service.owner_adjust_booking_time(
+        db=db, owner=current_user, booking_id=booking_id, payload=payload
+    )
+
+
+@router.patch("/bookings/{booking_id}/customer", response_model=OwnerBookingOut)
+def update_walk_in_customer(
+    booking_id: int,
+    payload: UpdateWalkInCustomerRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> OwnerBookingOut:
+    return booking_service.owner_update_walk_in_customer(
         db=db, owner=current_user, booking_id=booking_id, payload=payload
     )
 

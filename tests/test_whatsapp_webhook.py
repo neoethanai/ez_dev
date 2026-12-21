@@ -377,7 +377,7 @@ def test_returning_user_with_seven_plus_venues_gets_capped_menus(
     assert all(len(row["title"]) <= 24 for row in pass_rows)
     assert "BK0001" in pass_rows[0]["title"]
     assert pass_rows[-1]["id"] == "MY_BOOKINGS"
-    assert len(pass_lists[-1]["action"]["sections"]) == 2
+    assert len(pass_lists[-1]["action"]["sections"]) == 3
     assert "/my-bookings" not in pass_lists[-1]["body"]["text"]
     assert "/my-bookings?source=whatsapp&wa_token=" in (
         whatsapp_service.build_whatsapp_bookings_url(CUSTOMER_PHONE)
@@ -526,3 +526,85 @@ def test_refund_keyword_opens_passes_and_invalid_code_offers_history(
     assert all(
         len(button["title"]) <= 20 for button in _buttons(state["payloads"])
     )
+
+def test_long_category_button_reply_uses_id_and_matches_truncated_title(
+    client: TestClient, monkeypatch: Any
+) -> None:
+    state = _capture(monkeypatch)
+    with TestingSessionLocal() as db:
+        venue = _seed_venue(
+            db,
+            "Long Name Club",
+            "LONG0001",
+            77,
+            ("Wooden Court Badminton", "Turf"),
+        )
+        db.commit()
+        venue_id = venue.id
+
+    phone = "+919000000077"
+    _post_text(client, phone, "Hi LONG0001")
+
+    # The menu must expose a deterministic CAT id carrying the full category.
+    assert state["payloads"], "expected a category menu"
+    menu = state["payloads"][0]["interactive"]
+    if menu["type"] == "button":
+        choices = _buttons(state["payloads"])
+    else:
+        choices = _rows(menu)
+    long_row = next(
+        row for row in choices if str(row["id"]) == f"CAT:{venue_id}:Wooden Court Badminton"
+    )
+    assert len(long_row["title"]) <= (20 if menu["type"] == "button" else 24)
+
+    state["texts"].clear()
+    state["payloads"].clear()
+
+    # Meta delivers the button reply id plus a visible title truncated to ~20 chars.
+    response = client.post(
+        "/webhooks/whatsapp",
+        json={
+            "entry": [
+                {
+                    "changes": [
+                        {
+                            "value": {
+                                "messages": [
+                                    {
+                                        "from": phone,
+                                        "interactive": {
+                                            "type": "button_reply",
+                                            "button_reply": {
+                                                "id": f"CAT:{venue_id}:Wooden Court Badminton",
+                                                "title": "Book Wooden Court B...",
+                                            },
+                                        },
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            ]
+        },
+    )
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+    # Should resolve cleanly to the booking CTA, never the category-mismatch error.
+    assert not any(
+        "Please tap one of the categories" in str(text) for _, text in state["texts"]
+    )
+    assert state["payloads"], "expected a booking CTA payload"
+    cta = state["payloads"][-1]["interactive"]
+    assert cta["type"] == "cta_url"
+    assert cta["action"]["name"] == "cta_url"
+    params = cta["action"]["parameters"]
+    assert params["display_text"] == "Click Here"
+    booking_url = params["url"]
+    parsed = urlparse(booking_url)
+    assert parsed.path == "/book/LONG0001"
+    qs = parse_qs(parsed.query)
+    assert qs.get("source") == ["whatsapp"]
+    assert qs.get("category") == ["Wooden Court Badminton"]
+    assert qs.get("wa_token")

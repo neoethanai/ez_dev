@@ -38,6 +38,8 @@ class Booking(Base):
     slot_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("slots.id"), index=True, nullable=False
     )
+    # Requested interval length; covers this row plus its grouped follow-on slots.
+    duration_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     facility_id: Mapped[int] = mapped_column(Integer, ForeignKey("facilities.id"), index=True, nullable=False)
     venue_id: Mapped[int] = mapped_column(Integer, ForeignKey("venues.id"), index=True, nullable=False)
     slot_date: Mapped[date | None] = mapped_column(Date, nullable=True)

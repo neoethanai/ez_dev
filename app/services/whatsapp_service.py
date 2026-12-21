@@ -821,6 +821,8 @@ def _clean_category_label(text: str) -> str:
     cleaned = re.sub(r"^\d+\s*[.)-]\s*", "", cleaned)
     cleaned = re.sub(r"^book\s+", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.split(r"\s*[•|—-]\s*", cleaned, maxsplit=1)[0]
+    # Strip truncation markers from Meta-clipped titles (e.g. "Wooden Court B..." / "B…").
+    cleaned = re.sub(r"(?:\.{3}|…)\s*$", "", cleaned).strip()
     return cleaned.strip()
 
 
@@ -834,7 +836,20 @@ def _match_category(reply: str, categories: list[str]) -> str | None:
         return direct
     # A title such as "Book 1. Table Tennis" needs the numbering stripped too.
     unnumbered = re.sub(r"^\d+\s*[.)-]\s*", "", cleaned)
-    return _choose_reply(unnumbered, categories)
+    chosen = _choose_reply(unnumbered, categories)
+    if chosen is not None:
+        return chosen
+    # Truncated button/list titles (e.g. "Book Wooden Court B...") keep a prefix of the
+    # real category name; match case-insensitively to the unique category.
+    lowered = unnumbered.casefold()
+    prefix_matches = [label for label in categories if label.casefold().startswith(lowered)]
+    if len(prefix_matches) == 1:
+        return prefix_matches[0]
+    # Also tolerate a category label that was itself truncated before "Book " prefixing.
+    contains_matches = [label for label in categories if lowered and lowered in label.casefold()]
+    if len(contains_matches) == 1:
+        return contains_matches[0]
+    return None
 
 
 def _send_category_prompt_fallback(
@@ -1015,7 +1030,7 @@ def _created_sort_key(booking: Booking) -> float:
 
 def recent_bookings(db: Session, phone: str, limit: int = _MAX_LIST_ROWS * 2) -> list[Booking]:
     """Up to ten passes, with refund issues and upcoming confirmed passes first."""
-    rows = customer_bookings(db, phone)
+    rows = _dedupe_pass_bookings(customer_bookings(db, phone))
 
     def priority(booking: Booking) -> tuple[int, float]:
         if _booking_needs_attention(booking):
@@ -1107,6 +1122,20 @@ def _send_ticket_cta(db: Session, phone: str, booking: Booking) -> str:
     return body_text
 
 
+def _dedupe_pass_bookings(bookings: list[Booking]) -> list[Booking]:
+    """Group cart bookings so one cart produces one WhatsApp pass row/send."""
+    seen: set[str] = set()
+    out: list[Booking] = []
+    for booking in bookings:
+        group_code = (getattr(booking, "cart_group_code", None) or "").strip().upper()
+        key = f"GROUP:{group_code}" if group_code else f"BOOKING:{(booking.booking_code or '').strip().upper()}"
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(booking)
+    return out
+
+
 def _pass_row_description(booking: Booking) -> str:
     """One crisp line: status, date and start time for a pass list row."""
     status = "Needs attention" if _booking_needs_attention(booking) else "Entry pass"
@@ -1117,9 +1146,8 @@ def _pass_row_description(booking: Booking) -> str:
         parts.append(booking.start_time.strftime("%H:%M"))
     return " · ".join(parts)
 
-
 def _send_passes_menu(db: Session, phone: str, page: int = 0) -> str:
-    bookings = recent_bookings(db, phone, limit=100)
+    bookings = _dedupe_pass_bookings(recent_bookings(db, phone, limit=100))
     if not bookings:
         text = (
             "You don't have any passes yet. Scan a venue's QR standee or reply with its "
@@ -1137,9 +1165,10 @@ def _send_passes_menu(db: Session, phone: str, page: int = 0) -> str:
     for index, booking in enumerate(page_bookings):
         venue = db.get(Venue, booking.venue_id)
         venue_name = venue.name if venue is not None else "Venue"
+        pass_code = (getattr(booking, "cart_group_code", None) or booking.booking_code or "").strip().upper()
         row = (
-            f"PASS:{booking.booking_code}",
-            f"{booking.booking_code} • {venue_name}",
+            f"PASS:{pass_code}",
+            f"{pass_code} - {venue_name}",
             _pass_row_description(booking),
         )
         if index < 4:
@@ -1224,10 +1253,12 @@ def _send_venue_menu(
         )
     if len(categories) <= 2:
         body_text = f"{greeting} Tap a category to book 👇"
-        buttons: list[tuple[str, str]] = [
-            (f"CAT:{venue.id}:{category}", f"Book {category}")
-            for category in categories
-        ]
+        buttons: list[tuple[str, str]] = []
+        for category in categories:
+            # Prefer plain category name when "Book " prefix would overflow 20 chars.
+            full = f"Book {category}"
+            title = full if len(full) <= _BUTTON_TITLE_LIMIT else (category if len(category) <= _BUTTON_TITLE_LIMIT else full)
+            buttons.append((f"CAT:{venue.id}:{category}", _clip(title, _BUTTON_TITLE_LIMIT)))
         buttons.append(("MENU_PASSES", "My Passes & Refunds"))
         result = _send_interactive_payload(
             build_reply_buttons_payload(
@@ -1240,12 +1271,20 @@ def _send_venue_menu(
     else:
         body_text = f"{greeting} Tap below to choose a category 👇"
         page_items = categories[page * 8 : (page + 1) * 8]
+
+        def _category_row_title(cat: str) -> str:
+            full = f"Book {cat}"
+            return _clip(
+                full if len(full) <= _ROW_TITLE_LIMIT else (cat if len(cat) <= _ROW_TITLE_LIMIT else full),
+                _ROW_TITLE_LIMIT,
+            )
+
         category_rows: list[tuple[str, str, str]] = [
-            (f"CAT:{venue.id}:{category}", f"Book {category}", venue.name)
+            (f"CAT:{venue.id}:{category}", _category_row_title(category), venue.name)
             for category in page_items[:4]
         ]
         more_rows: list[tuple[str, str, str]] = [
-            (f"CAT:{venue.id}:{category}", f"Book {category}", venue.name)
+            (f"CAT:{venue.id}:{category}", _category_row_title(category), venue.name)
             for category in page_items[4:8]
         ]
         manage_rows: list[tuple[str, str, str]] = []
@@ -1395,9 +1434,14 @@ def _handle_callback(
         send_whatsapp_text(phone=phone, text=text)
         return text
     if callback_id.startswith("PASS:"):
-        code = callback_id.split(":", 1)[1]
+        code = callback_id.split(":", 1)[1].strip().upper()
         booking = db.execute(
-            select(Booking).where(Booking.booking_code == code)
+            select(Booking).where(
+                or_(
+                    func.upper(Booking.booking_code) == code,
+                    func.upper(Booking.cart_group_code) == code,
+                )
+            ).order_by(Booking.created_at.desc())
         ).scalars().first()
         if booking is None or not _owns_booking(db, phone, booking):
             return _send_passes_menu(db, phone)
@@ -1427,8 +1471,9 @@ def _handle_callback(
                 venue_id = -1
             venue = _active_venue_by_id(db, venue_id)
             if venue is not None:
-                # Meta sometimes sends the visible title instead of a clean ID.
-                raw_category = interactive_title or parts[2]
+                # Prefer the deterministic category encoded in the button/list id; the
+                # visible title may be Meta-truncated (e.g. "Book Wooden Court B...").
+                raw_category = parts[2] or interactive_title or ""
                 return _handle_category_selection(
                     db=db, phone=phone, venue=venue, raw_category=raw_category
                 )

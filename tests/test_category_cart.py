@@ -1,5 +1,6 @@
 from datetime import date
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 from fastapi.testclient import TestClient
@@ -9,6 +10,7 @@ from app.core.config import settings
 from app.models.booking import Booking
 from app.models.slot import Slot
 from app.models.user import User
+from app.services import whatsapp_service
 from tests.conftest import TestingSessionLocal
 
 SLOT_DATE = date(2026, 12, 5)  # Saturday, to exercise weekend pricing.
@@ -345,3 +347,83 @@ def test_cart_rollback_combined_ticket_and_delete_guard(
     )
     assert archived.status_code == 200
     assert archived.json() == {"status": "archived"}
+
+
+def test_my_bookings_groups_cart_into_one_combined_card(client: TestClient) -> None:
+    """A cart renders as one card: combined interval, summed amount, group actions."""
+    owner = _register(client, "+919700000011", "owner")
+    venue = _create_active_venue(client, owner, "Grouped Cart Club")
+    courts = _bulk(client, owner, int(venue["id"]), "Badminton", "Grouped Court", count=2)
+    slot_date = date(2027, 1, 10)
+    for court in courts:
+        _create_slot(client, owner, int(court["id"]), slot_date=slot_date)
+    phone = "+919700000012"
+    customer = _register(client, phone, "user")
+
+    cart = client.post(
+        "/api/v1/public/bookings/cart",
+        json={
+            "venue_slug": venue["venue_code"],
+            "customer_name": "Grouped Customer",
+            "customer_phone": phone,
+            "items": [
+                {
+                    "facility_id": int(court["id"]),
+                    "booking_date": slot_date.isoformat(),
+                    "start_time": "09:00",
+                    "duration_minutes": 60,
+                }
+                for court in courts
+            ],
+            "booking_source": "web",
+        },
+        headers=_headers(customer),
+    )
+    assert cart.status_code == 201, cart.text
+    group_code = cart.json()["cart_group_code"]
+    child_codes = [item["booking_code"] for item in cart.json()["bookings"]]
+    assert len(child_codes) == 2
+
+    mine = client.get("/bookings/me", headers=_headers(customer))
+    assert mine.status_code == 200
+    group_cards = [item for item in mine.json() if item["cart_group_code"] == group_code]
+    assert len(group_cards) == 1
+    card = group_cards[0]
+    assert card["amount_paise"] == 100000
+    assert card["start_time"] == "09:00:00"
+    assert card["end_time"] == "10:00:00"
+
+    confirm = client.post(f"/payments/mock-confirm/{cart.json()['gateway_order_id']}")
+    assert confirm.status_code == 200, confirm.text
+    paid = client.get("/bookings/me", headers=_headers(customer))
+    paid_card = next(item for item in paid.json() if item["cart_group_code"] == group_code)
+    assert paid_card["status"] == "confirmed"
+    assert paid_card["can_cancel"] is True
+    assert paid_card["can_reschedule"] is False
+
+    passes_url = whatsapp_service.build_whatsapp_bookings_url(phone)
+    wa_token = parse_qs(urlparse(passes_url).query)["wa_token"][0]
+    passes = client.get("/api/v1/public/whatsapp-passes", params={"wa_token": wa_token})
+    assert passes.status_code == 200, passes.text
+    assert len([item for item in passes.json() if item["cart_group_code"] == group_code]) == 1
+
+    reschedule = client.post(
+        f"/bookings/{child_codes[0]}/reschedule",
+        json={"slot_id": 1},
+        headers=_headers(customer),
+    )
+    assert reschedule.status_code == 409
+    assert "multiple slots" in reschedule.json()["detail"]
+
+    cancelled = client.post(
+        f"/bookings/{child_codes[0]}/cancel",
+        json={"reason": "Group cancel"},
+        headers=_headers(customer),
+    )
+    assert cancelled.status_code == 200, cancelled.text
+    assert cancelled.json()["status"] == "CANCELLED"
+    with TestingSessionLocal() as db:
+        rows = db.execute(
+            select(Booking).where(Booking.cart_group_code == group_code)
+        ).scalars().all()
+        assert {row.status for row in rows} == {"CANCELLED"}

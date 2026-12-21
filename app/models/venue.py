@@ -135,11 +135,28 @@ class Facility(Base):
         String(20), default="BOTH", server_default="BOTH", nullable=False
     )
     weekend_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    # Optional duration-tier map: {"30": paise, "60": paise, "90": paise, ...}.
+    # NULL keeps the default sum-of-consecutive-slots pricing.
+    duration_prices_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     # Sports/recreation units can host Open Games; private appointments cannot.
     allow_player_joins: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="true", nullable=False
     )
+    # Duration extension: turf/court categories extend by default; fixed/appointment modes do not.
+    allow_duration_extend: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true", nullable=False
+    )
+    extension_step_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    @property
+    def booking_mode(self) -> str:
+        mode = (self.payment_mode or "BOTH").strip().upper()
+        if mode == "ONLINE_ONLY":
+            return "ONLINE"
+        if mode == "PAY_AT_VENUE":
+            return "WALK_IN"
+        return "BOTH"
 
 
 class FacilityScheduleLog(Base):

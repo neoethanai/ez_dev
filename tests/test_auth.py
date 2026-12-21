@@ -172,17 +172,15 @@ def test_invalid_phone_is_rejected(client: TestClient, phone: str) -> None:
 
 
 @pytest.mark.parametrize("variant", ["+919876543280", "9876543280"])
-def test_duplicate_phone_with_different_role_is_blocked(
-    client: TestClient, variant: str
+def test_verified_customer_can_request_owner_upgrade_otp(
+    client: TestClient, variant: str, advance_otp_clock: Callable[[int], None]
 ) -> None:
     _complete_registration(client, "+919876543280", "user", "strongpass123")
+    advance_otp_clock(31)
 
     response = client.post("/auth/otp/request", json={"phone": variant, "role": "owner"})
-    assert response.status_code == 409
-    assert response.json()["detail"] == (
-        "This mobile number is already registered as a user. "
-        "Please log in with your password or use a different number."
-    )
+    assert response.status_code == 200
+    assert "otp" in response.json()
 
 
 @pytest.mark.parametrize(
@@ -211,7 +209,9 @@ def test_valid_indian_and_international_numbers_register_and_login(
     assert me.json()["phone"] == canonical
 
 
-def test_duplicate_international_registration_is_blocked(client: TestClient) -> None:
+def test_duplicate_international_registration_is_blocked(
+    client: TestClient, advance_otp_clock: Callable[[int], None]
+) -> None:
     phone = "+971501234567"
     _complete_registration(client, phone, "user", "strongpass123")
 
@@ -221,12 +221,10 @@ def test_duplicate_international_registration_is_blocked(client: TestClient) -> 
         "This mobile number is already registered. Please log in with your password."
     )
 
+    advance_otp_clock(31)
     other_role = client.post("/auth/otp/request", json={"phone": phone, "role": "owner"})
-    assert other_role.status_code == 409
-    assert other_role.json()["detail"] == (
-        "This mobile number is already registered as a user. "
-        "Please log in with your password or use a different number."
-    )
+    assert other_role.status_code == 200
+    assert "otp" in other_role.json()
 
 
 def test_forgot_password_flow_updates_password_and_logs_in(
@@ -385,3 +383,46 @@ def test_normalize_existing_user_phones_is_idempotent_and_safe(client: TestClien
         assert "9000000001" not in phones
         assert "9000000002" not in phones
         assert auth_service.normalize_existing_user_phones(db) == 0
+
+def test_verified_customer_can_upgrade_to_owner_via_otp(
+    client: TestClient, advance_otp_clock: Callable[[int], None]
+) -> None:
+    phone = "+919876543281"
+    _complete_registration(client, phone, "user", "strongpass123")
+    advance_otp_clock(31)
+
+    otp_response = client.post("/auth/otp/request", json={"phone": phone, "role": "owner"})
+    assert otp_response.status_code == 200
+    verify = client.post(
+        "/auth/otp/verify",
+        json={"phone": phone, "code": otp_response.json()["otp"], "full_name": "Owner Upgraded"},
+    )
+    assert verify.status_code == 200
+    assert verify.json()["role"] == "owner"
+
+    login = client.post("/auth/login", json={"phone": phone, "password": "strongpass123"})
+    assert login.status_code == 200
+    me = client.get("/auth/me", headers={"Authorization": f"Bearer {login.json()['access_token']}"})
+    assert me.status_code == 200
+    assert me.json()["role"] == "owner"
+    assert me.json()["full_name"] == "Owner Upgraded"
+
+
+def test_unverified_shadow_booking_user_cannot_upgrade_to_owner_via_otp(client: TestClient) -> None:
+    phone = "+919876543282"
+    with TestingSessionLocal() as db:
+        db.add(User(phone=phone, full_name="Walk-in Guest", role="user", is_verified=False))
+        db.commit()
+
+    request = client.post("/auth/otp/request", json={"phone": phone, "role": "owner"})
+    assert request.status_code == 403
+    assert request.json()["detail"] == (
+        "This phone number is linked to an unverified booking record. "
+        "Please verify your account as a customer first."
+    )
+
+    with TestingSessionLocal() as db:
+        user = db.execute(select(User).where(User.phone == phone)).scalar_one()
+        assert user.role == "user"
+        assert user.is_verified is False
+        assert user.hashed_password is None

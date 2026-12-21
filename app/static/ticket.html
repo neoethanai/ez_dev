@@ -204,7 +204,7 @@
     <p id="ticket-footer-note" class="no-print mt-5 text-center text-xs text-slate-500">Entry passes are verified by the code above; the QR is optional.</p>
   </main>
 
-  <script src="/static/app.js?v=47"></script>
+  <script src="/static/app.js?v=48"></script>
   <script>
     (function () {
       var segments = location.pathname.split('/').filter(Boolean);
@@ -484,18 +484,29 @@
           var singleItem = isCombined && passItems.length === 1;
           var multiItem = isCombined && passItems.length > 1;
           var firstItem = singleItem ? passItems[0] : null;
-          // Single-item combined passes show the actual unit and slot; the breakdown stays for true multi-item carts.
+          var courtNames = [];
+          passItems.forEach(function (it) {
+            var n = String((it && it.facility_name) || '').trim();
+            if (n && courtNames.indexOf(n) === -1) courtNames.push(n);
+          });
+          var overallStart = ticket.start_time;
+          var overallEnd = ticket.end_time;
+          if (passItems.length) {
+            var starts = passItems.map(function (it) { return it.start_time; }).filter(Boolean).sort();
+            var ends = passItems.map(function (it) { return it.end_time; }).filter(Boolean).sort();
+            if (starts.length) overallStart = starts[0];
+            if (ends.length) overallEnd = ends[ends.length - 1];
+          }
+          // Combined pass: show all courts + exact booked window; per-court breakdown below when multi-item.
           document.getElementById('ticket-facility').textContent = multiItem
-            ? passItems.length + ' units'
+            ? (courtNames.length ? courtNames.join(', ') : (passItems.length + ' units'))
             : (firstItem ? (firstItem.facility_name || ticket.facility_name) : ticket.facility_name);
-          document.getElementById('ticket-date').textContent = multiItem
-            ? 'Multiple slots'
-            : (firstItem ? humanDateLabel(firstItem.slot_date) : ticket.slot_date);
-          document.getElementById('ticket-time').textContent = multiItem
-            ? 'See items below'
-            : (firstItem
-              ? EZB.timeShort(firstItem.start_time) + ' - ' + EZB.timeShort(firstItem.end_time)
-              : EZB.timeShort(ticket.start_time) + ' - ' + EZB.timeShort(ticket.end_time));
+          document.getElementById('ticket-date').textContent = (multiItem || singleItem)
+            ? humanDateLabel((firstItem || passItems[0] || ticket).slot_date || ticket.slot_date)
+            : ticket.slot_date;
+          document.getElementById('ticket-time').textContent = (multiItem || singleItem)
+            ? (EZB.timeShort(overallStart) + ' - ' + EZB.timeShort(overallEnd))
+            : (EZB.timeShort(ticket.start_time) + ' - ' + EZB.timeShort(ticket.end_time));
           document.getElementById('ticket-amount').textContent = combinedTotal === 0 ? 'Free' : EZB.money(combinedTotal);
           var combinedBox = document.getElementById('ticket-combined');
           combinedBox.classList.toggle('hidden', !multiItem);
@@ -617,8 +628,10 @@
           y += 62;
         }
         row('Venue', ticket.venue_name);
-        row('Unit / Doctor', ticket.facility_name);
-        row('Date & Time', (ticket.slot_date || '') + ' · ' + EZB.timeShort(ticket.start_time) + ' – ' + EZB.timeShort(ticket.end_time));
+        var amount = (ticket.total_paise == null ? ticket.amount_paise : ticket.total_paise);
+        row(ticket.allow_player_joins === false ? 'Doctor / Room' : 'Unit', ticket.facility_name);
+        row('Date & Time', (ticket.slot_date || '') + ' ? ' + EZB.timeShort(ticket.start_time) + ' ? ' + EZB.timeShort(ticket.end_time));
+        row('Amount', Number(amount) === 0 ? 'Free' : EZB.money(amount));
         row('Payment', EZB.paymentLabel(ticket));
         var link = document.createElement('a');
         link.href = canvas.toDataURL('image/png');

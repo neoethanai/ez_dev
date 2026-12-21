@@ -10,6 +10,7 @@ SkillLevel = Literal["Beginner", "Intermediate", "Advanced"]
 
 class BookingCreateRequest(BaseModel):
     slot_id: int
+    duration_minutes: int = Field(default=60, ge=15, le=1440)
     booking_source: Literal["web", "whatsapp"] = "web"
     payment_method: Literal["ONLINE", "PAY_AT_VENUE"] | None = None
     # Signed WhatsApp link token; burned on the first successful booking.
@@ -21,6 +22,7 @@ class BookingOut(PublicPaymentOptionsOut):
     booking_code: str
     cart_group_code: str | None = None
     slot_id: int
+    duration_minutes: int | None = None
     facility_id: int
     venue_id: int
     venue_name: str | None = None
@@ -242,6 +244,11 @@ class OwnerBookingOut(BaseModel):
     followup_date: str | None = None
     cancellation_reason: str | None = None
     cancelled_by: str | None = None
+    # Desk grouping (backward-compatible): multi-slot cart rendered as one card.
+    group_booking_ids: list[int] = Field(default_factory=list)
+    group_slot_count: int = 1
+    group_total_paise: int | None = None
+    group_end_time: time | None = None
 
 
 class OwnerBookingsSummary(BaseModel):
@@ -263,6 +270,7 @@ class OwnerBookingsResponse(BaseModel):
     # Always today's cockpit headline, independent of the active ledger filter.
     today_total_paise: int = 0
     today_count: int = 0
+    today_pay_at_venue_due_paise: int = 0
 
 
 class OwnerBookingActionRequest(BaseModel):
@@ -280,6 +288,27 @@ class WalkInBookingRequest(BaseModel):
     customer_phone: str | None = Field(default=None, max_length=20)
     booking_source: Literal["WALK_IN", "PHONE", "EXTERNAL"] = "WALK_IN"
     paid_at_venue: bool = False
+
+
+class UpdateWalkInCustomerRequest(BaseModel):
+    customer_name: str = Field(min_length=1, max_length=100)
+    customer_phone: str | None = Field(default=None, max_length=20)
+
+    @field_validator("customer_name")
+    @classmethod
+    def _validate_customer_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("customer_name is required")
+        return cleaned
+
+    @field_validator("customer_phone")
+    @classmethod
+    def _normalize_customer_phone(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
 
 
 class CustomerCancelRequest(BaseModel):

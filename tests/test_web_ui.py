@@ -75,6 +75,18 @@ def test_customer_pass_and_bookings_ui_use_entry_pass(client: TestClient) -> Non
     assert "View Pass" in book_page
 
 
+def test_booking_page_uses_duration_stepper_and_court_dropdown(client: TestClient) -> None:
+    page = client.get("/book/TEST01").text
+
+    assert 'id="duration-minus"' in page
+    assert 'id="duration-plus"' in page
+    assert 'id="duration-label"' in page
+    assert "data-duration=" not in page
+    assert 'id="court-trigger"' in page
+    assert 'id="court-options"' in page
+    assert "No slots available for your time" in page
+
+
 def test_venues_mine_requires_owner_and_returns_owned_venues(client: TestClient) -> None:
     token = _register(client, "+917777770001", "owner")
     venue = _create_active_venue(client, token, "UI Owner Venue")

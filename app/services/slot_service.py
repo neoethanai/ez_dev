@@ -3,11 +3,12 @@ from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, status
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.models.booking import Booking
 from app.models.slot import Slot
 from app.models.user import User
 from app.models.venue import Facility, Venue
@@ -22,7 +23,7 @@ from app.schemas.slot import (
     SlotStatusUpdate,
     VenueSearchOut,
 )
-from app.services import staff_service
+from app.services import booking_pricing_service, staff_service
 from app.services.booking_service import release_expired_reservations
 from app.services.pricing_service import format_rupees
 from app.services.venue_service import record_schedule_log, schedule_actor_name
@@ -86,9 +87,9 @@ def _get_managed_facility(
     return facility, venue
 
 
-def _slot_to_out(slot: Slot, fallback_price_paise: int) -> SlotOut:
-    effective_price = (
-        slot.custom_price_paise if slot.custom_price_paise is not None else fallback_price_paise
+def _slot_to_out(slot: Slot, facility: Facility) -> SlotOut:
+    effective_price = booking_pricing_service.effective_slot_price_paise(
+        facility, slot, slot.slot_date
     )
     return SlotOut(
         id=slot.id,
@@ -131,6 +132,60 @@ def _slot_in_closed_window(slot: Slot, payload: SlotGenerateRequest) -> bool:
     if payload.break_start is None or payload.break_end is None:
         return False
     return slot.start_time < payload.break_end and slot.end_time > payload.break_start
+
+
+def _slot_minutes(value: time) -> int:
+    return int(value.hour) * 60 + int(value.minute)
+
+
+def _slot_duration_minutes(slot: Slot) -> int:
+    start = datetime.combine(slot.slot_date, slot.start_time)
+    end = datetime.combine(slot.slot_date, slot.end_time)
+    if end <= start:
+        end += timedelta(days=1)
+    return int((end - start).total_seconds() // 60)
+
+
+def _slot_matches_duration_grid(
+    slot: Slot, *, duration_minutes: int, grid_origin: time
+) -> bool:
+    """True when slot length and start align to the facility duration grid."""
+    if duration_minutes <= 0:
+        return False
+    if _slot_duration_minutes(slot) != duration_minutes:
+        return False
+    delta = _slot_minutes(slot.start_time) - _slot_minutes(grid_origin)
+    return delta % duration_minutes == 0
+
+
+def _slot_has_booking(db: Session, slot_ids: set[int]) -> set[int]:
+    """Slot ids referenced by any booking row, including cancelled ones.
+
+    bookings.slot_id has a non-nullable FK to slots.id, so a slot with any
+    booking history can never be deleted — pruning it raises IntegrityError
+    and turns a routine duration save into a 500.
+    """
+    if not slot_ids:
+        return set()
+    rows = db.execute(
+        select(Booking.slot_id).where(Booking.slot_id.in_(slot_ids)).distinct()
+    ).scalars().all()
+    return {int(value) for value in rows}
+
+
+def _slot_overlaps(
+    slot_date: date,
+    start_time: time,
+    end_time: time,
+    existing_rows: list[Slot],
+) -> bool:
+    """True when a candidate overlaps any existing slot on the same date."""
+    for row in existing_rows:
+        if row.slot_date != slot_date:
+            continue
+        if start_time < row.end_time and end_time > row.start_time:
+            return True
+    return False
 
 
 def _schedule_targets(
@@ -255,15 +310,22 @@ def _generate_slots_for_facility(
     db: Session,
     facility: Facility,
     payload: SlotGenerateRequest,
+    *,
+    closed_windows: list[tuple[time, time]] | None = None,
+    grid_origin: time | None = None,
 ) -> tuple[int, int, int, list[SlotOut]]:
     """Generate slots for one unit; caller owns the transaction and audit log.
 
-    Returns ``(created, deleted, skipped, slots)``. Already-booked/existing
-    positions are counted as skipped rather than inserted again, and the insert
-    itself is conflict-safe so concurrent writers can never turn this into a
-    duplicate-key 500.
+    Returns ``(created, deleted, skipped, slots)``. Existing/overlapping rows are
+    never duplicated. Only ``available`` rows with no booking history may be
+    pruned when they no longer fit the requested window/rules or the facility's
+    current duration grid (generic for any old->new duration transition).
+    ``closed_windows`` lists intra-day gaps
+    (for example a break) where no new slot may be created. ``grid_origin``
+    overrides the alignment anchor (defaults to ``payload.open_time``).
     """
     duration_minutes = facility.slot_duration_minutes
+    alignment_origin = grid_origin or payload.open_time
     if duration_minutes <= 0:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -271,19 +333,58 @@ def _generate_slots_for_facility(
         )
 
     existing_rows = db.execute(
-        select(Slot).where(
+        select(Slot)
+        .where(
             Slot.facility_id == facility.id,
             Slot.slot_date >= payload.start_date,
             Slot.slot_date <= payload.end_date,
-        ).with_for_update()
+        )
+        .with_for_update()
     ).scalars().all()
-    existing: set[tuple[date, time]] = set()
-    stale_available: list[Slot] = []
+
+    booked_ids = _slot_has_booking(db, {int(slot.id) for slot in existing_rows})
+    preserved_rows: list[Slot] = []
+    prunable_available: list[Slot] = []
     for slot in existing_rows:
-        if slot.status == "available" and _slot_in_closed_window(slot, payload):
-            stale_available.append(slot)
+        slot_status = str(slot.status or "").strip().lower()
+        has_booking = int(slot.id) in booked_ids
+        if slot_status != "available" or has_booking:
+            # Never delete/mutate booked, held, blocked, or booking-referenced rows.
+            preserved_rows.append(slot)
             continue
-        existing.add((slot.slot_date, slot.start_time))
+        prunable_available.append(slot)
+
+    def _outside_operating_window(slot: Slot) -> bool:
+        return slot.start_time < payload.open_time or slot.end_time > payload.close_time
+
+    stale_available: list[Slot] = []
+    kept_available: list[Slot] = []
+    for slot in prunable_available:
+        if (
+            _slot_in_closed_window(slot, payload)
+            or _outside_operating_window(slot)
+            or not _slot_matches_duration_grid(
+                slot,
+                duration_minutes=duration_minutes,
+                grid_origin=alignment_origin,
+            )
+        ):
+            stale_available.append(slot)
+        else:
+            kept_available.append(slot)
+
+    # Never prune an available row that overlaps a preserved active interval.
+    overlap_safe_stale: list[Slot] = []
+    for slot in stale_available:
+        if _slot_overlaps(slot.slot_date, slot.start_time, slot.end_time, preserved_rows):
+            kept_available.append(slot)
+        else:
+            overlap_safe_stale.append(slot)
+
+    existing_keys: set[tuple[date, time]] = {
+        (slot.slot_date, slot.start_time) for slot in [*preserved_rows, *kept_available]
+    }
+    blocked_intervals: list[Slot] = [*preserved_rows, *kept_available]
 
     weekend_price_paise = _weekend_price_paise(facility, payload)
     skip_weekdays = set(payload.skip_weekdays)
@@ -307,6 +408,13 @@ def _generate_slots_for_facility(
                 if payload.break_end is not None
                 else None
             )
+            day_closed_windows = [
+                (
+                    datetime.combine(current_date, gap_start),
+                    datetime.combine(current_date, gap_end),
+                )
+                for gap_start, gap_end in (closed_windows or ())
+            ]
 
             while True:
                 slot_end_dt = slot_start_dt + timedelta(minutes=duration_minutes)
@@ -319,7 +427,11 @@ def _generate_slots_for_facility(
                     and slot_start_dt < break_end_dt
                     and slot_end_dt > break_start_dt
                 )
-                if not overlaps_break:
+                overlaps_closed = any(
+                    slot_start_dt < gap_end and slot_end_dt > gap_start
+                    for gap_start, gap_end in day_closed_windows
+                )
+                if not overlaps_break and not overlaps_closed:
                     candidates.append(
                         (
                             current_date,
@@ -331,16 +443,20 @@ def _generate_slots_for_facility(
                 slot_start_dt = slot_end_dt
         current_date += timedelta(days=1)
 
-    new_candidates = [
-        candidate
-        for candidate in candidates
-        if (candidate[0], candidate[1]) not in existing
-    ]
-    skipped_existing = len(candidates) - len(new_candidates)
+    new_candidates: list[tuple[date, time, time, int | None]] = []
+    skipped_existing = 0
+    for candidate in candidates:
+        slot_date, start_time, end_time, _custom_price = candidate
+        if (slot_date, start_time) in existing_keys or _slot_overlaps(
+            slot_date, start_time, end_time, blocked_intervals
+        ):
+            skipped_existing += 1
+            continue
+        new_candidates.append(candidate)
 
-    for slot in stale_available:
+    for slot in overlap_safe_stale:
         db.delete(slot)
-    if stale_available:
+    if overlap_safe_stale:
         db.flush()
 
     previous_max_id = int(db.execute(select(func.max(Slot.id))).scalar() or 0)
@@ -375,11 +491,70 @@ def _generate_slots_for_facility(
             Slot.slot_date <= payload.end_date,
         )
     ).scalars().all()
-    created_slots = [
-        _slot_to_out(slot, facility.price_per_slot_paise) for slot in created_rows
-    ]
+    created_slots = [_slot_to_out(slot, facility) for slot in created_rows]
     skipped = skipped_existing + (len(new_candidates) - len(created_slots))
-    return len(created_slots), len(stale_available), skipped, created_slots
+    return len(created_slots), len(overlap_safe_stale), skipped, created_slots
+
+
+def regrid_facility_slots(db: Session, facility: Facility) -> int:
+    """Rebuild a unit's future schedule on its current duration grid.
+
+    Called when the unit duration changes so the schedule API stops returning
+    rows from the previous grid. Each day keeps its existing operating window
+    and intra-day gaps (breaks); booked/held/blocked rows and free rows
+    overlapping them are preserved. Returns the number of pruned rows. The
+    caller owns the transaction.
+    """
+    today = datetime.now(IST_TIMEZONE).date()
+    rows = db.execute(
+        select(Slot)
+        .where(Slot.facility_id == facility.id, Slot.slot_date >= today)
+        .order_by(Slot.slot_date, Slot.start_time, Slot.id)
+        .with_for_update()
+    ).scalars().all()
+    rows_by_day: dict[date, list[Slot]] = {}
+    for row in rows:
+        rows_by_day.setdefault(row.slot_date, []).append(row)
+
+    deleted_count = 0
+    for day, day_rows in sorted(rows_by_day.items()):
+        ordered = sorted(day_rows, key=lambda row: (row.start_time, row.end_time))
+        open_time = ordered[0].start_time
+        close_time = max(row.end_time for row in ordered)
+        if open_time >= close_time:
+            continue
+        gaps: list[tuple[time, time]] = []
+        covered_until = ordered[0].end_time
+        for row in ordered[1:]:
+            if row.start_time > covered_until:
+                gaps.append((covered_until, row.start_time))
+            if row.end_time > covered_until:
+                covered_until = row.end_time
+        matching_starts = [
+            row.start_time
+            for row in ordered
+            if _slot_duration_minutes(row) == facility.slot_duration_minutes
+        ]
+        grid_origin = min(matching_starts) if matching_starts else open_time
+        try:
+            payload = SlotGenerateRequest(
+                start_date=day,
+                end_date=day,
+                open_time=open_time,
+                close_time=close_time,
+            )
+            _, deleted, _, _ = _generate_slots_for_facility(
+                db,
+                facility,
+                payload,
+                closed_windows=gaps,
+                grid_origin=grid_origin,
+            )
+        except (HTTPException, ValueError):
+            # Skip a degenerate/corrupt day instead of failing the whole save.
+            continue
+        deleted_count += deleted
+    return deleted_count
 
 
 def create_manual_slot(
@@ -419,7 +594,7 @@ def create_manual_slot(
             detail="A slot already exists for this facility, date and start time",
         ) from exc
     db.refresh(slot)
-    return _slot_to_out(slot, facility.price_per_slot_paise)
+    return _slot_to_out(slot, facility)
 
 
 def update_slot_status(
@@ -454,7 +629,7 @@ def update_slot_status(
     db.add(slot)
     db.commit()
     db.refresh(slot)
-    return _slot_to_out(slot, facility.price_per_slot_paise)
+    return _slot_to_out(slot, facility)
 
 
 def search_venues(
@@ -531,9 +706,21 @@ def list_facility_slots(
     if slot_date is not None:
         stmt = stmt.where(Slot.slot_date == slot_date)
     if only_available:
-        stmt = stmt.where(Slot.status == "available")
+        # Status alone is not enough: never offer a row covered by an active
+        # booking/hold interval.
+        stmt = stmt.where(
+            Slot.status == "available",
+            ~exists(
+                select(Booking.id).where(
+                    Booking.slot_id == Slot.id,
+                    func.upper(func.coalesce(Booking.status, "")).notin_(
+                        ("CANCELLED", "NO_SHOW", "EXPIRED")
+                    ),
+                )
+            ),
+        )
     slots = db.execute(stmt.order_by(Slot.slot_date, Slot.start_time)).scalars().all()
-    return [_slot_to_out(slot, facility.price_per_slot_paise) for slot in slots]
+    return [_slot_to_out(slot, facility) for slot in slots]
 
 
 def bulk_update_slot_prices(

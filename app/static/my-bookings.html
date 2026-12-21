@@ -65,7 +65,7 @@
     <section id="mb-list" class="mt-4 space-y-3"></section>
   </main>
 
-  <script src="/static/app.js?v=47"></script>
+  <script src="/static/app.js?v=48"></script>
   <script>
     (function () {
       'use strict';
@@ -221,9 +221,9 @@
 
       function renderCards(bookings, total) {
         var html = bookings.map(function (booking) {
-          var code = String(booking.cart_group_code || booking.booking_code || '');
+          var code = String(booking.booking_code || booking.cart_group_code || '');
           var when = booking.slot_date
-            ? prettyDate(booking.slot_date) + (booking.start_time ? ' · ' + EZB.timeShort(booking.start_time) : '')
+            ? prettyDate(booking.slot_date) + (booking.start_time ? ' · ' + EZB.timeShort(booking.start_time) + (booking.end_time ? ' – ' + EZB.timeShort(booking.end_time) : '') : '')
             : 'Date on pass';
           var amount = Number(booking.amount_paise || 0) === 0 ? 'Free' : EZB.money(booking.amount_paise);
           var upcoming = booking.is_upcoming;

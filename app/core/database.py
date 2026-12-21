@@ -52,6 +52,7 @@ def ensure_schema(bind: Engine) -> None:
     # The join flag needs a category-aware backfill, so add it before the generic
     # column loop and only when upgrading a database that predates the milestone.
     _ensure_player_join_columns(bind, needs_backfill="allow_player_joins" not in facility_columns)
+    _ensure_duration_extension_columns(bind)
     for table in Base.metadata.sorted_tables:
         existing_columns = {column["name"] for column in inspector.get_columns(table.name)}
         for column in table.columns:
@@ -163,6 +164,31 @@ def _ensure_onboarding_columns(bind: Engine) -> None:
         connection.execute(
             text("UPDATE venues SET pass_style = 'standard' WHERE pass_style IS NULL")
         )
+
+
+def _ensure_duration_extension_columns(bind: Engine) -> None:
+    """Add per-facility duration extension controls non-destructively.
+
+    Appointment categories are backfilled once on upgrade; later owner choices
+    are never rewritten.
+    """
+    existing_columns = {column["name"] for column in inspect(bind).get_columns("facilities")}
+    needs_backfill = "allow_duration_extend" not in existing_columns
+    keywords = ("clinic", "dental", "medical", "salon", "spa", "consultation")
+    predicates = " OR ".join(
+        f"lower(coalesce(category, sport_or_category, '')) LIKE '%{keyword}%'" for keyword in keywords
+    )
+    statements: tuple[str, ...] = (
+        "ALTER TABLE facilities ADD COLUMN IF NOT EXISTS allow_duration_extend BOOLEAN DEFAULT TRUE",
+        "ALTER TABLE facilities ADD COLUMN IF NOT EXISTS extension_step_minutes INTEGER",
+    )
+    with bind.begin() as connection:
+        for statement in statements:
+            connection.execute(text(statement))
+        if needs_backfill:
+            connection.execute(
+                text(f"UPDATE facilities SET allow_duration_extend = FALSE WHERE ({predicates})")
+            )
 
 
 def _ensure_modular_billing_columns(bind: Engine) -> None:
