@@ -11,7 +11,7 @@ from app.models.booking import Booking
 from app.models.slot import Slot
 from app.models.user import User
 from app.models.venue import Facility, Venue
-from app.services import whatsapp_service
+from app.services import booking_service, whatsapp_service
 from tests.conftest import TestingSessionLocal
 
 CUSTOMER_PHONE = "+919999990009"
@@ -608,3 +608,111 @@ def test_long_category_button_reply_uses_id_and_matches_truncated_title(
     assert qs.get("source") == ["whatsapp"]
     assert qs.get("category") == ["Wooden Court Badminton"]
     assert qs.get("wa_token")
+
+
+def test_owner_alert_consolidates_extended_booking_and_shows_customer_name(
+    monkeypatch: Any,
+) -> None:
+    sent: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        whatsapp_service,
+        "send_whatsapp_text",
+        lambda phone, text: sent.append((phone, text)) or {"status": "ok"},
+    )
+    with TestingSessionLocal() as db:
+        owner = _seed_user(db, "+919700009999", role="owner")
+        customer = User(
+            phone="+918087616404", full_name="Neo", role="user", is_verified=True
+        )
+        db.add(customer)
+        db.flush()
+        venue = Venue(
+            owner_id=owner.id,
+            name="Neo Arena",
+            venue_code="NEO0001",
+            address="1 Main Road",
+            city="Pune",
+            is_paid_active=True,
+        )
+        db.add(venue)
+        db.flush()
+        facility = Facility(
+            venue_id=venue.id,
+            name="Wooden Court 2",
+            sport_or_category="Badminton",
+            category="Badminton",
+            is_paid_booking=True,
+            price_per_slot_paise=30000,
+        )
+        db.add(facility)
+        db.flush()
+        day = date(2026, 12, 22)
+        first_slot = Slot(
+            facility_id=facility.id,
+            slot_date=day,
+            start_time=time(6, 0),
+            end_time=time(7, 0),
+            status="booked",
+        )
+        second_slot = Slot(
+            facility_id=facility.id,
+            slot_date=day,
+            start_time=time(7, 0),
+            end_time=time(8, 0),
+            status="booked",
+        )
+        db.add_all([first_slot, second_slot])
+        db.flush()
+        rows = [
+            Booking(
+                booking_code="BKNEOA",
+                cart_group_code="CARTNEO",
+                user_id=customer.id,
+                slot_id=first_slot.id,
+                facility_id=facility.id,
+                venue_id=venue.id,
+                slot_date=day,
+                start_time=time(6, 0),
+                duration_minutes=90,
+                customer_name="Neo",
+                customer_phone=customer.phone,
+                booking_source="WHATSAPP",
+                amount_paise=30000,
+                status="confirmed",
+                payment_method="PAY_AT_VENUE",
+                payment_status="PENDING",
+            ),
+            Booking(
+                booking_code="BKNEOB",
+                cart_group_code="CARTNEO",
+                user_id=customer.id,
+                slot_id=second_slot.id,
+                facility_id=facility.id,
+                venue_id=venue.id,
+                slot_date=day,
+                start_time=time(7, 0),
+                duration_minutes=90,
+                customer_name="Neo",
+                customer_phone=customer.phone,
+                booking_source="WHATSAPP",
+                amount_paise=30000,
+                status="confirmed",
+                payment_method="PAY_AT_VENUE",
+                payment_status="PENDING",
+            ),
+        ]
+        db.add_all(rows)
+        db.commit()
+
+        booking_service._notify_venue_cart_booking_confirmed(
+            db, venue=venue, bookings=rows, customer=customer
+        )
+
+    assert len(sent) == 1
+    phone, text = sent[0]
+    assert phone == "+919700009999"
+    assert "Slots: 1" in text
+    assert "Total: ₹600.00" in text
+    assert "Customer: Neo (+918087616404)" in text
+    assert "• Wooden Court 2: 22 Dec 2026 · 06:00 - 07:30" in text
+    assert text.count("06:00") == 1

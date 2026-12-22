@@ -2630,8 +2630,7 @@
       var canMarkPaid = pendingAtVenue && b.status !== 'CANCELLED' && b.status !== 'NO_SHOW';
       var canClose = !claimed && b.status !== 'CANCELLED' && b.status !== 'NO_SHOW';
       var canRefund = isRefundDue(b);
-      var groupCount = Number(b.group_slot_count || (Array.isArray(b.group_booking_ids) ? b.group_booking_ids.length : 1) || 1);
-      var canAdjust = b.status === 'confirmed' && !b.checked_in_at && b.slot_date === istToday() && groupCount <= 1;
+      var canAdjust = b.status === 'confirmed' && !b.checked_in_at && b.slot_date === istToday();
       var canManage = !isDeskStaff();
       var checkoutCode = b.cart_group_code || b.booking_code;
       var refundTo = b.customer_refund_upi || b.customer_phone || '';
@@ -3065,7 +3064,11 @@
           if (booking && withinNoShowGrace(booking) && !confirm('This slot started less than 15 minutes ago. Mark it as No-Show anyway?')) return;
           await EZB.api('/api/v1/owner/bookings/' + id + '/no-show', { method:'POST' });
         }
-        else if (action === 'adjust-time') { await openAdjustTimePicker(id, btn.dataset.facility); return; }
+        else if (action === 'adjust-time') {
+          var adjustSource = state.bookings.find(function(item){ return String(item.id) === String(id); }) || null;
+          await openAdjustTimePicker(id, btn.dataset.facility, adjustSource);
+          return;
+        }
         else if (action === 'cancel') {
           var reason = await promptReason('Cancel booking reason');
           if (!reason) return;
@@ -3119,10 +3122,20 @@
       box.innerHTML = '<p class="col-span-full text-sm text-slate-500">Loading open slots…</p>';
       try {
         var slots = await EZB.api('/facilities/' + adjustTarget.facilityId + '/slots?slot_date=' + encodeURIComponent(bookingDate));
-        var open = slots.filter(function(s){ return s.status === 'available' && !s.is_passed; });
+        var source = adjustTarget.booking || findMatrixBooking(adjustTarget.bookingId);
+        var groupIds = ((source && source.group_booking_ids) || []).map(Number);
+        // The full window may overlap slots the group already owns; they stay
+        // selectable so an extended booking can slide by a partial slot.
+        var open = slots.filter(function(s){
+          if (s.is_passed) return false;
+          if (s.status === 'available') return true;
+          return groupIds.length > 0 && s.booking_id != null && groupIds.indexOf(Number(s.booking_id)) >= 0;
+        });
         var slotBtn = function(s){
+          var own = groupIds.indexOf(Number(s.booking_id)) >= 0;
           return '<button type="button" data-adjust-slot="' + s.id + '" class="rounded-xl border border-slate-300 bg-white p-2 text-left text-sm font-bold text-slate-900 hover:border-emerald-400 hover:bg-emerald-50">' +
-            EZB.timeShort(s.start_time) + ' – ' + EZB.timeShort(s.end_time) + '</button>';
+            EZB.timeShort(s.start_time) + ' – ' + EZB.timeShort(s.end_time) +
+            (own ? ' <span class="text-[10px] font-semibold text-indigo-600">current</span>' : '') + '</button>';
         };
         var slotHour = function(s){
           var m = String(s.start_time).match(/(\d{1,2}):(\d{2})/);
@@ -3148,15 +3161,17 @@
         box.innerHTML = '<p class="col-span-full text-sm text-rose-700">' + esc(err.message) + '</p>';
       }
     }
-    async function openAdjustTimePicker(bookingId, facilityId) {
-      adjustTarget = { bookingId: bookingId, facilityId: facilityId };
+    async function openAdjustTimePicker(bookingId, facilityId, booking) {
+      adjustTarget = { bookingId: bookingId, facilityId: facilityId, booking: booking || null };
       var today = istToday();
+      var bookingDate = booking && booking.slot_date ? String(booking.slot_date) : today;
+      if (bookingDate < today) bookingDate = today;
       $('slot-modal-title').textContent = 'Adjust Time';
-      $('slot-modal-info').textContent = 'Move this booking to another open slot (same price).';
+      $('slot-modal-info').textContent = 'Move this booking to another open slot (same price). The full booked duration moves together.';
       $('slot-modal-body').innerHTML =
         '<style>#slot-modal-slots{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.5rem}@media(min-width:640px){#slot-modal-slots{grid-template-columns:repeat(3,minmax(0,1fr))}}</style>' +
         '<label class="block shrink-0 text-xs font-semibold uppercase tracking-wide text-slate-500">Date' +
-          '<input type="date" data-adjust-date min="' + today + '" value="' + today + '" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal normal-case tracking-normal text-slate-900">' +
+          '<input type="date" data-adjust-date min="' + today + '" value="' + bookingDate + '" class="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal normal-case tracking-normal text-slate-900">' +
         '</label>' +
         '<div id="slot-modal-scroll" class="mt-3" style="flex:1;overflow-y:auto;max-height:52vh;padding-right:4px;">' +
           '<div id="slot-modal-slots"></div>' +
@@ -3183,7 +3198,7 @@
       modalBody.style.overflow = 'hidden';
       $('slot-modal-confirm').classList.add('hidden');
       showDialog('slot-modal');
-      await loadAdjustSlots(today);
+      await loadAdjustSlots(bookingDate);
     }
     $('slot-modal-body').addEventListener('change', function(e){
       if (e.target.matches('[data-adjust-date]')) loadAdjustSlots(e.target.value);
@@ -5336,7 +5351,7 @@
         var end = String(s.end_time || '').slice(0, 5);
         var key = start + '|' + end;
         if (!byKey[key]) { byKey[key] = { start: start, end: end, units: [] }; rows.push(byKey[key]); }
-        var booking = idx.bySlot[String(s.id)] || null;
+        var booking = matrixBookingForCell(s, idx);
         byKey[key].units.push({ slot: s, booking: booking, kind: classifyMatrixCell(s, booking) });
       });
       if (!rows.length) {
@@ -5458,11 +5473,20 @@
             if (!isDeskStaff()) actions += '<button type="button" data-mx-action="adjust" data-id="'+b.id+'" data-facility="'+b.facility_id+'" class="rounded-lg border border-indigo-300 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50">Adjust Time</button>';
             if (!actions) actions = '<span class="text-[11px] font-semibold text-emerald-600">' + (b.checked_in_at ? 'Checked in ✓' : 'Booked') + '</span>';
           }
-          var guest = b ? '<p class="mt-0.5 truncate text-[11px] text-slate-500">' + esc(b.customer_name || 'Guest') + (b.customer_phone ? ' · ' + esc(String(b.customer_phone)) : '') + (b.booking_code ? ' · ' + esc(b.booking_code) : '') + '</p>' : '';
+          var bookedStart = b ? (b.group_start_time || b.start_time) : '';
+          var bookedEnd = b ? (b.group_end_time || b.end_time) : '';
+          var bookedTime = bookedStart && bookedEnd ? ' · ' + EZB.timeShort(bookedStart) + ' – ' + EZB.timeShort(bookedEnd) : '';
+          var guest = b ? '<p class="mt-0.5 truncate text-[11px] text-slate-500">' + esc(b.customer_name || 'Guest') + (b.customer_phone ? ' · ' + esc(String(b.customer_phone)) : '') + (b.booking_code ? ' · ' + esc(b.booking_code) : '') + bookedTime + '</p>' : '';
           var price = b
             ? (Number(b.amount_paise || 0) > 0 ? money(b.amount_paise) : 'Free')
             : (Number(u.slot.effective_price_paise || 0) > 0 ? money(u.slot.effective_price_paise) : 'Free');
-          return '<div class="rounded-xl border border-slate-200 bg-white px-3 py-2">' +
+          var rowCls = 'rounded-xl border border-slate-200 bg-white px-3 py-2';
+          var rowAttrs = '';
+          if ((u.kind === 'online' || u.kind === 'walkin') && b && b.id != null) {
+            rowAttrs = ' data-daily-booking="' + b.id + '" role="button" tabindex="0"';
+            rowCls += ' cursor-pointer hover:border-emerald-300';
+          }
+          return '<div' + rowAttrs + ' class="' + rowCls + '">' +
             '<div class="flex flex-wrap items-center justify-between gap-2">' +
               '<p class="min-w-0 text-sm font-bold text-slate-900">' + esc(name) + ' <span class="ml-1 rounded-full border px-2 py-0.5 text-[10px] font-bold ' + st.cls + '">' + st.label + '</span></p>' +
               '<div class="flex shrink-0 items-center gap-1.5">' + (b ? matrixPayPill(b) : '') + actions + '</div>' +
@@ -5477,6 +5501,17 @@
 
     // Daily-row breakdown: fast Walk-In handoff + direct Unblock (same endpoints).
     $('slot-modal-body').addEventListener('click', function(e){
+      var bookedRow = e.target.closest('[data-daily-booking]');
+      if (bookedRow && !e.target.closest('[data-mx-action]')) {
+        var unit = (state.dailyRows || []).reduce(function(found, row){
+          if (found) return found;
+          return (row.units || []).find(function(u){
+            return u.booking && String(u.booking.id) === String(bookedRow.dataset.dailyBooking);
+          }) || null;
+        }, null);
+        openMatrixBookingModal(bookedRow.dataset.dailyBooking, unit && unit.slot);
+        return;
+      }
       var walk = e.target.closest('[data-daily-walkin]');
       if (walk) {
         closeSlotModal();
@@ -5567,6 +5602,7 @@
       var base = 'w-full rounded-lg border px-2 py-1.5 text-left leading-tight ';
       var ds = ' data-mx-slot="' + slot.id + '" data-mx-facility="' + unit.id + '" data-mx-date="' + esc(date) +
         '" data-mx-start="' + esc(String(slot.start_time)) + '" data-mx-end="' + esc(String(slot.end_time)) + '" data-mx-kind="' + kind + '"';
+      if (booking && booking.id != null) ds += ' data-mx-booking="' + booking.id + '"';
       if (kind === 'available') {
         var price = Number(slot.effective_price_paise || 0) > 0 ? money(slot.effective_price_paise) : 'Free';
         return '<button type="button"' + ds + ' class="' + base + MATRIX_CELL_STYLES.available + '">' +
@@ -5586,7 +5622,7 @@
       var name = (booking && booking.customer_name) || 'Booked';
       var code = booking ? String(booking.booking_code || '') : '';
       var label = kind === 'walkin' ? 'Walk-In' : 'Online';
-      return '<button type="button"' + ds + (booking ? ' data-mx-booking="' + booking.id + '"' : '') + ' class="' + base + MATRIX_CELL_STYLES[kind] + '">' +
+      return '<button type="button"' + ds + ' class="' + base + MATRIX_CELL_STYLES[kind] + '">' +
         '<span class="block truncate text-[11px] font-bold text-slate-800">' + esc(name) + '</span>' +
         '<span class="mt-0.5 flex items-center gap-1 text-[9px] font-semibold text-slate-500">' +
           esc((code ? code + ' · ' : '') + label) + (booking ? matrixPayPill(booking) : '') + '</span></button>';
@@ -5630,7 +5666,7 @@
         var cells = units.map(function(f){
           var slot = slotAt[String(f.id) + '|' + parts[0] + '|' + parts[1]];
           if (!slot) return '<td class="border border-slate-100 p-1"><div class="rounded-lg border border-dashed border-slate-200 px-2 py-1.5 text-center text-[10px] text-slate-300">—</div></td>';
-          var booking = idx.bySlot[String(slot.id)] || idx.byKey[String(f.id) + '|' + date + '|' + parts[0]] || null;
+          var booking = matrixBookingForCell(slot, idx);
           var kind = classifyMatrixCell(slot, booking);
           return '<td class="border border-slate-100 p-1 align-top">' + matrixCellHtml(slot, booking, kind, date, f) + '</td>';
         }).join('');
@@ -5728,10 +5764,84 @@
       return null;
     }
 
+    // Slot payloads carry the covering booking even for secondary slots of an
+    // extended booking, so use that binding before falling back to list lookups.
+    function matrixGroupBooking(slot) {
+      var code = String((slot && slot.booking_group_code) || '').toUpperCase();
+      if (!code) return null;
+      var pool = (state.matrixBookings || []).concat(state.bookings || []);
+      for (var i = pool.length - 1; i >= 0; i--) {
+        var b = pool[i];
+        if (!b) continue;
+        if (String(b.cart_group_code || '').toUpperCase() !== code) continue;
+        if (String(b.facility_id) !== String(slot.facility_id)) continue;
+        if (String(b.slot_date || '') !== String(slot.slot_date || '')) continue;
+        return b;
+      }
+      return null;
+    }
+
+    // Every covered cell shows the same group facts: pass code, unit, phone,
+    // full booked window and combined amount (never this cell's base price).
+    function mergeMatrixSlotDetails(b, slot) {
+      var out = Object.assign({}, b || {});
+      if (!out.booking_code && slot.booking_code) out.booking_code = slot.booking_code;
+      if (!out.customer_name && slot.customer_name) out.customer_name = slot.customer_name;
+      if (!out.customer_phone && slot.booking_phone) out.customer_phone = slot.booking_phone;
+      if (!out.facility_name && slot.unit_name) out.facility_name = slot.unit_name;
+      if (!out.cart_group_code && slot.booking_group_code) out.cart_group_code = slot.booking_group_code;
+      if (slot.booking_start_time) out.start_time = slot.booking_start_time;
+      if (slot.booking_end_time) out.end_time = slot.booking_end_time;
+      var total = Number(slot.group_total_paise || slot.booking_amount_paise || 0);
+      if (total > 0) {
+        out.amount_paise = total;
+        out.group_total_paise = total;
+      }
+      if (Array.isArray(slot.group_booking_ids) && slot.group_booking_ids.length) {
+        out.group_booking_ids = slot.group_booking_ids.slice();
+        out.group_slot_count = Number(slot.group_slot_count || slot.group_booking_ids.length);
+      }
+      if (slot.payment_status) {
+        if (!out.payment_status || String(slot.payment_status).toUpperCase() === 'PAID') out.payment_status = slot.payment_status;
+      }
+      return out;
+    }
+
+    function matrixBookingForCell(slot, idx) {
+      if (slot && slot.booking_id != null) {
+        var grouped = matrixGroupBooking(slot);
+        var known = grouped || findMatrixBooking(slot.booking_id);
+        if (known) return mergeMatrixSlotDetails(known, slot);
+        return mergeMatrixSlotDetails({
+          id: slot.booking_id,
+          booking_code: slot.booking_code || '',
+          customer_name: slot.customer_name || 'Guest',
+          payment_status: slot.payment_status || 'PENDING',
+          status: slot.booking_status || 'CONFIRMED',
+          start_time: slot.booking_start_time || slot.start_time,
+          end_time: slot.booking_end_time || slot.end_time,
+          slot_id: slot.id,
+          slot_date: slot.slot_date,
+          facility_id: slot.facility_id,
+          booking_source: slot.booking_source || 'WEB',
+          payment_method: slot.booking_payment_method || 'ONLINE',
+          amount_paise: Number(slot.booking_amount_paise || 0)
+        }, slot);
+      }
+      if (!slot) return null;
+      if (idx && idx.bySlot && idx.bySlot[String(slot.id)]) return idx.bySlot[String(slot.id)];
+      if (idx && idx.byKey) {
+        return idx.byKey[String(slot.facility_id) + '|' + String(slot.slot_date) + '|' + String(slot.start_time || '').slice(0, 5)] || null;
+      }
+      return null;
+    }
+
     // Booked / Walk-In cell → Check In · Mark Paid · Adjust Time · Cancel.
-    function openMatrixBookingModal(bookingId) {
-      var b = findMatrixBooking(bookingId);
+    function openMatrixBookingModal(bookingId, slotHint) {
+      var b = slotHint ? matrixBookingForCell(slotHint, matrixBookingIndex()) : null;
+      if (!b) b = findMatrixBooking(bookingId);
       if (!b) { EZB.toast('Booking details unavailable — tap Sync Availability.'); return; }
+      state.matrixModalBooking = b;
       var ps = String(b.payment_status || '').toUpperCase();
       var paid = ps === 'PAID' || b.payment_method === 'FREE';
       var stU = String(b.status || '').toUpperCase();
@@ -5771,8 +5881,10 @@
       if (kind === 'available') { openWalkInForSlot(cell.dataset.mxFacility, cell.dataset.mxSlot, cell.dataset.mxDate); return; }
       if (kind === 'blocked') { openSlotModal(Number(cell.dataset.mxSlot), 'blocked', cell.dataset.mxStart, cell.dataset.mxEnd); return; }
       if (kind === 'hold') { EZB.toast('Checkout hold — waiting for the customer payment to land.'); return; }
-      if (!cell.dataset.mxBooking) { EZB.toast('Booking details unavailable — tap Sync Availability.'); return; }
-      openMatrixBookingModal(cell.dataset.mxBooking);
+      var slot = (state.matrixSlots || []).find(function(s){ return String(s.id) === String(cell.dataset.mxSlot); }) || null;
+      var bookingId = cell.dataset.mxBooking || (slot && slot.booking_id != null ? slot.booking_id : '');
+      if (!bookingId) { EZB.toast('Booking details unavailable — tap Sync Availability.'); return; }
+      openMatrixBookingModal(bookingId, slot);
     });
 
     $('slot-modal-body').addEventListener('click', async function(e){
@@ -5783,7 +5895,11 @@
       try {
         if (action === 'checkin') await EZB.api('/api/v1/owner/bookings/' + id + '/check-in', { method: 'POST' });
         else if (action === 'markpaid') await EZB.api('/api/v1/owner/bookings/' + id + '/mark-paid', { method: 'POST' });
-        else if (action === 'adjust') { await openAdjustTimePicker(id, btn.dataset.facility); return; }
+        else if (action === 'adjust') {
+          var adjustBooking = findMatrixBooking(id) || state.matrixModalBooking || null;
+          await openAdjustTimePicker(id, btn.dataset.facility, adjustBooking);
+          return;
+        }
         else if (action === 'edit-customer') {
           var currentName = String(btn.dataset.name || '');
           var currentPhone = String(btn.dataset.phone || '');
@@ -5807,8 +5923,8 @@
         }
         closeSlotModal();
         EZB.toast('Updated.', 'success');
-        loadBookings(true);
-        loadSlots();
+        await loadBookings(true);
+        await loadSlots();
       } catch (err) { EZB.toast(err.message); }
     });
 

@@ -949,6 +949,65 @@ def _booking_slot_label(booking: Booking) -> str:
     return f"{date_label} {start}".strip()
 
 
+def _customer_alert_label(customer: User, bookings: list[Booking] | None = None) -> str:
+    """Render ``Name (phone)`` when a real customer name is known, else the phone."""
+    phone = (getattr(customer, "phone", None) or "").strip()
+    name = (getattr(customer, "full_name", None) or "").strip()
+    if not name:
+        for booking in bookings or []:
+            candidate = str(getattr(booking, "customer_name", None) or "").strip()
+            if candidate and candidate != phone:
+                name = candidate
+                break
+    if name and phone and name != phone:
+        return f"{name} ({phone})"
+    return phone or name
+
+
+def _group_alert_bookings(bookings: list[Booking]) -> list[list[Booking]]:
+    """Group rows per unit/court and date, matching the Owner Desk cards."""
+    grouped: dict[tuple[int, str], list[Booking]] = {}
+    order: list[tuple[int, str]] = []
+    for booking in bookings:
+        booking_date = getattr(booking, "slot_date", None)
+        date_key = (
+            booking_date.isoformat()
+            if hasattr(booking_date, "isoformat")
+            else str(booking_date or "")
+        )
+        key = (int(getattr(booking, "facility_id", 0) or 0), date_key)
+        if key not in grouped:
+            grouped[key] = []
+            order.append(key)
+        grouped[key].append(booking)
+    return [grouped[key] for key in order]
+
+
+def _alert_group_line(db: Session, group: list[Booking]) -> str:
+    """One ``• Court: date · start - end`` line for a consolidated booking item."""
+    first = sorted(
+        group,
+        key=lambda row: (getattr(row, "start_time", None) or time.min, int(row.id or 0)),
+    )[0]
+    facility = db.get(Facility, first.facility_id)
+    facility_name = (
+        facility.name if facility is not None else f"Facility #{first.facility_id}"
+    )
+    slot_date = getattr(first, "slot_date", None)
+    date_label = (
+        slot_date.strftime("%d %b %Y")
+        if hasattr(slot_date, "strftime")
+        else str(slot_date or "")
+    )
+    window_start, window_end = group_booked_window(group)
+    if window_start is not None and window_end is not None:
+        time_label = f"{_short_time(window_start)} - {_short_time(window_end)}"
+    else:
+        time_label = _short_time(window_start)
+    details = " · ".join(part for part in (date_label, time_label) if part)
+    return f"• {facility_name}: {details}" if details else f"• {facility_name}"
+
+
 def _notify_venue_booking_confirmed(
     db: Session, *, venue: Venue, booking: Booking, facility: Facility | None, customer: User
 ) -> None:
@@ -962,7 +1021,7 @@ def _notify_venue_booking_confirmed(
             f"Unit: {facility_name}",
             f"Slot: {_booking_slot_label(booking)}",
             f"Amount: {_booking_amount_label(int(booking.amount_paise or 0))}",
-            f"Customer: {customer.phone}",
+            f"Customer: {_customer_alert_label(customer, [booking])}",
         ]
     )
     _safe_send_whatsapp_text(phone, text, f"booking_confirmed:{booking.booking_code}")
@@ -975,20 +1034,20 @@ def _notify_venue_cart_booking_confirmed(
         return
     phone = _resolve_venue_alert_phone(db, venue)
     group_code = (bookings[0].cart_group_code or bookings[0].booking_code or "").strip().upper()
+    groups = _group_alert_bookings(bookings)
+    total_paise = sum(int(booking.amount_paise or 0) for booking in bookings)
     lines = [
         "✅ New booking confirmed",
         f"Booking: {group_code}",
         f"Venue: {venue.name}",
-        f"Slots: {len(bookings)}",
-        f"Total: {_booking_amount_label(sum(int(b.amount_paise or 0) for b in bookings))}",
-        f"Customer: {customer.phone}",
+        f"Slots: {len(groups)}",
+        f"Total: {_booking_amount_label(total_paise)}",
+        f"Customer: {_customer_alert_label(customer, bookings)}",
     ]
-    for booking in bookings[:5]:
-        facility = db.get(Facility, booking.facility_id)
-        facility_name = facility.name if facility is not None else f"Facility #{booking.facility_id}"
-        lines.append(f"- {facility_name}: {_booking_slot_label(booking)}")
-    if len(bookings) > 5:
-        lines.append(f"- +{len(bookings) - 5} more")
+    for group in groups[:5]:
+        lines.append(_alert_group_line(db, group))
+    if len(groups) > 5:
+        lines.append(f"• +{len(groups) - 5} more")
     _safe_send_whatsapp_text(phone, "\n".join(lines), f"cart_booking_confirmed:{group_code}")
 
 
@@ -1284,6 +1343,41 @@ def _booking_interval(booking: Booking) -> tuple[time | None, time | None]:
     if start is None or duration <= 0:
         return (start, None)
     return (start, booking_pricing_service.interval_end_time(start, duration))
+
+
+def _minutes_of_day(value: time) -> int:
+    return int(value.hour) * 60 + int(value.minute) + (1 if int(value.second) > 0 else 0)
+
+
+def group_booked_window(bookings: list[Booking]) -> tuple[time | None, time | None]:
+    """Full requested window for one (possibly extended) booking group.
+
+    New rows store the total requested duration on every row, while legacy rows
+    store only their own slot length. The earliest row's duration wins when it
+    reaches past the last covered row's start (a partially-used final slot);
+    otherwise the window runs to the latest row end.
+    """
+    rows = [row for row in bookings if row is not None and row.start_time is not None]
+    if not rows:
+        return None, None
+    ordered = sorted(rows, key=lambda row: (row.start_time, int(row.id)))
+    earliest = ordered[0].start_time
+    last_start = max(row.start_time for row in ordered)
+    representative_duration = int(ordered[0].duration_minutes or 0)
+    if representative_duration > 0:
+        representative_end = booking_pricing_service.interval_end_time(
+            earliest, representative_duration
+        )
+        if _minutes_of_day(representative_end) > _minutes_of_day(last_start):
+            return earliest, representative_end
+    ends = [
+        booking_pricing_service.interval_end_time(row.start_time, int(row.duration_minutes))
+        for row in ordered
+        if int(row.duration_minutes or 0) > 0
+    ]
+    if ends:
+        return earliest, max(ends, key=_minutes_of_day)
+    return earliest, earliest
 
 
 def _intervals_overlap(start_a: time, end_a: time, start_b: time, end_b: time) -> bool:
@@ -4089,7 +4183,13 @@ def _group_owner_booking_rows(
         rep.group_slot_count = len(group_sorted)
         rep.group_total_paise = sum(int(r[0].amount_paise or 0) for r in group_sorted)
         rep.amount_paise = rep.group_total_paise
-        if ends:
+        window_start, window_end = group_booked_window([r[0] for r in group_sorted])
+        if window_start is not None:
+            rep.start_time = window_start
+        if window_end is not None:
+            rep.end_time = window_end
+            rep.group_end_time = window_end
+        elif ends:
             rep.group_end_time = max(ends)
             rep.end_time = rep.group_end_time
         # If any child not checked in, keep representative unchecked-in for action clarity.
@@ -4310,7 +4410,12 @@ def _get_owner_booking(db: Session, owner: User, booking_id: int) -> tuple[Booki
 def owner_adjust_booking_time(
     db: Session, owner: User, booking_id: int, payload: RescheduleRequest
 ) -> OwnerBookingOut:
-    """Counter-side slot shift for late arrivals: same venue, same day, same price."""
+    """Counter-side slot shift for late arrivals: same venue, same day, same price.
+
+    Extended/grouped bookings move as one block: the full requested duration is
+    re-locked on consecutive slots and every underlying booking row follows, so
+    a 90-minute booking never shrinks to a single 60-minute slice.
+    """
     staff_service.require_counter_access(db, owner)
     staff_service.require_manage_access(db, owner)
     booking, old_slot, customer, venue = _get_owner_booking(db, owner, booking_id)
@@ -4319,37 +4424,162 @@ def owner_adjust_booking_time(
     if booking.checked_in_at is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Booking is already checked in")
 
+    group_rows = [
+        row
+        for row in _sibling_group_rows(db, owner, booking)
+        if str(row[0].status or "").strip().upper()
+        not in {"CANCELLED", "NO_SHOW", "EXPIRED"}
+    ]
+    if not group_rows:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Booking is not active",
+        )
+    group_bookings = [row[0] for row in group_rows]
+    group_total_paise = sum(int(row.amount_paise or 0) for row in group_bookings)
+    booking_date = booking.slot_date or old_slot.slot_date
+
+    window_start, window_end = group_booked_window(group_bookings)
+    if window_start is None:
+        window_start = booking.start_time or old_slot.start_time
+    if window_end is None:
+        window_end = old_slot.end_time
+    start_minutes = _minutes_of_day(window_start)
+    end_minutes = _minutes_of_day(window_end)
+    if end_minutes <= start_minutes:
+        end_minutes += 24 * 60
+    full_duration = end_minutes - start_minutes
+    if full_duration <= 0:
+        full_duration = max(
+            (int(row.duration_minutes or 0) for row in group_bookings), default=0
+        )
+    if full_duration <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Booking duration is unavailable",
+        )
+
     target_slot = db.query(Slot).filter(Slot.id == payload.slot_id).with_for_update().first()
     if target_slot is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target slot not found")
-    if target_slot.id == old_slot.id:
+    if target_slot.start_time == window_start:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Choose a different slot")
-    if target_slot.status != "available":
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Target slot is not available")
 
-    facility, target_venue, new_amount = _slot_amount(db, target_slot)
-    if target_venue.id != venue.id or target_slot.slot_date != booking.slot_date:
+    facility, target_venue, _target_amount = _slot_amount(db, target_slot)
+    if target_venue.id != venue.id or target_slot.slot_date != booking_date:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Adjust Time stays within the same venue and day",
         )
-    if new_amount != int(booking.amount_paise or 0):
+
+    old_slot_ids = {int(row[1].id) for row in group_rows}
+    new_slots = booking_pricing_service.select_covered_slots(
+        db,
+        target_slot.facility_id,
+        target_slot.slot_date,
+        target_slot.start_time,
+        full_duration,
+        for_update=True,
+    )
+    new_slot_ids = {int(slot.id) for slot in new_slots}
+    if (
+        not new_slots
+        or int(target_slot.id) not in new_slot_ids
+        or not booking_pricing_service.has_contiguous_coverage(
+            target_slot.start_time, full_duration, new_slots
+        )
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Selected time cannot fit the full {full_duration}-minute booking",
+        )
+    if len(group_rows) > len(new_slots):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Selected time does not match this booking's slot layout",
+        )
+    for slot in new_slots:
+        if int(slot.id) in old_slot_ids:
+            continue
+        if str(slot.status or "").strip().lower() != "available":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Selected time is not fully available",
+            )
+    group_ids = [int(row.id) for row in group_bookings]
+    conflict = db.execute(
+        select(Booking.id).where(
+            Booking.slot_id.in_(new_slot_ids),
+            Booking.id.notin_(group_ids),
+            func.upper(func.coalesce(Booking.status, "")).notin_(
+                ("CANCELLED", "NO_SHOW", "EXPIRED")
+            ),
+        )
+    ).first()
+    if conflict is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Selected time overlaps another active booking",
+        )
+
+    new_total = booking_pricing_service.resolve_interval_price(
+        facility,
+        target_slot.slot_date,
+        target_slot.start_time,
+        full_duration,
+        new_slots,
+    ).amount_paise
+    if new_total != group_total_paise:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Adjust Time needs a slot at the same price; use Reschedule for price changes",
         )
 
-    _cancel_unpaid_slot_holds(db, target_slot)
-    old_slot.status = "available"
-    old_slot.reserved_until = None
-    target_slot.status = "booked"
-    target_slot.reserved_until = None
-    booking.slot_id = target_slot.id
-    booking.facility_id = facility.id
-    booking.start_time = target_slot.start_time
-    db.add(old_slot)
-    db.add(target_slot)
-    db.add(booking)
+    # Re-assign rows one at a time, always into a slot no pending row still
+    # holds, so the active-slot unique index never sees a transient duplicate.
+    pending = [(row[0], row[1]) for row in group_rows]
+    targets = list(new_slots[: len(group_rows)])
+    assignments: list[tuple[Booking, Slot]] = []
+    while pending:
+        occupied = {int(row.slot_id) for row, _slot in pending}
+        free_target = next(
+            (slot for slot in targets if int(slot.id) not in occupied), None
+        )
+        if free_target is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Selected time overlaps this booking; pick a different start",
+            )
+        target_ids = {int(slot.id) for slot in targets}
+        pick_index = next(
+            (
+                index
+                for index, (row, _slot) in enumerate(pending)
+                if int(row.slot_id) in target_ids
+            ),
+            0,
+        )
+        row, _current_slot = pending.pop(pick_index)
+        targets.remove(free_target)
+        assignments.append((row, free_target))
+
+    for row, target in assignments:
+        row.slot_id = target.id
+        row.start_time = target.start_time
+        row.facility_id = target.facility_id
+        db.add(row)
+        db.flush()
+
+    for _row, old, _u, _v in group_rows:
+        if int(old.id) not in new_slot_ids:
+            old.status = "available"
+            old.reserved_until = None
+            db.add(old)
+    for slot in new_slots:
+        slot.status = "booked"
+        slot.reserved_until = None
+        db.add(slot)
+
     try:
         db.commit()
     except IntegrityError as exc:
@@ -4361,24 +4591,28 @@ def owner_adjust_booking_time(
             status_code=status.HTTP_409_CONFLICT,
             detail=_integrity_conflict_detail(exc, [label]),
         ) from exc
-    db.refresh(booking)
+
+    for row in group_bookings:
+        db.refresh(row)
+    refreshed = [(row, db.get(Slot, row.slot_id), customer, venue) for row in group_bookings]
+    moved_start, moved_end = group_booked_window(group_bookings)
     time_text = "\n".join(
         [
             "⏱️ Booking time updated by venue",
-            f"Booking: {booking.booking_code}",
+            f"Booking: {group_rows[0][0].booking_code}",
             f"Venue: {venue.name}",
             f"Unit: {facility.name}",
-            f"New time: {booking.slot_date.strftime('%d %b %Y')} "
-            f"{_short_time(booking.start_time)} - {_short_time(target_slot.end_time)}",
+            f"New time: {booking_date.strftime('%d %b %Y')} "
+            f"{_short_time(moved_start or window_start)} - {_short_time(moved_end or window_end)}",
             "Please check your updated ENTRY PASS.",
         ]
     )
     _safe_send_whatsapp_text(
         getattr(customer, "phone", None),
         time_text,
-        f"owner_adjust_booking_time:{booking.booking_code}",
+        f"owner_adjust_booking_time:{group_rows[0][0].booking_code}",
     )
-    return _owner_booking_out((booking, target_slot, facility, venue, customer))
+    return _grouped_owner_action_out(db, refreshed)
 
 
 def _validate_refund_reference(reference: str) -> str:
@@ -4503,6 +4737,48 @@ def owner_mark_refunded(
     return _owner_booking_out((booking, slot, facility, venue, user))
 
 
+def _booking_is_paid(booking: Booking) -> bool:
+    return (
+        str(booking.payment_status or "").strip().upper() == "PAID"
+        or str(booking.payment_method or "").strip().upper() == "FREE"
+    )
+
+
+def _grouped_owner_action_out(
+    db: Session, rows: list[tuple[Booking, Slot, User, Venue]]
+) -> OwnerBookingOut:
+    """Canonical pass payload for the whole group, identical from any cell."""
+    group_sorted = sorted(
+        rows,
+        key=lambda row: (
+            row[0].slot_date or row[1].slot_date,
+            row[0].start_time or row[1].start_time,
+            row[0].id,
+        ),
+    )
+    booking, slot, user, venue = group_sorted[0]
+    facility = db.get(Facility, booking.facility_id)
+    out = _owner_booking_out((booking, slot, facility, venue, user))
+    if len(group_sorted) <= 1:
+        return out
+    group_bookings = [row[0] for row in group_sorted]
+    start, end = group_booked_window(group_bookings)
+    out.group_booking_ids = [row[0].id for row in group_sorted]
+    out.group_slot_count = len(group_sorted)
+    out.group_total_paise = sum(int(row[0].amount_paise or 0) for row in group_sorted)
+    out.amount_paise = out.group_total_paise
+    if start is not None:
+        out.start_time = start
+    if end is not None:
+        out.end_time = end
+        out.group_end_time = end
+    if any(row[0].checked_in_at is None for row in group_sorted):
+        out.checked_in_at = None
+    if all(_booking_is_paid(row[0]) for row in group_sorted):
+        out.payment_status = "PAID"
+    return out
+
+
 def _sibling_group_rows(db: Session, owner: User, booking: Booking) -> list[tuple[Booking, Slot, User, Venue]]:
     group_code = (getattr(booking, "cart_group_code", None) or "").strip().upper()
     if not group_code:
@@ -4598,29 +4874,38 @@ def owner_undo_check_in(db: Session, owner: User, booking_id: int) -> OwnerBooki
 def owner_mark_paid(db: Session, owner: User, booking_id: int) -> OwnerBookingOut:
     booking, slot, user, venue = _get_owner_booking(db, owner, booking_id)
     rows = _sibling_group_rows(db, owner, booking)
-    for b, _s, _u, _v in rows:
+    active_rows = [
+        row
+        for row in rows
+        if str(row[0].status or "").strip().upper()
+        not in {"CANCELLED", "NO_SHOW", "EXPIRED"}
+    ]
+    if not any(row[0].id == booking.id for row in active_rows):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Booking cannot be marked paid",
+        )
+    # Idempotent: a second tap (or a tap from another covered cell) is a no-op
+    # that still returns the canonical group payload.
+    if all(_booking_is_paid(row[0]) for row in active_rows):
+        return _grouped_owner_action_out(db, rows)
+    for b, _s, _u, _v in active_rows:
+        if _booking_is_paid(b):
+            continue
         if b.payment_method != "PAY_AT_VENUE":
             if b.id == booking.id:
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only pay-at-venue bookings can be marked paid")
-            continue
-        if b.status in {"CANCELLED", "NO_SHOW"}:
-            if b.id == booking.id:
-                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Booking cannot be marked paid")
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Only pay-at-venue bookings can be marked paid",
+                )
             continue
         b.payment_status = "PAID"
         db.add(b)
     db.commit()
-    db.refresh(booking)
-    facility = db.get(Facility, booking.facility_id)
-    out = _owner_booking_out((booking, slot, facility, venue, user))
-    if len(rows) > 1:
-        out.group_booking_ids = [r[0].id for r in rows]
-        out.group_slot_count = len(rows)
-        out.group_total_paise = sum(int(r[0].amount_paise or 0) for r in rows)
-        out.group_end_time = max((r[1].end_time for r in rows), default=out.end_time)
-        out.end_time = out.group_end_time
-        out.amount_paise = out.group_total_paise
-    return out
+    for b, _s, _u, _v in rows:
+        db.refresh(b)
+    refreshed = [(b, db.get(Slot, b.slot_id), user, venue) for b, _s, _u, _v in rows]
+    return _grouped_owner_action_out(db, refreshed)
 
 
 def _slot_is_future(slot: Slot) -> bool:

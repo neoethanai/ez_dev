@@ -3,6 +3,7 @@ from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, status
+from pydantic.fields import FieldInfo
 from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
@@ -24,13 +25,50 @@ from app.schemas.slot import (
     VenueSearchOut,
 )
 from app.services import booking_pricing_service, staff_service
-from app.services.booking_service import release_expired_reservations
+from app.services.booking_service import group_booked_window, release_expired_reservations
 from app.services.pricing_service import format_rupees
 from app.services.venue_service import record_schedule_log, schedule_actor_name
 
 EARTH_RADIUS_KM = 6371.0
 IST_TIMEZONE = ZoneInfo("Asia/Kolkata")
 WEEKDAY_ABBR: tuple[str, ...] = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_INACTIVE_BOOKING_STATUSES: tuple[str, ...] = ("CANCELLED", "NO_SHOW", "EXPIRED")
+
+
+def _ensure_slot_matrix_booking_fields() -> None:
+    """Expose resolved booking bindings on the shared slot API payload.
+
+    The owner matrix and daily list read the same slot endpoint used by the
+    booking flow. Optional fields stay on the shared response model so no
+    route signature or database schema has to change for the matrix resolver.
+    """
+    matrix_fields: dict[str, FieldInfo] = {
+        "booking_id": FieldInfo(annotation=int | None, default=None),
+        "booking_code": FieldInfo(annotation=str | None, default=None),
+        "customer_name": FieldInfo(annotation=str | None, default=None),
+        "payment_status": FieldInfo(annotation=str | None, default=None),
+        "booking_status": FieldInfo(annotation=str | None, default=None),
+        "booking_start_time": FieldInfo(annotation=time | None, default=None),
+        "booking_end_time": FieldInfo(annotation=time | None, default=None),
+        "booking_source": FieldInfo(annotation=str | None, default=None),
+        "booking_payment_method": FieldInfo(annotation=str | None, default=None),
+        "booking_amount_paise": FieldInfo(annotation=int | None, default=None),
+        # Canonical group details so every cell covered by one extended booking
+        # renders the same modal (unit, phone, full window, combined amount).
+        "unit_name": FieldInfo(annotation=str | None, default=None),
+        "booking_phone": FieldInfo(annotation=str | None, default=None),
+        "booking_group_code": FieldInfo(annotation=str | None, default=None),
+        "group_total_paise": FieldInfo(annotation=int | None, default=None),
+        "group_booking_ids": FieldInfo(annotation=list[int] | None, default=None),
+        "group_slot_count": FieldInfo(annotation=int | None, default=None),
+    }
+    for name, field in matrix_fields.items():
+        if name not in SlotOut.model_fields:
+            SlotOut.model_fields[name] = field
+    SlotOut.model_rebuild(force=True)
+
+
+_ensure_slot_matrix_booking_fields()
 
 
 def slot_is_passed(
@@ -691,6 +729,150 @@ def search_venues(
     return [result for result, _ in matches]
 
 
+def _time_to_minutes(value: time) -> int:
+    return int(value.hour) * 60 + int(value.minute) + (1 if int(value.second) > 0 else 0)
+
+
+def _booking_interval(booking: Booking, slot: Slot) -> tuple[time, time]:
+    """Return the full requested window, not the underlying slot-grid row."""
+    start = booking.start_time or slot.start_time
+    duration_minutes = int(getattr(booking, "duration_minutes", 0) or 0)
+    end = (
+        booking_pricing_service.interval_end_time(start, duration_minutes)
+        if duration_minutes > 0
+        else slot.end_time
+    )
+    return start, end
+
+
+def _booking_covers_slot(booking: Booking, slot: Slot) -> bool:
+    booking_date = booking.slot_date or slot.slot_date
+    if booking_date != slot.slot_date:
+        return False
+    start, end = _booking_interval(booking, slot)
+    start_minute = _time_to_minutes(start)
+    end_minute = _time_to_minutes(end)
+    if end_minute <= start_minute:
+        end_minute += 24 * 60
+    return start_minute < _time_to_minutes(slot.end_time) and end_minute > _time_to_minutes(
+        slot.start_time
+    )
+
+
+def _active_booking_candidates(
+    db: Session, facility_id: int, slot_date: date | None
+) -> list[Booking]:
+    """All live booking rows that could cover the requested day's slots."""
+    stmt = select(Booking).where(
+        Booking.facility_id == facility_id,
+        func.upper(func.coalesce(Booking.status, "")).notin_(_INACTIVE_BOOKING_STATUSES),
+    )
+    if slot_date is not None:
+        stmt = stmt.where(
+            or_(Booking.slot_date == slot_date, Booking.slot_date.is_(None))
+        )
+    return list(db.execute(stmt).scalars().all())
+
+
+def _resolve_slot_booking(slot: Slot, candidates: list[Booking]) -> Booking | None:
+    """Find the booking row whose requested window covers this slot row."""
+    direct = [
+        booking
+        for booking in candidates
+        if booking.slot_id == slot.id
+        and (booking.slot_date or slot.slot_date) == slot.slot_date
+        and _booking_covers_slot(booking, slot)
+    ]
+    if direct:
+        return max(direct, key=lambda booking: int(booking.id))
+    covering = [booking for booking in candidates if _booking_covers_slot(booking, slot)]
+    if not covering:
+        return None
+    # Latest covering start wins for secondary slots on legacy rows without a
+    # booking of their own; id keeps the choice deterministic.
+    return max(
+        covering,
+        key=lambda booking: (booking.start_time or time.min, int(booking.id)),
+    )
+
+
+def _booking_group_rows(booking: Booking, candidates: list[Booking]) -> list[Booking]:
+    """Rows that form one extended booking (same cart group, unit and day)."""
+    group_code = str(getattr(booking, "cart_group_code", "") or "").strip().upper()
+    if not group_code:
+        return [booking]
+    group_rows = [
+        row
+        for row in candidates
+        if str(getattr(row, "cart_group_code", "") or "").strip().upper() == group_code
+        and row.facility_id == booking.facility_id
+        and (row.slot_date or booking.slot_date) == booking.slot_date
+    ]
+    return group_rows or [booking]
+
+
+def _group_representative(booking: Booking, candidates: list[Booking]) -> Booking:
+    """Use the earliest row's pass code for every slot of one extended booking."""
+    group_rows = _booking_group_rows(booking, candidates)
+    return min(
+        group_rows,
+        key=lambda row: (row.start_time or time.min, int(row.id)),
+    )
+
+
+def _canonical_payment_status(group_rows: list[Booking], fallback: str | None) -> str | None:
+    """One payment badge for the whole group, identical on every covered cell."""
+    statuses = {
+        str(row.payment_status or "").strip().upper() for row in group_rows
+    }
+    if all(
+        str(row.payment_method or "").strip().upper() == "FREE"
+        or str(row.payment_status or "").strip().upper() == "PAID"
+        for row in group_rows
+    ):
+        return "PAID"
+    if "" in statuses or "PENDING" in statuses:
+        return "PENDING"
+    return fallback or (group_rows[0].payment_status if group_rows else None)
+
+
+def _attach_matrix_booking(
+    slot: Slot,
+    out: SlotOut,
+    booking: Booking,
+    candidates: list[Booking],
+    facility: Facility,
+) -> None:
+    group_rows = _booking_group_rows(booking, candidates)
+    representative = _group_representative(booking, candidates)
+    start, end = group_booked_window(group_rows)
+    if start is None or end is None:
+        start, end = _booking_interval(representative, slot)
+    group_total = sum(int(row.amount_paise or 0) for row in group_rows)
+    group_ids = sorted({int(row.id) for row in group_rows})
+    out.booking_id = int(booking.id)
+    out.booking_code = str(representative.booking_code or booking.booking_code or "")
+    out.customer_name = representative.customer_name or booking.customer_name
+    out.payment_status = _canonical_payment_status(
+        group_rows, representative.payment_status or booking.payment_status
+    )
+    out.booking_status = representative.status or booking.status
+    out.booking_start_time = start
+    out.booking_end_time = end
+    out.booking_source = representative.booking_source or booking.booking_source
+    out.booking_payment_method = representative.payment_method or booking.payment_method
+    out.booking_amount_paise = group_total
+    out.unit_name = facility.name
+    out.booking_phone = representative.customer_phone or booking.customer_phone
+    out.booking_group_code = (
+        str(representative.cart_group_code or booking.cart_group_code or "").strip().upper()
+        or None
+    )
+    out.group_total_paise = group_total
+    out.group_booking_ids = group_ids
+    out.group_slot_count = len(group_ids)
+
+
 def list_facility_slots(
     db: Session,
     facility_id: int,
@@ -714,13 +896,26 @@ def list_facility_slots(
                 select(Booking.id).where(
                     Booking.slot_id == Slot.id,
                     func.upper(func.coalesce(Booking.status, "")).notin_(
-                        ("CANCELLED", "NO_SHOW", "EXPIRED")
+                        _INACTIVE_BOOKING_STATUSES
                     ),
                 )
             ),
         )
     slots = db.execute(stmt.order_by(Slot.slot_date, Slot.start_time)).scalars().all()
-    return [_slot_to_out(slot, facility) for slot in slots]
+    candidates = (
+        []
+        if only_available
+        else _active_booking_candidates(db, facility_id, slot_date)
+    )
+    results: list[SlotOut] = []
+    for slot in slots:
+        out = _slot_to_out(slot, facility)
+        if not only_available:
+            booking = _resolve_slot_booking(slot, candidates)
+            if booking is not None:
+                _attach_matrix_booking(slot, out, booking, candidates, facility)
+        results.append(out)
+    return results
 
 
 def bulk_update_slot_prices(
