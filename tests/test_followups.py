@@ -176,7 +176,8 @@ def test_placeholder_rendering_and_default_template_merge() -> None:
 def test_custom_template_renders_placeholders_and_customer_wa_me_link(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "WHATSAPP_BUSINESS_NUMBER", "")
+    # Business number must be used for venue deep links; owner number must never appear.
+    monkeypatch.setattr(settings, "WHATSAPP_BUSINESS_NUMBER", "+91 77777-00001")
     headers, venue, venue_id, owner_id = _setup_venue(client, "+918000000011")
     yesterday = _ist_today() - timedelta(days=1)
     with TestingSessionLocal() as db:
@@ -216,8 +217,9 @@ def test_custom_template_renders_placeholders_and_customer_wa_me_link(
 
     qr_text = f"Hi {venue['name']} ({venue['venue_code']})"
     encoded_qr = quote(qr_text, safe="-_.!~*'()")
-    expected_qr = "https://wa.me/918000000011?text=" + encoded_qr
+    expected_qr = "https://wa.me/917777700001?text=" + encoded_qr
     assert expected_qr in item["message"]
+    assert "918000000011" not in item["message"]  # owner phone must never leak
     assert "{unknown}" in item["message"]  # Only supported placeholders are replaced.
 
     parsed = urlparse(item["whatsapp_link"])
@@ -598,3 +600,23 @@ def test_undo_followup_log_restores_due_queue_for_owner_and_staff(client: TestCl
         f"/api/v1/venues/{venue_id}/followups/log/{re_log_id}", headers=staff_headers
     )
     assert staff_delete.status_code == 200, staff_delete.text
+
+def test_followup_venue_link_uses_business_number_not_owner_phone(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "WHATSAPP_BUSINESS_NUMBER", "919999888877")
+    headers, venue, venue_id, owner_id = _setup_venue(client, "+918000000091")
+    yesterday = _ist_today() - timedelta(days=1)
+    with TestingSessionLocal() as db:
+        _seed_booking(db, venue_id, 1, owner_id, yesterday, "+919876500099", "Guest")
+
+    response = client.get(f"/api/v1/venues/{venue_id}/followups", headers=headers)
+    assert response.status_code == 200, response.text
+    items = response.json()["items"]
+    assert len(items) == 1
+    msg = items[0]["message"]
+    # venue deep link embedded in the message must point to EzziBook business number
+    assert "https://wa.me/919999888877?text=" in msg
+    # owner's personal number must never appear
+    assert "918000000091" not in msg
+    assert "8000000091" not in msg

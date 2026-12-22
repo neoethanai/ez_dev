@@ -2607,16 +2607,8 @@ def _whatsapp_digits(phone: str | None) -> str:
 
 
 def _whatsapp_digits_for_venue(venue: Venue, owner: User | None) -> str:
-    """Prefer the configured business number, then fall back to venue/owner phone."""
-    configured = _whatsapp_digits(settings.WHATSAPP_BUSINESS_NUMBER)
-    if configured:
-        return configured
-
-    venue_phone = _whatsapp_digits(getattr(venue, "contact_phone", None))
-    if venue_phone:
-        return venue_phone
-
-    return _whatsapp_digits(owner.phone if owner is not None else None)
+    """Use EzziBook's configured business number only (never the venue owner's mobile)."""
+    return _whatsapp_digits(settings.WHATSAPP_BUSINESS_NUMBER)
 
 
 def resolve_venue_contact_phone(db: Session, venue: Venue) -> str | None:

@@ -2580,9 +2580,8 @@
 
     function venueBookingLink(venue) {
       if (!venue) return '';
-      var session = EZB.session() || {};
-      var digits = withIndiaCode(whatsappDigits(venue.whatsapp_number || venue.contact_phone));
-      if (!digits) digits = withIndiaCode(whatsappDigits(session.phone));
+      // Always use EzziBook's configured business number (never the venue owner's mobile).
+      var digits = withIndiaCode(whatsappDigits(state.supportWhatsappNumber));
       if (digits) {
         return 'https://wa.me/' + digits + '?text=' +
           encodeURIComponent('Hi ' + venue.name + ' (' + venue.venue_code + ')');
