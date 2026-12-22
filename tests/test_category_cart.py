@@ -349,6 +349,52 @@ def test_cart_rollback_combined_ticket_and_delete_guard(
     assert archived.json() == {"status": "archived"}
 
 
+def test_cart_checkout_with_whatsapp_token_succeeds_without_login(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """WhatsApp link flow: exchange wa_token -> session, then confirm cart (no OTP/login)."""
+    monkeypatch.setattr(settings, "RAZORPAY_KEY_ID", "")
+    monkeypatch.setattr(settings, "RAZORPAY_KEY_SECRET", "")
+    owner = _register(client, "+919700009901", "owner")
+    venue = _create_active_venue(client, owner, "WA Cart Club")
+    venue_id = int(venue["id"])
+    court = _bulk(client, owner, venue_id, "Badminton", "Court", count=1)[0]
+    _create_slot(client, owner, int(court["id"]), "09:00")
+
+    phone = "+919700009902"
+    wa_token = whatsapp_service.create_whatsapp_booking_token(phone, venue["venue_code"])
+
+    # Mirrors book.html: exchange wa_token for a session (no OTP modal).
+    exchange = client.post("/auth/whatsapp-session", json={"wa_token": wa_token})
+    assert exchange.status_code == 200, exchange.text
+    token = exchange.json()["access_token"]
+    assert token
+
+    cart = client.post(
+        "/api/v1/public/bookings/cart",
+        json={
+            "venue_slug": venue["venue_code"],
+            "customer_name": "WA Guest",
+            "customer_phone": phone,
+            "items": [
+                {
+                    "facility_id": int(court["id"]),
+                    "booking_date": SLOT_DATE.isoformat(),
+                    "start_time": "09:00",
+                    "duration_minutes": 60,
+                }
+            ],
+            "booking_source": "whatsapp",
+            "wa_token": wa_token,
+        },
+        headers=_headers(token),
+    )
+    assert cart.status_code == 201, cart.text
+    body = cart.json()
+    assert body["cart_group_code"]
+    assert len(body["bookings"]) == 1
+
+
 def test_my_bookings_groups_cart_into_one_combined_card(client: TestClient) -> None:
     """A cart renders as one card: combined interval, summed amount, group actions."""
     owner = _register(client, "+919700000011", "owner")

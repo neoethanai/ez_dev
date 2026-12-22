@@ -13,8 +13,33 @@
     html, body { max-width: 100vw; overflow-x: hidden; }
     body { -webkit-tap-highlight-color: transparent; }
     main, .layout, .grid, .card, form, fieldset, .form-wrapper, .layout > section, .layout > aside { min-width: 0; max-width: 100%; box-sizing: border-box; }
-    .layout { grid-template-columns: minmax(0, 1fr); }
-    @media (min-width: 1024px) { .layout { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+    .layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; align-items: start; }
+    @media (min-width: 960px) {
+      #booking-main { max-width: 1120px; }
+      .layout { grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr); gap: 1.5rem; }
+      #booking-column { position: sticky; top: 4.5rem; align-self: start; }
+    }
+    /* Mobile/tablet: flatten columns so we can interleave header/rules/booking/showcase/about */
+    @media (max-width: 959px) {
+      .layout { display: flex; flex-direction: column; }
+      #booking-column, #showcase-column, #venue-header, #venue-showcase-mount, #venue-rules-mount { display: contents; }
+      .venue-headline { order: 1; }
+      .venue-rules-card { order: 2; }
+      #booking-block { order: 3; }
+      #venue-showcase { order: 4; }
+      #venue-about-card { order: 5; }
+      #venue-claim { order: 6; }
+      #side-cart { order: 7; }
+    }
+    @media (min-width: 960px) {
+      #venue-header { display: block; }
+      #venue-showcase-mount { display: block; }
+      #venue-rules-mount { display: block; }
+      #side-cart { display: block !important; }
+    }
+    @media (max-width: 959px) {
+      #side-cart { display: none !important; }
+    }
     header { max-width: 100%; }
     header > div { flex-wrap: nowrap; max-width: 100%; }
     #header-actions { flex-wrap: nowrap; max-width: 100%; gap: 6px; }
@@ -46,6 +71,47 @@
     @media (max-width: 1023px) { #cart-badge { display: none !important; } }
     #ezb-toast { position: fixed; top: 0.75rem; left: 0.75rem; right: 0.75rem; bottom: auto; width: auto; }
     @media (min-width: 640px) { #ezb-toast { top: auto; bottom: 1rem; left: 1rem; right: auto; max-width: min(26rem, calc(100vw - 2rem)); } }
+    /* Venue about card */
+    .venue-about-card { margin: 0 1rem 1rem; border: 1px solid #e2e8f0; background: #f8fafc; border-radius: 12px; padding: 16px 18px; }
+    @media (min-width: 640px) { .venue-about-card { margin: 0 1.25rem 1.25rem; } }
+    .venue-about-card .about-title { font-size: 0.95rem; font-weight: 800; color: #0f172a; letter-spacing: -0.01em; }
+    .venue-about-body { margin-top: 0.5rem; font-size: 0.875rem; line-height: 1.7; color: #475569; }
+    .venue-about-body p { margin-top: 0.55rem; }
+    .venue-about-body p:first-child { margin-top: 0; }
+    .venue-about-body h4 { margin-top: 0.9rem; font-size: 0.82rem; font-weight: 800; color: #0f172a; text-transform: uppercase; letter-spacing: 0.03em; }
+    .venue-about-body ul { margin: 0.45rem 0 0; padding-left: 1.1rem; list-style: disc; }
+    .venue-about-body li { margin-top: 0.3rem; }
+    .venue-about-body.is-collapsed { display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
+    .venue-about-toggle { margin-top: 0.6rem; display: inline-flex; align-items: center; gap: 0.25rem; font-size: 0.75rem; font-weight: 700; color: #059669; background: none; border: 0; padding: 0; cursor: pointer; }
+    .venue-about-toggle:hover { color: #047857; text-decoration: underline; }
+    .venue-rules-card { margin: 0 1rem 0.75rem; border: 1px solid #fde68a; background: #fffbeb; border-radius: 12px; padding: 12px 14px; }
+    @media (min-width: 640px) { .venue-rules-card { margin: 0 1.25rem 0.75rem; } }
+    .venue-rules-card .rules-title { display: flex; align-items: center; gap: 0.4rem; font-size: 0.72rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: #92400e; }
+    .venue-rules-body { margin-top: 0.35rem; font-size: 0.8rem; line-height: 1.6; color: #78350f; white-space: pre-line; }
+    /* Showcase-only mode: promote showcase above fold */
+    .layout.showcase-only #booking-column { display: flex; flex-direction: column; }
+    .layout.showcase-only #venue-header { display: contents; }
+    .layout.showcase-only .venue-headline { order: 1; }
+    .layout.showcase-only #venue-showcase { order: 2; }
+    .layout.showcase-only #venue-about-card { order: 3; }
+    .layout.showcase-only .venue-rules-card { order: 4; }
+    .layout.showcase-only #booking-block { order: 5; }
+    .layout.showcase-only #venue-claim { order: 6; }
+    @media (max-width: 959px) {
+      .layout.showcase-only #showcase-column { display: contents; }
+      .layout.showcase-only #venue-showcase-mount { display: contents; }
+      .layout.showcase-only #booking-block,
+      .layout.showcase-only #side-cart { display: none !important; }
+    }
+    @media (min-width: 960px) {
+      .layout.showcase-only { display: flex; flex-direction: column; max-width: 860px; margin-inline: auto; }
+      .layout.showcase-only #booking-column,
+      .layout.showcase-only #showcase-column,
+      .layout.showcase-only #venue-header,
+      .layout.showcase-only #venue-showcase-mount { display: contents; }
+      .layout.showcase-only #side-cart { display: none !important; }
+      .layout.showcase-only #booking-block { display: none !important; }
+    }
   </style>
 </head>
 <body class="min-h-screen bg-slate-50 font-sans text-slate-900 antialiased">
@@ -97,15 +163,19 @@
   <main id="booking-main" class="mx-auto max-w-5xl px-4 pb-28 pt-6 lg:pb-16">
     <p id="wa-link-alert" class="mt-3 hidden rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900"></p>
 
-    <div class="layout mt-6 grid gap-6 lg:grid-cols-5">
-      <section class="overflow-visible rounded-2xl border border-slate-200 bg-white shadow-sm lg:col-span-3">
+    <div id="venue-layout" class="layout mt-6">
+      <section id="booking-column" class="overflow-visible rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div id="venue-header">
-          <div class="flex items-center gap-3 px-4 py-4 text-sm text-slate-400 sm:px-5">
-            <span class="h-4 w-4 animate-spin rounded-full border-2 border-slate-300 border-t-indigo-600"></span>
-            Loading venue…
+          <div class="venue-headline px-4 py-4 sm:px-5">
+            <div class="flex items-center gap-3 text-sm text-slate-400">
+              <span class="h-4 w-4 animate-spin rounded-full border-2 border-slate-300 border-t-indigo-600"></span>
+              Loading venue…
+            </div>
           </div>
         </div>
+        <div id="venue-rules-mount"></div>
 
+        <div id="booking-block">
         <div id="booking-blocked-banner" class="mx-4 mb-4 hidden rounded-xl border border-amber-300 bg-amber-50 p-4 sm:mx-5">
           <p class="text-xs font-semibold leading-snug text-amber-900">Online &amp; Pay-at-Venue bookings are not yet enabled for this venue. Please contact the venue on WhatsApp to book a slot.</p>
           <div id="booking-blocked-call"></div>
@@ -179,16 +249,20 @@
             <button id="court-add" type="button" disabled class="mt-4 w-full rounded-xl bg-emerald-600 px-4 py-3 text-sm font-bold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400">Add To Cart</button>
           </div>
         </div>
-      </section>
 
-      <aside class="lg:col-span-2">
-        <section class="hidden rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6 lg:sticky lg:top-20 lg:block">
+        <section id="side-cart" class="side-cart border-t border-slate-200 bg-white p-5 sm:p-6">
           <div class="flex items-center justify-between gap-3">
             <h2 class="text-lg font-bold">Cart</h2>
             <span id="cart-count-aside" class="grid h-6 min-w-6 place-items-center rounded-full bg-indigo-600 px-2 text-xs font-black text-white">0</span>
           </div>
           <div id="cart-empty-state" class="mt-6 flex flex-col items-center justify-center gap-3 py-10 text-center">
-            <span class="grid h-14 w-14 place-items-center rounded-full bg-slate-100 text-3xl">🛒</span>
+            <span class="grid h-14 w-14 place-items-center rounded-full bg-slate-100 text-slate-500" aria-hidden="true">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="h-7 w-7">
+                <circle cx="9" cy="20" r="1.5"></circle>
+                <circle cx="17" cy="20" r="1.5"></circle>
+                <path d="M3 4h2l2.2 10.2a1 1 0 0 0 1 .8h8.9a1 1 0 0 0 1-.7L20 8H7"></path>
+              </svg>
+            </span>
             <p class="text-sm font-semibold text-slate-500">Cart Is Empty</p>
           </div>
           <div id="cart-items-aside" class="mt-3 hidden space-y-2"></div>
@@ -214,8 +288,12 @@
           </div>
         </section>
 
-        <section id="receipt-card" class="mt-5 hidden rounded-2xl border border-emerald-200 bg-white p-5 shadow-sm sm:p-6"></section>
+        <section id="receipt-card" class="mt-5 hidden border-t border-emerald-200 bg-white p-5 sm:p-6"></section>
+        </div>
+      </section>
 
+      <aside id="showcase-column" class="min-w-0 space-y-4">
+        <div id="venue-showcase-mount" class="hidden overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"></div>
       </aside>
     </div>
   </main>
@@ -316,7 +394,7 @@
     <img id="photo-lightbox-img" src="" alt="Venue photo preview" class="rounded-xl shadow-2xl">
   </div>
 
-  <script src="/static/app.js?v=48"></script>
+  <script src="/static/app.js?v=49"></script>
   <script>
     (function () {
       var segments = location.pathname.split('/').filter(Boolean);
@@ -364,6 +442,9 @@
       var UPCOMING_PAGE_SIZE = 10;
 
       var venueHeader = document.getElementById('venue-header');
+      var venueLayout = document.getElementById('venue-layout');
+      var venueRulesMount = document.getElementById('venue-rules-mount');
+      var venueShowcaseMount = document.getElementById('venue-showcase-mount');
       var slotDate = document.getElementById('slot-date');
       var selectedDateBadge = document.getElementById('selected-date-badge');
       var quickDates = document.getElementById('quick-dates');
@@ -513,6 +594,18 @@
           '<a href="/" class="mt-4 inline-block rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700">Browse other venues</a>' +
           '</div>';
         slotEmptyState.classList.remove('hidden');
+      }
+
+      function syncVenueLayoutMode() {
+        if (!venueLayout) return;
+        var showcaseOnly = !!(venue && venueFacilities().length === 0);
+        venueLayout.classList.toggle('showcase-only', showcaseOnly);
+        var mobileBar = document.getElementById('mobile-selection-bar');
+        if (mobileBar) mobileBar.classList.toggle('hidden', showcaseOnly);
+        var cartBadge = document.getElementById('cart-badge');
+        if (cartBadge && showcaseOnly) cartBadge.classList.add('hidden');
+        var bookingBlock = document.getElementById('booking-block');
+        if (bookingBlock) bookingBlock.classList.toggle('hidden', showcaseOnly);
       }
 
       function renderCategoryTabs() {
@@ -966,7 +1059,8 @@
         var total = cartTotalPaise();
         cartBadgeCount.textContent = String(cartItems.length);
         cartBadgeTotal.textContent = total === 0 ? 'Free' : EZB.money(total);
-        cartBadge.classList.toggle('hidden', cartItems.length === 0);
+        var showcaseOnly = !!(venueLayout && venueLayout.classList.contains('showcase-only'));
+        cartBadge.classList.toggle('hidden', cartItems.length === 0 || showcaseOnly);
         var cartCountAside = document.getElementById('cart-count-aside');
         var mobileCartCount = document.getElementById('mobile-cart-count');
         var mobileCartTotal = document.getElementById('mobile-cart-total');
@@ -1359,9 +1453,23 @@
         }
         if (cartCheckout.dataset.submitting === '1') return;
         if (!EZB.session().token) {
-          // A WhatsApp token never replaces a real session here: if it was
-          // valid it was exchanged on page load. Fall back to normal sign-in
-          // instead of dead-ending a web cart on the expired-link card.
+          // WhatsApp link arrivals can confirm without OTP. If we don't have a
+          // session yet (e.g. exchange in-flight or storage blocked on mobile
+          // WebView), exchange the wa_token before asking to login.
+          if (waToken || waExchangePromise) {
+            var waReady = await ensureWhatsAppSession();
+            if (waReady || EZB.session().token) {
+              renderAuthNav();
+              renderCart();
+            }
+          }
+        }
+        if (!EZB.session().token) {
+          // Only ask for login when there is genuinely no valid wa_token/session.
+          if (waToken) {
+            EZB.toast('Please wait, verifying your WhatsApp link...', 'error');
+            return;
+          }
           EZB.openAuthModal({
             roleLocked: 'user',
             initialPhone: waPhone || whatsappPhone,
@@ -1609,30 +1717,18 @@
       }
 
       async function ensureWhatsAppSession() {
-        if (!waToken) return false;
+        if (EZB.session().token) return true;
         if (waExchangePromise) return waExchangePromise;
+        if (!waToken) return false;
         waExchangePromise = (async function () {
-          // Validate the signed link first. A failure only locks the page when
-          // the link is the sole way in; an existing signed-in session or a
-          // live web cart must never be hijacked by a stale WhatsApp link.
-          try {
-            await EZB.api('/auth/whatsapp-session/validate', {
-              method: 'POST',
-              auth: false,
-              authRedirect: false,
-              body: JSON.stringify({ wa_token: waToken }),
-            });
-          } catch (error) {
-            waToken = '';
-            waLinkPresent = false;
-            waMode = false;
-            renderAuthNav();
-            return !!EZB.session().token;
-          }
-          if (EZB.session().token) return true;
+          // Exchange the signed link for a normal session (also validates it).
+          // Do this before any cart-hold/checkout calls so mobile WebViews that
+          // block localStorage still get an in-memory token for this page.
           try {
             var result = await EZB.api('/auth/whatsapp-session', {
               method: 'POST',
+              auth: false,
+              authRedirect: false,
               body: JSON.stringify({ wa_token: waToken }),
             });
             // A manual sign-in that finished during the exchange wins.
@@ -1640,28 +1736,30 @@
               waLinkAlert.classList.add('hidden');
               return true;
             }
-            if (!result || !result.access_token) {
+            if (result && result.access_token) {
+              EZB.saveSession(result.access_token, result.role || 'user', waPhone || whatsappPhone);
+              currentTicket = null;
+              waLinkAlert.classList.add('hidden');
+              renderAuthNav();
+              EZB.toast('Verified via WhatsApp. No login needed.', 'success');
+              return true;
+            }
+          } catch (error) {
+            var detail = error && error.detail !== undefined && error.detail !== null ? error.detail : error.message;
+            var text = typeof detail === 'string' ? detail : (error.message || '');
+            // Only drop the token when the server explicitly rejected it.
+            if (error && (error.status === 401 || error.status === 410) && /(expired|invalid|whatsapp|wa_token)/i.test(text)) {
               waToken = '';
               waLinkPresent = false;
               waMode = false;
               renderAuthNav();
-              return false;
+              return !!EZB.session().token;
             }
-            // The customer JWT is cached here; EZB.api() attaches it to the
-            // cart and booking POSTs so Meta-verified arrivals skip OTP.
-            EZB.saveSession(result.access_token, result.role || 'user', waPhone);
-            currentTicket = null;
-            waLinkAlert.classList.add('hidden');
-            renderAuthNav();
-            EZB.toast('Verified via WhatsApp. No login needed.', 'success');
-            return true;
-          } catch (error) {
-            waToken = '';
-            waLinkPresent = false;
-            waMode = false;
-            renderAuthNav();
+            // Transient/network failure: keep waToken so Confirm can retry/fallback.
             return !!EZB.session().token;
           }
+          // No session returned (unexpected) - keep token for server-side fallback.
+          return !!EZB.session().token;
         })().finally(function () {
           waExchangePromise = null;
         });
@@ -1716,7 +1814,7 @@
         carouselIndex = ((index % venuePhotos.length) + venuePhotos.length) % venuePhotos.length;
         var track = document.getElementById('venue-carousel-track');
         if (track) track.style.transform = 'translateX(-' + (carouselIndex * 100) + '%)';
-        Array.prototype.forEach.call(venueHeader.querySelectorAll('.venue-carousel-dot'), function (dot, dotIndex) {
+        Array.prototype.forEach.call(document.querySelectorAll('.venue-carousel-dot'), function (dot, dotIndex) {
           dot.classList.toggle('active', dotIndex === carouselIndex);
         });
       }
@@ -1754,7 +1852,7 @@
         carouselPaused = false;
       }
 
-      venueHeader.addEventListener('click', function (event) {
+      function handleVenueMediaClick(event) {
         if (event.target.closest('[data-carousel-prev]')) { setCarouselIndex(carouselIndex - 1); return; }
         if (event.target.closest('[data-carousel-next]')) { setCarouselIndex(carouselIndex + 1); return; }
         var dot = event.target.closest('[data-carousel-dot]');
@@ -1763,7 +1861,9 @@
         if (!preview) return;
         var photoIndex = Number(preview.dataset.photoIndex);
         openPhotoLightbox(preview.dataset.photoPreview, isFinite(photoIndex) ? photoIndex : -1);
-      });
+      }
+      venueHeader.addEventListener('click', handleVenueMediaClick);
+      if (venueShowcaseMount) venueShowcaseMount.addEventListener('click', handleVenueMediaClick);
       document.getElementById('photo-lightbox-prev').addEventListener('click', function () {
         showLightboxPhoto(lightboxIndex - 1);
       });
@@ -1784,10 +1884,62 @@
         if (event.key === 'ArrowRight') showLightboxPhoto(lightboxIndex + 1);
       });
 
-      function renderVenueHeader() {
-        if (!venue) {
-          return;
+      function renderAboutHtml(text) {
+        var raw = String(text || '').trim();
+        if (!raw) return '';
+        var lines = raw.split(/\r?\n/);
+        // Avoid rendering the same "About the Venue" title twice when the
+        // description itself starts with that heading.
+        while (lines.length) {
+          var first = String(lines[0] || '').trim();
+          if (!first) { lines.shift(); continue; }
+          var normalized = first.toLowerCase().replace(/[:\s]+$/g, '').trim();
+          if (normalized === 'about the venue') { lines.shift(); continue; }
+          break;
         }
+        if (!lines.some(function (l) { return String(l || '').trim(); })) return '';
+        var htmlBlocks = [];
+        var listItems = [];
+        function flushList() {
+          if (!listItems.length) return;
+          htmlBlocks.push('<ul>' + listItems.map(function (item) { return '<li>' + item + '</li>'; }).join('') + '</ul>');
+          listItems = [];
+        }
+        lines.forEach(function (line) {
+          var trimmed = String(line || '').trim();
+          if (!trimmed) { flushList(); return; }
+          var bullet = trimmed.match(/^(?:[?\-\*]|\d+[.)])\s+(.*)$/);
+          if (bullet) { listItems.push(EZB.esc(bullet[1])); return; }
+          flushList();
+          var isHeading = /:$/.test(trimmed) || /^(things to know\b.*|amenities\b.*|rules\b.*|timings?\b.*|note\b.*)$/i.test(trimmed);
+          if (isHeading) htmlBlocks.push('<h4>' + EZB.esc(trimmed.replace(/:$/, '')) + '</h4>');
+          else htmlBlocks.push('<p>' + EZB.esc(trimmed) + '</p>');
+        });
+        flushList();
+        if (!htmlBlocks.length) return '';
+        var lineCount = lines.filter(function (l) { return String(l || '').trim(); }).length;
+        var long = lineCount > 5 || raw.length > 280;
+        var bodyClass = 'venue-about-body' + (long ? ' is-collapsed' : '');
+        return '<div id="venue-about-card" class="venue-about-card">' +
+          '<p class="about-title">About the Venue</p>' +
+          '<div id="venue-about-body" class="' + bodyClass + '">' + htmlBlocks.join('') + '</div>' +
+          (long ? '<button id="venue-about-toggle" type="button" class="venue-about-toggle" aria-expanded="false">Read more</button>' : '') +
+          '</div>';
+      }
+
+      function wireAboutToggle() {
+        var toggle = document.getElementById('venue-about-toggle');
+        var body = document.getElementById('venue-about-body');
+        if (!toggle || !body) return;
+        toggle.addEventListener('click', function () {
+          var collapsed = body.classList.toggle('is-collapsed');
+          toggle.textContent = collapsed ? 'Read more' : 'Show less';
+          toggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+        });
+      }
+
+      function renderVenueHeader() {
+        if (!venue) { return; }
         var mapUrl = venue.google_maps_url || (
           venue.latitude != null && venue.longitude != null
             ? 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(venue.latitude + ',' + venue.longitude)
@@ -1796,9 +1948,7 @@
         var mapLink = mapUrl
           ? '<a href="' + EZB.esc(mapUrl) + '" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-700 hover:bg-indigo-100">Map ↗</a>'
           : '';
-        var contactActions = mapLink
-          ? '<div class="mt-2 flex flex-wrap items-center gap-2">' + mapLink + '</div>'
-          : '';
+        var contactActions = mapLink ? '<div class="mt-2 flex flex-wrap items-center gap-2">' + mapLink + '</div>' : '';
         var codePill = venue.venue_code
           ? '<span class="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-500">' + EZB.esc(venue.venue_code) + '</span>'
           : '';
@@ -1806,12 +1956,13 @@
           ? '<span class="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">✓ Verified Venue</span>'
           : '<span class="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-500">Pay at Venue Only</span>';
         var claimLink = venue.whatsapp_deep_link || ('https://wa.me/?text=' + encodeURIComponent('I want to claim or report venue ' + venue.name + ' (' + venue.venue_code + ')'));
-        var claimFooter = '<div class="px-4 pb-4 sm:px-5"><a href="' + EZB.esc(claimLink) + '" target="_blank" rel="noopener noreferrer" class="text-[11px] font-semibold text-slate-400 underline decoration-slate-300 hover:text-slate-600">Own this venue? Claim or report listing</a></div>';
+        var claimFooter = '<div id="venue-claim" class="px-4 pb-4 sm:px-5"><a href="' + EZB.esc(claimLink) + '" target="_blank" rel="noopener noreferrer" class="text-[11px] font-semibold text-slate-400 underline decoration-slate-300 hover:text-slate-600">Own this venue? Claim or report listing</a></div>';
+
         var photos = (Array.isArray(venue.photos_json) ? venue.photos_json : []).filter(function (url) { return !!url; });
         venuePhotos = photos;
         carouselIndex = 0;
         var photoCarousel = photos.length
-          ? '<div class="px-4 sm:px-5"><div id="venue-carousel" class="relative mt-4 h-44 w-full overflow-hidden rounded-xl border border-slate-200 bg-slate-100 shadow-sm sm:h-52">' +
+          ? '<div id="venue-showcase" class="px-4 sm:px-5"><div id="venue-carousel" class="relative mt-4 h-44 w-full overflow-hidden rounded-xl border border-slate-200 bg-slate-100 shadow-sm sm:h-52 lg:h-72">' +
             '<div id="venue-carousel-track" class="venue-carousel-track">' + photos.map(function (url, index) {
               return '<button type="button" data-photo-preview="' + EZB.esc(url) + '" data-photo-index="' + index + '" title="View full size" aria-label="View full size" class="venue-photo-card">' +
                 '<img src="' + EZB.esc(url) + '" alt="' + EZB.esc(venue.name) + ' photo" loading="lazy" class="h-full w-full object-cover">' +
@@ -1826,33 +1977,41 @@
                 '<span class="pointer-events-none absolute right-2.5 top-2.5 z-10 rounded-full bg-slate-950/55 px-2 py-0.5 text-[10px] font-bold text-white">' + photos.length + ' photos</span>'
               : '') +
             '</div></div>'
-          : '';
-        var aboutText = String(venue.about_text || '').trim();
-        var about = aboutText
-          ? '<p class="mt-2 text-sm leading-relaxed text-slate-600">' + EZB.esc(aboutText).replace(/\n/g, '<br>') + '</p>'
-          : '';
-        var rules = venue.house_rules
-          ? '<div class="mx-4 mt-4 rounded-xl bg-amber-50 p-3 text-xs text-amber-900 sm:mx-5"><p class="font-bold uppercase tracking-wide">House Rules</p><p class="mt-1">' + EZB.esc(venue.house_rules).replace(/\n/g, '<br>') + '</p></div>'
-          : '';
+          : '<div id="venue-showcase" class="hidden"></div>';
+
+        var aboutCard = renderAboutHtml(venue.about_text);
+        var rulesText = String(venue.house_rules || '').trim();
+        var rulesCard = rulesText
+          ? '<div id="venue-rules-card" class="venue-rules-card">' +
+              '<p class="rules-title"><span aria-hidden="true">&#9888;</span> House Rules</p>' +
+              '<p class="venue-rules-body">' + EZB.esc(rulesText) + '</p>' +
+            '</div>'
+          : '<div id="venue-rules-card" class="venue-rules-card hidden" aria-hidden="true"></div>';
+
         venueHeader.innerHTML = [
-          '<div class="px-4 pt-4 sm:px-5 sm:pt-5">',
+          '<div class="venue-headline px-4 pt-4 sm:px-5 sm:pt-5">',
           '  <div class="flex items-start justify-between gap-3">',
           '    <div class="min-w-0">',
           '      <div class="flex flex-wrap items-center gap-2">',
-          '        <h1 class="text-xl font-bold tracking-tight text-slate-900">' + EZB.esc(venue.name) + '</h1>',
+          '        <h1 class="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">' + EZB.esc(venue.name) + '</h1>',
           verifiedPill,
           codePill,
           '      </div>',
-          '      <p class="mt-1 text-sm text-slate-500">📍 ' + EZB.esc(venue.address) + ', ' + EZB.esc(venue.city) + '</p>',
+          '      <p class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-slate-500">',
+          '        <span>&#128205; ' + EZB.esc(venue.address) + ', ' + EZB.esc(venue.city) + '</span>',
+          '      </p>',
           contactActions,
-          about,
           '    </div>',
           '  </div>',
           '</div>',
-          photoCarousel,
-          rules,
-          claimFooter,
         ].join('');
+
+        if (venueRulesMount) venueRulesMount.innerHTML = rulesCard;
+        if (venueShowcaseMount) {
+          venueShowcaseMount.innerHTML = photoCarousel + aboutCard + claimFooter;
+          venueShowcaseMount.classList.toggle('hidden', !photos.length && !aboutCard);
+        }
+        wireAboutToggle();
         startVenueCarousel();
         var carousel = document.getElementById('venue-carousel');
         if (carousel) {
@@ -2293,6 +2452,7 @@
             // A preselected unit with no upcoming slots must never stay scoped.
             facilityFilterId = '';
           }
+          syncVenueLayoutMode();
           renderCategoryTabs();
           if (!facilities.length) {
             renderVenueEmptyState();
@@ -2314,7 +2474,7 @@
           if (cartItems.length) resumeSelection();
           await restorePendingBooking();
         } catch (error) {
-          venueHeader.innerHTML = '<h1 class="text-xl font-bold">Venue not found</h1><p class="mt-2 text-sm text-slate-500">' + EZB.esc(error.message) + '</p>';
+          venueHeader.innerHTML = '<div class="venue-headline px-4 pt-4 sm:px-5 sm:pt-5"><h1 class="text-xl font-bold">Venue not found</h1><p class="mt-2 text-sm text-slate-500">' + EZB.esc(error.message) + '</p></div>';
         }
       }
 
@@ -3598,8 +3758,8 @@
         if (!step) return false;
         var next = bookingDurationMinutes + step;
         if (next > 1440) return false;
-        var group = timeGroups.find(function (item) { return item.key === openTimeSlot; });
-        if (group) return groupHasDuration(group, next);
+        // Enable + whenever any available unit/slot supports the next duration;
+        // stepDuration() will move to a supporting time group if needed.
         return timeGroups.some(function (item) { return groupHasDuration(item, next); });
       }
 
@@ -3642,15 +3802,19 @@
         var min = minimumDurationMinutes();
         var step = durationStepMinutes();
         if (durationMinus) {
+          durationMinus.textContent = '−';
           durationMinus.disabled = !step || bookingDurationMinutes - step < min;
           durationMinus.setAttribute('aria-label', 'Decrease duration to ' + durationLabelText(Math.max(min, bookingDurationMinutes - step)));
         }
         if (durationPlus) {
+          // Keep the + glyph visible at all times; dim (never blank) when maxed.
+          durationPlus.textContent = '+';
+          durationPlus.classList.remove('hidden');
           var allowExtend = extensionAllowedForActive();
           var canExtend = allowExtend && canExtendDuration();
-          durationPlus.classList.toggle('hidden', !canExtend);
           durationPlus.disabled = !canExtend;
-          durationPlus.title = !allowExtend ? 'Extension not allowed for this unit' : (canExtend ? '' : 'No contiguous open slots');
+          durationPlus.classList.toggle('opacity-50', !canExtend);
+          durationPlus.title = !allowExtend ? 'Extension not allowed for this unit' : (canExtend ? '' : 'Maximum duration reached');
           durationPlus.setAttribute('aria-label', 'Increase duration to ' + durationLabelText(bookingDurationMinutes + step));
         }
       }
@@ -4077,12 +4241,11 @@
       renderCart();
       (async function boot() {
         if (waToken) {
-          // WhatsApp arrivals are verified by Meta: validate/exchange first,
-          // with no OTP screen and no DPDP checkbox in the way. A stale link
-          // only shows the expired card when there is no session and no saved
-          // cart to finish; otherwise the normal booking flow stays usable.
+          // WhatsApp arrivals are verified by Meta: exchange first (no OTP/DPDP).
+          // Show expired card only when the link was explicitly rejected/cleared.
+          // On transient failures keep the page usable; Confirm will retry exchange.
           var waReady = await ensureWhatsAppSession();
-          if (!waReady && !EZB.session().token && !storedCartHasItems()) {
+          if (!waReady && !EZB.session().token && !waToken && !storedCartHasItems()) {
             showWhatsAppLinkExpired();
             return;
           }

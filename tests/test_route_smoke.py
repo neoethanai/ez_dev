@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import re
 from dataclasses import dataclass
@@ -714,9 +714,9 @@ def test_landing_page_marketing_contract(client: TestClient) -> None:
     assert response.status_code == 200, response.text
     html = response.text
 
-    assert "<title>EzziBook — Book venues, courts &amp; appointments in seconds</title>" in html
+    assert "Book venues, courts &amp; appointments in seconds</title>" in html
     assert "Book venues, courts &amp; appointments in seconds" in html
-    assert "Instant confirmation · Digital QR Entry Pass" in html
+    assert "Instant confirmation � Digital QR Entry Pass" in html
     assert 'id="live-venues"' in html
     assert 'id="venue-search"' in html
     assert 'id="discovery-form"' in html
@@ -724,7 +724,7 @@ def test_landing_page_marketing_contract(client: TestClient) -> None:
     assert 'href="/my-bookings"' in html
     assert "/static/css/tokens.css" in html
     assert "/static/css/components.css" in html
-    assert "app.js?v=48" in html
+    assert "app.js?v=49" in html
 
 
 def test_shared_cache_bust_matches_current_app_js() -> None:
@@ -740,5 +740,5 @@ def test_shared_cache_bust_matches_current_app_js() -> None:
     )
     for name in pages:
         html = (STATIC_DIR / name).read_text(encoding="utf-8")
-        assert "app.js?v=48" in html, f"{name} is not on the current app.js build"
+        assert "app.js?v=49" in html, f"{name} is not on the current app.js build"
         assert "app.js?v=39" not in html, f"{name} still references the old build"

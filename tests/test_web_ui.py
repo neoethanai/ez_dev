@@ -87,6 +87,27 @@ def test_booking_page_uses_duration_stepper_and_court_dropdown(client: TestClien
     assert "No slots available for your time" in page
 
 
+def test_booking_page_whatsapp_token_flow_and_ui_fixes(client: TestClient) -> None:
+    page = client.get("/book/TEST01").text
+
+    # wa_token confirm should not force-login when a WhatsApp token is present;
+    # it must attempt exchange/await and only open login when no token+no session.
+    assert "ensureWhatsAppSession()" in page
+    assert "if (waToken || waExchangePromise)" in page
+    assert "if (!EZB.session().token)" in page
+    assert "if (waToken) {" in page
+    assert "wa_token: waToken || undefined" in page
+    assert "verifying your WhatsApp link" in page.lower()
+
+    # corrupted cart icon replaced with reliable SVG (no ?? placeholder)
+    assert "Cart Is Empty" in page
+    assert ">??<" not in page
+    assert '<circle cx="9" cy="20" r="1.5"></circle>' in page
+
+    # About card dedupes a leading "About the Venue" line from description
+    assert "normalized === 'about the venue'" in page
+
+
 def test_venues_mine_requires_owner_and_returns_owned_venues(client: TestClient) -> None:
     token = _register(client, "+917777770001", "owner")
     venue = _create_active_venue(client, token, "UI Owner Venue")

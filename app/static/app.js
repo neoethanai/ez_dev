@@ -10,34 +10,60 @@
   var PHONE_KEY = 'ezzibook_phone';
   var NAME_KEY = 'ezzibook_full_name';
 
+  var memorySession = { token: '', role: '', phone: '', full_name: '' };
+
+  function storageGet(key) {
+    try {
+      var value = localStorage.getItem(key);
+      if (value !== null && value !== undefined) return value;
+    } catch (error) {
+      /* WhatsApp/mobile WebViews may block storage; fall back to memory. */
+    }
+    return memorySession[key] || '';
+  }
+
+  function storageSet(key, value) {
+    memorySession[key] = value || '';
+    try {
+      localStorage.setItem(key, value || '');
+    } catch (error) {
+      /* Keep the in-memory session so the flow still works on this page. */
+    }
+  }
+
+  function storageRemove(key) {
+    memorySession[key] = '';
+    try {
+      localStorage.removeItem(key);
+      sessionStorage.removeItem(key);
+    } catch (error) {
+      /* Ignore storage cleanup failures. */
+    }
+  }
+
   function getToken() {
-    return localStorage.getItem(TOKEN_KEY);
+    return storageGet(TOKEN_KEY);
   }
 
   function session() {
     return {
       token: getToken(),
-      role: localStorage.getItem(ROLE_KEY),
-      phone: localStorage.getItem(PHONE_KEY),
-      full_name: localStorage.getItem(NAME_KEY),
+      role: storageGet(ROLE_KEY),
+      phone: storageGet(PHONE_KEY),
+      full_name: storageGet(NAME_KEY),
     };
   }
 
   function saveSession(token, role, phone, fullName) {
-    localStorage.setItem(TOKEN_KEY, token);
-    localStorage.setItem(ROLE_KEY, role || '');
-    localStorage.setItem(PHONE_KEY, phone || '');
-    localStorage.setItem(NAME_KEY, fullName || '');
+    storageSet(TOKEN_KEY, token || '');
+    storageSet(ROLE_KEY, role || '');
+    storageSet(PHONE_KEY, phone || '');
+    storageSet(NAME_KEY, fullName || '');
   }
 
   function clearSession() {
     [TOKEN_KEY, ROLE_KEY, PHONE_KEY, NAME_KEY].forEach(function (key) {
-      try {
-        localStorage.removeItem(key);
-        sessionStorage.removeItem(key);
-      } catch (error) {
-        // Storage may be disabled; no session keys can survive in that case.
-      }
+      storageRemove(key);
     });
   }
 
@@ -49,13 +75,9 @@
   function portalAuthIsValid(pathname) {
     var allowedRoles = PROTECTED_PORTALS[pathname];
     if (!allowedRoles) return true;
-    try {
-      var token = localStorage.getItem(TOKEN_KEY);
-      var role = localStorage.getItem(ROLE_KEY);
-      return Boolean(token) && allowedRoles.indexOf(role) !== -1;
-    } catch (error) {
-      return false;
-    }
+    var token = storageGet(TOKEN_KEY);
+    var role = storageGet(ROLE_KEY);
+    return Boolean(token) && allowedRoles.indexOf(role) !== -1;
   }
 
   /* pageshow fires on normal loads and on bfcache restores (event.persisted),
@@ -106,9 +128,9 @@
       var me = await api('/auth/me');
       if (me) {
         var cached = session();
-        localStorage.setItem(PHONE_KEY, me.phone || cached.phone || '');
-        localStorage.setItem(ROLE_KEY, me.role || cached.role || '');
-        localStorage.setItem(NAME_KEY, me.full_name || cached.full_name || '');
+        storageSet(PHONE_KEY, me.phone || cached.phone || '');
+        storageSet(ROLE_KEY, me.role || cached.role || '');
+        storageSet(NAME_KEY, me.full_name || cached.full_name || '');
         renderIdentityPill();
       }
     } catch (error) {
