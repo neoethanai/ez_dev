@@ -57,6 +57,98 @@ Build strictly one milestone at a time. Keep responses brief. After writing code
 - Platform UPI: `PlatformPricingPlan.platform_upi_id` overrides `PLATFORM_UPI_ID` only when non-empty; `/api/v1/public/pricing` and quota order expose the effective VPA. `/admin` renders an editable VPA plus live QR preview, and the owner quota modal shows the same QR with `Copy UPI ID` — never an owner UPI for platform fees.
 - Admin layout: use collapsible `<details>` sections with live counts — `Owners & Venues` (open), `Platform Pricing & EzziBook UPI QR`, `Owner Support Issues` (open-count badge), `GST Invoices & GSTR-1 Export`, `Venue Refund Disputes (Oversight)`.
 
+## End-to-End Lifecycle & Product Flows
+
+### Lifecycle Overview
+```
+Owner signup + create venue (is_verified=False, frozen from public bookings)
+  -> accept pricing (autopay_enabled=True by default)
+  -> pay upfront via Cashfree ON_DEMAND subscription (UPI AutoPay / Card e-Mandate / eNACH)
+  -> PaymentTransaction status=paid_pending_qc + GST invoice issued
+     (subscription_ends_at stays NULL during 24-48h QC window; SA gets dev-guarded WhatsApp alert)
+  -> SA clicks Verify / Unlock in /admin (POST /admin/venues/{venue_id}/verify)
+  -> Venue.is_verified=True + owner.subscription_ends_at = now + subscription_period_days
+  -> Public bookings open on /book/{code} (Web + WhatsApp)
+
+Renewal cycle:
+  T-7d / T-24h AutoPay pre-debit notice (subscription_autopay_predebit_notice, exact ₹ amount)
+  -> at expiry: process_subscription_autopay_renewals debits active mandates
+  -> success: extend period + GST invoice + clear reminder/grace fields
+  -> failure: retry every autopay_retry_interval_hours during autopay_grace_days,
+     manual Pay Now fallback + WhatsApp failure notice
+  -> grace lapses: venues auto-frozen (is_paid_active=False), mandate cancelled
+```
+
+### 1. Owner Onboarding & Deferred Subscription Start
+- Owner signs up, creates a venue (`is_verified=False`, frozen from public bookings), and accepts the live plan price via `POST /api/v1/owner/subscription/consent` (records `accepted_pricing_plan_id`; `autopay_enabled` defaults to `True`).
+- Owner pays upfront through Cashfree `ON_DEMAND` subscription (UPI AutoPay, Card e-Mandate or eNACH). Verification is `POST /api/v1/owner/subscription/verify`.
+- If the owner has **no verified venue yet**, payment is saved as `paid_pending_qc` and `owner.subscription_ends_at` stays `NULL` during the 24–48 hr QC window (the ₹ amount is `owner_monthly_amount_paise`; a GST invoice is issued immediately).
+- A dev-guarded WhatsApp alert is sent to SA (`ADMIN_PHONE`/`WHATSAPP_BUSINESS_NUMBER`) in prod only; local/sandbox logs `DRY-RUN SA alert`.
+- SA reviews in `/admin` and clicks **Verify / Unlock** → `POST /admin/venues/{venue_id}/verify`: `Venue.is_verified=True`, all `paid_pending_qc` payments for that owner become `paid`, `subscription_ends_at = now + subscription_period_days`, reminder fields reset, `autopay_enabled=True`.
+- If the owner already has a verified venue, renewal verification marks the payment `paid` and extends `subscription_ends_at` immediately (base = max(now, current end)).
+- Unverify/freeze: `POST /admin/venues/{venue_id}/unverify` sets `is_verified=False` (online payments blocked; audit-logged).
+
+### 2. Automated AutoPay Renewals, Pre-Debit Alerts & Grace Window
+- AutoPay is **default-ON**; owners can opt out anytime via the toggle in `owner.html` (`POST /api/v1/owner/subscription/consent` with `autopay_enabled=false` sets `autopay_enabled=False` and marks `cashfree_mandate_status="cancelled"`). `initiate_subscription_payment` re-enables AutoPay.
+- Pre-debit / renewal reminders are driven by SA settings: AutoPay owners get a heads-up at T-7d and pre-debit notice at T-24h using WhatsApp utility template `subscription_autopay_predebit_notice` (`autopay_reminder_days` default `7,1`) with the exact ₹ amount; manual-pay owners use `subscription_renewal_reminder` (`manual_reminder_days` default `10,3,1`) with Pay Now link. Each stage fires at most once per billing cycle.
+- Background sweep `process_subscription_autopay_renewals` charges active Cashfree mandates (`cashfree_mandate_status="ACTIVE"` + `cashfree_subscription_id`) at `subscription_ends_at` expiry, skipping `Dev/Test`/pytest or `gateway_env != "prod"` (DRY-RUN log).
+- On low-balance/mandate failure: opens `autopay_grace_ends_at = expiry + autopay_grace_days`, retries every `autopay_retry_interval_hours` (max one attempt per interval), sends WhatsApp failure notice with manual Pay Now link (`/owner?tab=billing&pay=1`).
+- Manual fallback: `POST /api/v1/owner/subscription/pay` (allowed only inside `early_renewal_window_days` or when expired/pending) + `/verify`; failures persisted with reason and shown in `/api/v1/owner/invoices`.
+- After grace expires unpaid: all owner venues set `is_paid_active=False` and mandate marked `cancelled` (auto-freeze).
+
+### 3. Public Customer Booking & Unverified Venue Gate
+- Unverified venues (`is_verified=False`) show `Verification Pending` + `"Bookings Opening Soon"` banner on `/book/{code}` and block **all** public bookings: online checkout, manual UPI and `Pay at Venue`. `public_payment_options` returns no Razorpay/UPI keys and `allow_pay_at_venue=False`; cart holds/booking creation/switch-to-pay-at-venue must reject unverified venues (`Venue is pending verification`).
+- Verified venues (`is_verified=True`, `is_paid_active=True`) support:
+  - Multi-court cart holds (`POST /api/v1/public/bookings/cart`) held for `cart_hold_minutes` (venue override `override_cart_hold_minutes` wins).
+  - Online checkout with hold `checkout_hold_minutes` (venue override `override_checkout_hold_minutes`), Razorpay per-venue keys or admin-enabled manual UPI (`allow_manual_upi`).
+  - `Pay at Venue` (subject to `pay_at_venue_no_show_limit`; venue override `override_no_show_limit`; customer above limit must prepay online).
+  - Free-booking anti-hoarding limits (`max_free_bookings_per_day`, one active free booking per phone/unit/date).
+  - WhatsApp bot deep links (`/book/{slug}?category=...&wa_token=...`) and single-use booking tokens / reusable 30-day pass tokens.
+- Expired holds are released by `release_expired_reservations` using SA `cart_hold_minutes` / `checkout_hold_minutes` defaults.
+- `Pay at Venue` availability is also reflected per venue/facility payment mode (`ONLINE_ONLY` / `PAY_AT_VENUE` / `BOTH`); an unverified venue can never accept a booking.
+
+### 4. Super Admin (SA) Control Plane & Governance (`/admin`)
+Only users with `role="admin"` (seeded from `ADMIN_PHONE` via `seed_admin_user`) can access SA APIs; all others get 403.
+
+**Owners & Venues**
+- KPI strip from `GET /admin/overview`: total venues, today's bookings (IST), open refund disputes, monthly SaaS MRR (paise) (`monthly_saas_mrr_paise`).
+- Zero-horizontal-scroll table grouped by owner with venues, status badges, venue details (About, Google Maps, GSTIN, payout readiness).
+- Actions: SA verify (`POST /admin/venues/{venue_id}/verify`) / unverify (`POST /admin/venues/{venue_id}/unverify`), owner/venue/facility suspend/restore (`PATCH /admin/owners/{id}/status`, `/admin/venues/{id}/status`, `/admin/facilities/{id}/status`), toggle manual UPI (`POST /admin/venues/{id}/manual-upi`), set owner venue cap (`PATCH /api/v1/admin/owners/{id}/max-venues`, never below current venue count).
+- `Verify / Unlock` confirms identity and activates deferred subscription; `Charge Usage (AutoPay)` triggers manual/on-demand charge handling for verified AutoPay owners.
+- Per-venue `Venue Rules` overrides (`GET/PATCH /api/v1/admin/venues/{venue_id}/policy-overrides`) use nullable `override_*` columns (`override_cart_hold_minutes`, `override_checkout_hold_minutes`, `override_no_show_limit`, `override_auto_unverify_threshold`, `override_auto_unverify_window_days`); `null` resets to global platform default; response returns resolved effective values.
+
+**Platform Rules & Thresholds** (`GET/PATCH /api/v1/admin/policy-settings`, stored in `platform_settings` key-value table, clamped on read & write):
+
+| Setting key | Default | Bounds | Plain-English meaning |
+|---|---|---|---|
+| `subscription_period_days` | 30 | 7–90 | Days added to owner's paid cycle on each successful payment/unlock. |
+| `early_renewal_window_days` | 10 | 1–28 | How many days before expiry manual "Pay Now" reopens. |
+| `autopay_grace_days` | 3 | 0–14 | Days after expiry before an unpaid AutoPay failure auto-freezes venues. |
+| `autopay_retry_interval_hours` | 24 | 1–72 | Minimum hours between AutoPay debit retries during grace. |
+| `autopay_reminder_days` | `7,1` | CSV ints 0–30 | Days-before-expiry pre-debit reminder milestones for AutoPay owners (T-7d, T-24h). |
+| `manual_reminder_days` | `10,3,1` | CSV ints 0–30 | Days-before-expiry reminder milestones for manual-pay owners. |
+| `cart_hold_minutes` | 5 | 1–60 | Minutes multi-court cart holds reserve slots before auto-release. |
+| `checkout_hold_minutes` | 10 | 1–60 | Minutes an online checkout payment hold reserves slots. |
+| `pay_at_venue_no_show_limit` | 2 | 1–20 | No-show count at/above which a customer must prepay online. |
+| `owner_auto_unverify_threshold` | 2 | 1–20 | Owner no-show events within the window before auto-unverify action. |
+| `owner_auto_unverify_window_days` | 7 | 1–90 | Rolling window (days) for owner auto-unverify threshold. |
+| `default_owner_max_venues` | 3 | 1–100 | Default venue cap for owners without an explicit `max_venues`. |
+
+**Platform Payment Gateway** (`GET/PATCH /api/v1/admin/payment-settings`)
+- Fields: `cashfree_app_id`, `cashfree_secret_key`, `razorpay_platform_key_id`, `razorpay_platform_key_secret`, `gateway_env` (`sandbox` | `prod`), `platform_autopay_enabled`.
+- Secrets are returned masked (`********`); submitting blank or masked values keeps stored secrets unchanged.
+- `Sandbox`/`Prod` environment switch (`gateway_env`) gates live Cashfree API calls; `platform_autopay_enabled=false` pauses the AutoPay renewal sweep. `autopay_grace_days` is edited under Platform Rules.
+- Other related settings: `reminder_lead_minutes` (default 180) / `reminder_template_name` (`booking_reminder_3h`) via `GET/PATCH /api/v1/admin/settings`; pricing plans via `GET/POST /admin/pricing` (aliases `/api/v1/admin/pricing`); GST/pricing plan fields (supplier identity, SAC, rates, prefix, `platform_upi_id`) only via `/admin` pricing.
+
+**Audit Logs & 1-Click Rollback**
+- Every SA mutation records `AdminAuditLog` with `admin_id`, `target_type`, `target_id`, `action`, `reason`, `before_state` JSON, `after_state` JSON.
+- `/admin` shows recent actions with a `Before -> After` JSON diff viewer and revert button.
+- `POST /api/v1/admin/audit-logs/{log_id}/revert` re-applies `before_state` and writes a new `revert` audit entry. Revertible pairs: `(platform, policy_settings)`, `(venue, policy_overrides)`, `(venue, verify|unverify)`, `(owner, suspend|restore)`, `(venue, suspend|restore)`, `(facility, suspend|restore)`. Non-revertible or missing snapshots return 400.
+
+**Compliance Footer**
+- Public site footer discloses sole proprietorship: `Parag Manubhai Khatri`, operating as `EzziBook`.
+- `index.html` includes a `Refund & Cancellation` modal linked from the footer; `/terms` carries owner merchant and customer cancellation terms.
+
 ## Mandatory Browser & Lifecycle QA Rule
 - Every UI change must be verified in a **real headless Chromium browser** at both **Desktop (`1280x800`)** and **Mobile (`375x812`)** viewports, and must pass `tests/test_browser_e2e.py` before the work is considered complete.
 - Setup (one-time): `.\.venv\Scripts\python.exe -m pip install playwright` and `.\.venv\Scripts\python.exe -m playwright install chromium`.

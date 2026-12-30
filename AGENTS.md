@@ -39,5 +39,28 @@
 - Owner/staff screens: check-in by booking code, today/upcoming list, quick block/unblock. Keep the same tokens.
 - Redesign rule: restyle only; do not change DOM IDs, data-attributes, event handlers or API calls.
 
+## Repo & Deployment Architecture
+- **Local dev:** Windows checkout `dev_eb`, run with `.\.venv\Scripts\python.exe`, `.env`-driven (`pydantic-settings`), SQLite/Postgres-safe, `APP_ENV=dev` (all gateway/WhatsApp side effects are DRY-RUN logs).
+- **Production:** DigitalOcean droplet `139.59.86.164`, repo path `/opt/ezzibook`, checkout `ezzibook_prod`, systemd unit `ezzibook.service`, HTTPS via Caddy at `https://ezzibook.in` (also `PUBLIC_BASE_URL`).
+- Never reuse local paths or credentials in prod; never expose secrets from `.env` or `/admin` APIs (payment secrets are masked as `********`).
+
+## Database Migration Rule
+- Every schema change (new column/table/index) MUST be idempotent and non-destructive inside `app/core/database.py` → `ensure_schema()`, using `ADD COLUMN IF NOT EXISTS` / `CREATE ... IF NOT EXISTS`.
+- NEVER drop, rename or truncate columns/tables in `ensure_schema()`; production may restart at any time and must never break or lose live data.
+- New code must remain safe on rows created before the column existed (nullable columns, Python-side defaults).
+
+## Strict Safety Invariants
+1. **Never bypass `Venue.is_verified` checks.** Public booking paths (`hold_cart_slots`, `create_cart_booking`, `public_payment_options`, `switch_to_pay_at_venue`, `create_booking`) and venue listing/gates must keep honouring `is_verified`; unverified venues are frozen from public bookings (online, manual UPI, Pay at Venue) and show "Verification Pending / Bookings Opening Soon".
+2. **Never remove dry-run guards.** Keep `APP_ENV` / `gateway_env` / `WHATSAPP_ACCESS_TOKEN` checks in local/sandbox/test mode so no live Cashfree AutoPay debit, outbound WhatsApp send, or production alert is triggered outside `prod`/`production` (e.g. `_renewal_offline()`, `_notify_sa_subscription_payment`, `_send_autopay_failed_notice`, `send_whatsapp_*`).
+3. **Always audit Super Admin mutations.** Any new SA write endpoint must capture `before_state` and `after_state` JSON snapshots in `AdminAuditLog` (via `_record_admin_action`), and register revert support/handling when reversible.
+4. Admin endpoints must call `_require_admin`; owner endpoints must enforce ownership/role; routers stay thin (no DB queries/business logic).
+
+## Verification Command (Required before every push)
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q tests/test_route_smoke.py tests/test_gst_invoices.py tests/test_whatsapp_and_reminders.py
+```
+- Full suite before milestones: `.\.venv\Scripts\python.exe -m pytest -q`.
+- `tests/test_browser_e2e.py` runs ONLY when explicitly requested at milestone completion.
+
 ## Feature Specs
-Detailed rules live in `docs/DOMAIN_SPECS.md` (WhatsApp, Billing/GST, Refunds, Admin, etc.).
+Detailed lifecycle, business rules, SA control plane, pricing, WhatsApp, Billing/GST, Refunds and Admin specs live in `docs/DOMAIN_SPECS.md`.
