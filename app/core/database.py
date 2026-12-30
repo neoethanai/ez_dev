@@ -73,6 +73,7 @@ def ensure_schema(bind: Engine) -> None:
     _ensure_booking_refund_columns(bind)
     _ensure_booking_followup_column(bind)
     _ensure_booking_reminder_column(bind)
+    _ensure_venue_rule_overrides(bind)
     _ensure_platform_settings(bind)
     _ensure_unique_phone_index(bind, inspector)
     _ensure_active_booking_slot_index(bind)
@@ -224,11 +225,15 @@ def _ensure_subscription_columns(bind: Engine) -> None:
     statements: tuple[str, ...] = (
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS subscription_ends_at TIMESTAMPTZ",
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS accepted_pricing_plan_id INTEGER",
-        "ALTER TABLE users ADD COLUMN IF NOT EXISTS autopay_enabled BOOLEAN DEFAULT FALSE",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS autopay_enabled BOOLEAN DEFAULT TRUE",
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS last_reminder_stage VARCHAR(8)",
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS last_reminder_sent_at TIMESTAMPTZ",
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS last_reminder_period_end TIMESTAMPTZ",
-        "UPDATE users SET autopay_enabled = FALSE WHERE autopay_enabled IS NULL",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS cashfree_subscription_id VARCHAR(64)",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS cashfree_mandate_status VARCHAR(20)",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS last_autopay_debit_at TIMESTAMPTZ",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS autopay_grace_ends_at TIMESTAMPTZ",
+        "UPDATE users SET autopay_enabled = TRUE WHERE autopay_enabled IS NULL",
         "ALTER TABLE payment_transactions ADD COLUMN IF NOT EXISTS plan_id INTEGER",
         "ALTER TABLE payment_transactions ADD COLUMN IF NOT EXISTS failure_reason VARCHAR(300)",
     )
@@ -331,6 +336,24 @@ def _ensure_booking_reminder_column(bind: Engine) -> None:
         connection.execute(
             text("ALTER TABLE bookings ADD COLUMN IF NOT EXISTS reminder_sent_at TIMESTAMPTZ")
         )
+
+
+def _ensure_venue_rule_overrides(bind: Engine) -> None:
+    """Add nullable per-venue booking/trust override columns non-destructively.
+
+    ``NULL`` means "inherit the platform default", so no existing venue row is
+    ever rewritten and older databases keep their current behaviour.
+    """
+    statements: tuple[str, ...] = (
+        "ALTER TABLE venues ADD COLUMN IF NOT EXISTS override_cart_hold_minutes INTEGER",
+        "ALTER TABLE venues ADD COLUMN IF NOT EXISTS override_checkout_hold_minutes INTEGER",
+        "ALTER TABLE venues ADD COLUMN IF NOT EXISTS override_no_show_limit INTEGER",
+        "ALTER TABLE venues ADD COLUMN IF NOT EXISTS override_auto_unverify_threshold INTEGER",
+        "ALTER TABLE venues ADD COLUMN IF NOT EXISTS override_auto_unverify_window_days INTEGER",
+    )
+    with bind.begin() as connection:
+        for statement in statements:
+            connection.execute(text(statement))
 
 
 def _ensure_platform_settings(bind: Engine) -> None:

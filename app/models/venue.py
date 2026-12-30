@@ -106,6 +106,13 @@ class Venue(Base):
     )
     # JSON-encoded overrides for the four follow-up message templates. NULL means defaults.
     followup_templates_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Per-venue booking/trust threshold overrides. NULL inherits the platform
+    # default stored in ``platform_settings`` (see booking_service resolvers).
+    override_cart_hold_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    override_checkout_hold_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    override_no_show_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    override_auto_unverify_threshold: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    override_auto_unverify_window_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
     @property
@@ -320,4 +327,6 @@ class AdminAuditLog(Base):
     target_id: Mapped[int] = mapped_column(Integer, index=True, nullable=False)
     action: Mapped[str] = mapped_column(String(20), nullable=False)
     reason: Mapped[str] = mapped_column(String(300), nullable=False)
+    before_state: Mapped[str | None] = mapped_column(Text, nullable=True)
+    after_state: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)

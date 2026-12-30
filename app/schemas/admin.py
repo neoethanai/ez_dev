@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -43,6 +43,9 @@ class AdminAuditLogOut(BaseModel):
     action: str
     reason: str
     created_at: datetime
+    before_state: dict[str, Any] | None = None
+    after_state: dict[str, Any] | None = None
+    revertable: bool = False
 
 
 class AdminVenueOut(BaseModel):

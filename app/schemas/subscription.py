@@ -34,6 +34,7 @@ class OwnerSubscriptionStatusOut(BaseModel):
     needs_pricing_consent: bool = False
     autopay_enabled: bool = False
     autopay_supported: bool = True
+    pending_verification: bool = False
     # Next scheduled price revision so the owner sees it before renewal.
     upcoming_plan: PricingPlanOut | None = None
     upcoming_notice: str | None = None

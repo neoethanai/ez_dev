@@ -36,8 +36,14 @@ class User(Base):
     # The plan snapshot the owner consented to; a newer price forces re-consent.
     accepted_pricing_plan_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     autopay_enabled: Mapped[bool] = mapped_column(
-        Boolean, default=False, server_default="false", nullable=False
+        Boolean, default=True, server_default="true", nullable=False
     )
+    # Cashfree subscription mandate for AutoPay renewals (NULL = no mandate yet).
+    cashfree_subscription_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    cashfree_mandate_status: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # AutoPay renewal debit bookkeeping: last attempt + 3-day low-balance grace deadline.
+    last_autopay_debit_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    autopay_grace_ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Owner's business GSTIN, printed as the recipient on EzziBook tax invoices.
     gstin: Mapped[str | None] = mapped_column(String(15), nullable=True)
     # Idempotency guard for the T-10d / T-3d / T-1d WhatsApp reminders.

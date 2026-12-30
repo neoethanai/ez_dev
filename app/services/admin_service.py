@@ -1,5 +1,7 @@
+import json
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, status
@@ -12,7 +14,14 @@ from app.models.booking import Booking, RefundDispute
 from app.models.platform_setting import PlatformSetting
 from app.models.slot import Slot
 from app.models.user import User, utc_now
-from app.models.venue import AdminAuditLog, Facility, PlatformPricingPlan, SupportTicket, Venue
+from app.models.venue import (
+    AdminAuditLog,
+    Facility,
+    PaymentTransaction,
+    PlatformPricingPlan,
+    SupportTicket,
+    Venue,
+)
 from app.schemas.admin import (
     AdminAuditLogOut,
     AdminKpisOut,
@@ -75,6 +84,17 @@ def get_pricing_overview(db: Session, admin: User) -> PricingOverviewOut:
     )
 
 
+def _pricing_state(db: Session) -> dict[str, Any]:
+    """Snapshot active/upcoming plans (no secrets) for the audit trail."""
+    snapshot = get_pricing_snapshot(db)
+    current = to_plan_out(snapshot.current) if snapshot.current is not None else None
+    upcoming = to_plan_out(snapshot.upcoming) if snapshot.upcoming is not None else None
+    return {
+        "current": current.model_dump(mode="json") if current is not None else None,
+        "upcoming": upcoming.model_dump(mode="json") if upcoming is not None else None,
+    }
+
+
 def create_pricing_plan(
     db: Session,
     admin: User,
@@ -82,6 +102,7 @@ def create_pricing_plan(
 ) -> PricingMutationOut:
     """Publish an immediate or scheduled plan and notify every registered owner."""
     _require_admin(admin)
+    before_state = _pricing_state(db)
     now = utc_now()
     active_plans = db.execute(
         select(PlatformPricingPlan).where(PlatformPricingPlan.is_active.is_(True))
@@ -119,6 +140,17 @@ def create_pricing_plan(
     db.add(plan)
     db.commit()
     db.refresh(plan)
+    _record_admin_action(
+        db,
+        admin,
+        "platform",
+        0,
+        "pricing",
+        "Pricing plan published",
+        before_state=before_state,
+        after_state=_pricing_state(db),
+    )
+    db.commit()
 
     message = build_pricing_notice(plan)
     owners = db.execute(
@@ -194,6 +226,43 @@ def _platform_kpis(db: Session) -> AdminKpisOut:
     )
 
 
+def _json_dump(value: Any) -> str | None:
+    """Serialize a snapshot dict to a stable JSON string (or None)."""
+    if value is None:
+        return None
+    return json.dumps(value, default=str, sort_keys=True)
+
+
+def _parse_state(raw: str | None) -> dict[str, Any] | None:
+    """Decode a stored before/after JSON snapshot for display and revert."""
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+_REVERTIBLE_ACTIONS: set[tuple[str, str]] = {
+    ("platform", "policy_settings"),
+    ("venue", "policy_overrides"),
+    ("venue", "verify"),
+    ("venue", "unverify"),
+    ("owner", "suspend"),
+    ("owner", "restore"),
+    ("venue", "suspend"),
+    ("venue", "restore"),
+    ("facility", "suspend"),
+    ("facility", "restore"),
+}
+
+
+def is_revertable(target_type: str, action: str) -> bool:
+    """Whether a stored ``before_state`` can be safely re-applied by the SA."""
+    return (target_type, action) in _REVERTIBLE_ACTIONS
+
+
 def _record_admin_action(
     db: Session,
     admin: User,
@@ -201,6 +270,8 @@ def _record_admin_action(
     target_id: int,
     action: str,
     reason: str,
+    before_state: dict[str, Any] | None = None,
+    after_state: dict[str, Any] | None = None,
 ) -> AdminAuditLog:
     entry = AdminAuditLog(
         admin_id=admin.id,
@@ -208,6 +279,8 @@ def _record_admin_action(
         target_id=target_id,
         action=action,
         reason=reason,
+        before_state=_json_dump(before_state),
+        after_state=_json_dump(after_state),
     )
     db.add(entry)
     return entry
@@ -227,18 +300,39 @@ def set_owner_status(
     if owner is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Owner not found")
 
+    owner_venues = db.execute(
+        select(Venue).where(Venue.owner_id == owner.id)
+    ).scalars().all()
+
+    def _owner_state() -> dict[str, Any]:
+        return {
+            "is_active": bool(owner.is_active),
+            "venues": [
+                {
+                    "id": venue.id,
+                    "is_paid_active": bool(venue.is_paid_active),
+                    "suspension_reason": venue.suspension_reason,
+                }
+                for venue in owner_venues
+            ],
+        }
+
+    before_state = _owner_state()
     owner.is_active = payload.is_active
     db.add(owner)
     if not payload.is_active:
-        venues = db.execute(select(Venue).where(Venue.owner_id == owner.id)).scalars().all()
-        for venue in venues:
+        for venue in owner_venues:
             venue.is_paid_active = False
             venue.suspension_reason = payload.reason
             db.add(venue)
+    after_state = _owner_state()
 
     action = "restore" if payload.is_active else "suspend"
     upcoming = _upcoming_confirmed_bookings_count(db, owner_id=owner.id)
-    _record_admin_action(db, admin, "owner", owner.id, action, payload.reason)
+    _record_admin_action(
+        db, admin, "owner", owner.id, action, payload.reason,
+        before_state=before_state, after_state=after_state,
+    )
     db.commit()
     return ModerationOut(
         target_type="owner",
@@ -270,6 +364,11 @@ def set_venue_status(
             detail="Venue is pending payment and cannot be restored without a completed payment",
         )
 
+    before_state = {
+        "is_paid_active": bool(venue.is_paid_active),
+        "is_verified": bool(venue.is_verified),
+        "suspension_reason": venue.suspension_reason,
+    }
     venue.is_paid_active = payload.is_paid_active
     venue.suspension_reason = None if payload.is_paid_active else payload.reason
     if payload.is_verified is not None:
@@ -278,10 +377,18 @@ def set_venue_status(
         # Restoring a venue with a submitted registration number is Super-Admin approval.
         venue.is_verified = True
     db.add(venue)
+    after_state = {
+        "is_paid_active": bool(venue.is_paid_active),
+        "is_verified": bool(venue.is_verified),
+        "suspension_reason": venue.suspension_reason,
+    }
 
     action = "restore" if payload.is_paid_active else "suspend"
     upcoming = _upcoming_confirmed_bookings_count(db, venue_id=venue.id)
-    _record_admin_action(db, admin, "venue", venue.id, action, payload.reason)
+    _record_admin_action(
+        db, admin, "venue", venue.id, action, payload.reason,
+        before_state=before_state, after_state=after_state,
+    )
     db.commit()
     return ModerationOut(
         target_type="venue",
@@ -302,10 +409,40 @@ def verify_venue(db: Session, admin: User, venue_id: int) -> ModerationOut:
     if venue is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Venue not found")
 
+    was_verified = bool(venue.is_verified)
+    before_state = {
+        "is_verified": was_verified,
+        "verification_attempts": getattr(venue, "verification_attempts", None),
+    }
     venue.is_verified = True
     venue.verification_attempts = 0
     db.add(venue)
-    _record_admin_action(db, admin, "venue", venue.id, "verify", "Documents checked by admin")
+    if not was_verified and venue.owner_id is not None:
+        pending_payments = db.execute(
+            select(PaymentTransaction).where(
+                PaymentTransaction.user_id == venue.owner_id,
+                PaymentTransaction.status == "paid_pending_qc",
+            )
+        ).scalars().all()
+        if pending_payments:
+            owner = db.get(User, venue.owner_id)
+            if owner is not None:
+                for payment in pending_payments:
+                    payment.status = "paid"
+                    db.add(payment)
+                owner.subscription_ends_at = utc_now() + timedelta(
+                    days=subscription_service.subscription_period_days(db)
+                )
+                owner.last_reminder_stage = None
+                owner.last_reminder_sent_at = None
+                owner.last_reminder_period_end = None
+                owner.autopay_enabled = True
+                db.add(owner)
+    _record_admin_action(
+        db, admin, "venue", venue.id, "verify", "Documents checked by admin",
+        before_state=before_state,
+        after_state={"is_verified": True, "verification_attempts": 0},
+    )
     db.commit()
     return ModerationOut(
         target_type="venue",
@@ -328,7 +465,11 @@ def unverify_venue(db: Session, admin: User, venue_id: int) -> ModerationOut:
 
     venue.is_verified = False
     db.add(venue)
-    _record_admin_action(db, admin, "venue", venue.id, "unverify", "Verification revoked by admin")
+    _record_admin_action(
+        db, admin, "venue", venue.id, "unverify", "Verification revoked by admin",
+        before_state={"is_verified": True, "verification_attempts": getattr(venue, "verification_attempts", None)},
+        after_state={"is_verified": False, "verification_attempts": getattr(venue, "verification_attempts", None)},
+    )
     db.commit()
     return ModerationOut(
         target_type="venue",
@@ -381,12 +522,17 @@ def set_facility_status(
     if facility is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Facility not found")
 
+    before_state = {"is_active": bool(facility.is_active)}
     facility.is_active = payload.is_active
     db.add(facility)
 
     action = "restore" if payload.is_active else "suspend"
     upcoming = _upcoming_confirmed_bookings_count(db, facility_id=facility.id)
-    _record_admin_action(db, admin, "facility", facility.id, action, payload.reason)
+    _record_admin_action(
+        db, admin, "facility", facility.id, action, payload.reason,
+        before_state=before_state,
+        after_state={"is_active": bool(payload.is_active)},
+    )
     db.commit()
     return ModerationOut(
         target_type="facility",
@@ -529,7 +675,7 @@ def get_moderation_overview(
             full_name=owner.full_name,
             is_active=owner.is_active,
             venue_count=len(venues_by_owner[owner.id]),
-            max_venues=subscription_service.owner_max_venues(owner),
+            max_venues=subscription_service.owner_max_venues(db, owner),
             venues=venues_by_owner[owner.id],
             plan_code=subscription_service.effective_plan_code(db, owner),
             trial_ends_at=getattr(owner, "trial_ends_at", None),
@@ -557,6 +703,9 @@ def get_moderation_overview(
                 action=log.action,
                 reason=log.reason,
                 created_at=log.created_at,
+                before_state=_parse_state(log.before_state),
+                after_state=_parse_state(log.after_state),
+                revertable=is_revertable(log.target_type, log.action),
             )
             for log in logs
         ],
@@ -678,3 +827,404 @@ def update_reminder_settings(
             )
         set_platform_setting(db, "reminder_template_name", name)
     return get_reminder_settings(db, admin)
+
+
+PAYMENT_SECRET_MASK = "********"
+
+
+def _is_masked_or_blank_secret(value: str) -> bool:
+    cleaned = value.strip()
+    return not cleaned or cleaned == PAYMENT_SECRET_MASK or set(cleaned) <= {"*", "•"}
+
+
+def get_platform_payment_settings(db: Session, admin: User) -> dict[str, Any]:
+    """Return SA payment gateway settings with secret values masked."""
+    _require_admin(admin, "Only admins can view platform payment settings")
+    cashfree_secret = get_platform_setting(db, "cashfree_secret_key", "") or ""
+    razorpay_secret = (
+        get_platform_setting(db, "razorpay_platform_key_secret", "") or ""
+    )
+    gateway_env = (
+        get_platform_setting(db, "gateway_env", "sandbox") or "sandbox"
+    ).strip().lower()
+    if gateway_env not in ("sandbox", "prod"):
+        gateway_env = "sandbox"
+    autopay_raw = (
+        get_platform_setting(db, "platform_autopay_enabled", "true") or "true"
+    ).strip().lower()
+    return {
+        "cashfree_app_id": get_platform_setting(db, "cashfree_app_id", "") or "",
+        "cashfree_secret_key": PAYMENT_SECRET_MASK if cashfree_secret else "",
+        "razorpay_platform_key_id": get_platform_setting(db, "razorpay_platform_key_id", "")
+        or "",
+        "razorpay_platform_key_secret": (
+            PAYMENT_SECRET_MASK if razorpay_secret else ""
+        ),
+        "gateway_env": gateway_env,
+        "platform_autopay_enabled": autopay_raw not in ("false", "0", "no", "off"),
+    }
+
+
+def update_platform_payment_settings(
+    db: Session, admin: User, data: dict[str, Any]
+) -> dict[str, Any]:
+    """Persist SA payment gateway settings, keeping masked/blank secrets."""
+    _require_admin(admin, "Only admins can update platform payment settings")
+    before_state = get_platform_payment_settings(db, admin)
+    for key in ("cashfree_app_id", "razorpay_platform_key_id"):
+        if key in data and data[key] is not None:
+            set_platform_setting(db, key, str(data[key]).strip())
+    for key in ("cashfree_secret_key", "razorpay_platform_key_secret"):
+        if key in data and data[key] is not None:
+            value = str(data[key]).strip()
+            if not _is_masked_or_blank_secret(value):
+                set_platform_setting(db, key, value)
+    if "gateway_env" in data and data["gateway_env"] is not None:
+        gateway_env = str(data["gateway_env"]).strip().lower()
+        if gateway_env not in ("sandbox", "prod"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="gateway_env must be 'sandbox' or 'prod'",
+            )
+        set_platform_setting(db, "gateway_env", gateway_env)
+    if "platform_autopay_enabled" in data and data["platform_autopay_enabled"] is not None:
+        enabled = bool(data["platform_autopay_enabled"])
+        set_platform_setting(db, "platform_autopay_enabled", "true" if enabled else "false")
+    _record_admin_action(
+        db, admin, "platform", 0, "payment_settings",
+        "Platform payment settings updated",
+        before_state=before_state,
+        after_state=get_platform_payment_settings(db, admin),
+    )
+    db.commit()
+    return get_platform_payment_settings(db, admin)
+
+
+# ---------------------------------------------------------------------------
+# SA-configurable platform rules & thresholds (platform_settings) + per-venue
+# booking/trust overrides.
+# ---------------------------------------------------------------------------
+
+
+def _clamp_int(value: int, lo: int, hi: int) -> int:
+    return min(max(int(value), lo), hi)
+
+
+_POLICY_INT_FIELDS: dict[str, tuple[str, int, int, int]] = {
+    # field -> (platform key, default, min, max)
+    "subscription_period_days": ("subscription_period_days", 30, 7, 90),
+    "early_renewal_window_days": ("early_renewal_window_days", 10, 1, 28),
+    "autopay_grace_days": ("autopay_grace_days", 3, 0, 14),
+    "autopay_retry_interval_hours": ("autopay_retry_interval_hours", 24, 1, 72),
+    "cart_hold_minutes": ("cart_hold_minutes", 5, 1, 60),
+    "checkout_hold_minutes": ("checkout_hold_minutes", 10, 1, 60),
+    "pay_at_venue_no_show_limit": ("pay_at_venue_no_show_limit", 2, 1, 20),
+    "owner_auto_unverify_threshold": ("owner_auto_unverify_threshold", 2, 1, 20),
+    "owner_auto_unverify_window_days": ("owner_auto_unverify_window_days", 7, 1, 90),
+    "default_owner_max_venues": ("default_owner_max_venues", 3, 1, 100),
+}
+
+_POLICY_CSV_FIELDS: dict[str, tuple[str, str]] = {
+    "autopay_reminder_days": ("autopay_reminder_days", "7,1"),
+    "manual_reminder_days": ("manual_reminder_days", "10,3,1"),
+}
+
+
+def _normalise_csv_setting(value: str) -> str:
+    parts: list[str] = []
+    for part in (value or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            parts.append(str(_clamp_int(int(part), 0, 30)))
+        except ValueError:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Each CSV entry must be an integer (got '{part}')",
+            )
+    if not parts:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="CSV setting must contain at least one integer",
+        )
+    return ",".join(parts)
+
+
+def get_policy_settings(db: Session, admin: User) -> dict[str, Any]:
+    """Return every SA-configurable platform rule & threshold with defaults."""
+    _require_admin(admin, "Only admins can view platform policy settings")
+    out: dict[str, Any] = {}
+    for field, (key, default, lo, hi) in _POLICY_INT_FIELDS.items():
+        try:
+            raw = int(get_platform_setting(db, key, str(default)) or default)
+        except (TypeError, ValueError):
+            raw = default
+        out[field] = _clamp_int(raw, lo, hi)
+    for field, (key, default) in _POLICY_CSV_FIELDS.items():
+        out[field] = get_platform_setting(db, key, default) or default
+    return out
+
+
+def _policy_settings_state(db: Session) -> dict[str, str]:
+    """Raw platform-setting values for the audit trail (defaults included)."""
+    state: dict[str, str] = {}
+    for key, default, _lo, _hi in _POLICY_INT_FIELDS.values():
+        state[key] = get_platform_setting(db, key, str(default)) or str(default)
+    for key, default in _POLICY_CSV_FIELDS.values():
+        state[key] = get_platform_setting(db, key, default) or default
+    return state
+
+
+def update_policy_settings(
+    db: Session, admin: User, data: dict[str, Any]
+) -> dict[str, Any]:
+    """Persist SA policy edits with strict clamping, then return the full view."""
+    _require_admin(admin, "Only admins can update platform policy settings")
+    before_state = _policy_settings_state(db)
+    for field, value in data.items():
+        if field in _POLICY_INT_FIELDS:
+            key, default, lo, hi = _POLICY_INT_FIELDS[field]
+            if value is None:
+                continue
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"{field} must be an integer",
+                )
+            set_platform_setting(db, key, str(_clamp_int(value, lo, hi)))
+        elif field in _POLICY_CSV_FIELDS:
+            key, _default = _POLICY_CSV_FIELDS[field]
+            if value is None:
+                continue
+            set_platform_setting(db, key, _normalise_csv_setting(str(value)))
+    _record_admin_action(
+        db, admin, "platform", 0, "policy_settings",
+        "Platform policy settings updated",
+        before_state=before_state,
+        after_state=_policy_settings_state(db),
+    )
+    db.commit()
+    return get_policy_settings(db, admin)
+
+
+_OVERRIDE_BOUNDS: dict[str, tuple[int, int]] = {
+    "override_cart_hold_minutes": (1, 60),
+    "override_checkout_hold_minutes": (1, 60),
+    "override_no_show_limit": (1, 20),
+    "override_auto_unverify_threshold": (1, 20),
+    "override_auto_unverify_window_days": (1, 90),
+}
+
+_VENUE_RULE_DEFAULTS: dict[str, tuple[str, int, int, int]] = {
+    # resolved rule -> (platform key, default, min, max)
+    "cart_hold_minutes": ("cart_hold_minutes", 5, 1, 60),
+    "checkout_hold_minutes": ("checkout_hold_minutes", 10, 1, 60),
+    "pay_at_venue_no_show_limit": ("pay_at_venue_no_show_limit", 2, 1, 20),
+    "owner_auto_unverify_threshold": ("owner_auto_unverify_threshold", 2, 1, 20),
+    "owner_auto_unverify_window_days": ("owner_auto_unverify_window_days", 7, 1, 90),
+}
+
+_VENUE_RULE_OVERRIDE_ATTRS: dict[str, str] = {
+    "cart_hold_minutes": "override_cart_hold_minutes",
+    "checkout_hold_minutes": "override_checkout_hold_minutes",
+    "pay_at_venue_no_show_limit": "override_no_show_limit",
+    "owner_auto_unverify_threshold": "override_auto_unverify_threshold",
+    "owner_auto_unverify_window_days": "override_auto_unverify_window_days",
+}
+
+
+def _resolve_venue_rule(db: Session, venue: Venue, rule_key: str) -> int:
+    platform_key, default, lo, hi = _VENUE_RULE_DEFAULTS[rule_key]
+    override = getattr(venue, _VENUE_RULE_OVERRIDE_ATTRS[rule_key], None)
+    if override is not None:
+        try:
+            return _clamp_int(int(override), lo, hi)
+        except (TypeError, ValueError):
+            pass
+    try:
+        raw = int(get_platform_setting(db, platform_key, str(default)) or default)
+    except (TypeError, ValueError):
+        raw = default
+    return _clamp_int(raw, lo, hi)
+
+
+def _venue_policy_overrides_out(db: Session, venue: Venue) -> dict[str, Any]:
+    return {
+        "venue_id": venue.id,
+        "override_cart_hold_minutes": venue.override_cart_hold_minutes,
+        "override_checkout_hold_minutes": venue.override_checkout_hold_minutes,
+        "override_no_show_limit": venue.override_no_show_limit,
+        "override_auto_unverify_threshold": venue.override_auto_unverify_threshold,
+        "override_auto_unverify_window_days": venue.override_auto_unverify_window_days,
+        "cart_hold_minutes": _resolve_venue_rule(db, venue, "cart_hold_minutes"),
+        "checkout_hold_minutes": _resolve_venue_rule(db, venue, "checkout_hold_minutes"),
+        "pay_at_venue_no_show_limit": _resolve_venue_rule(db, venue, "pay_at_venue_no_show_limit"),
+        "owner_auto_unverify_threshold": _resolve_venue_rule(db, venue, "owner_auto_unverify_threshold"),
+        "owner_auto_unverify_window_days": _resolve_venue_rule(db, venue, "owner_auto_unverify_window_days"),
+    }
+
+
+def get_venue_policy_overrides(db: Session, admin: User, venue_id: int) -> dict[str, Any]:
+    """Return one venue's override values and their resolved thresholds."""
+    _require_admin(admin, "Only admins can view venue policy overrides")
+    venue = db.get(Venue, venue_id)
+    if venue is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Venue not found")
+    return _venue_policy_overrides_out(db, venue)
+
+
+def set_venue_policy_overrides(
+    db: Session, admin: User, venue_id: int, data: dict[str, Any]
+) -> dict[str, Any]:
+    """Set/reset per-venue booking & trust overrides; NULL reverts to platform default."""
+    _require_admin(admin, "Only admins can update venue policy overrides")
+    venue = db.get(Venue, venue_id)
+    if venue is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Venue not found")
+    override_attrs = list(_OVERRIDE_BOUNDS.keys())
+    before_state = {attr: getattr(venue, attr) for attr in override_attrs}
+    for field, (lo, hi) in _OVERRIDE_BOUNDS.items():
+        if field not in data:
+            continue
+        value = data[field]
+        if value is None:
+            setattr(venue, field, None)
+        else:
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"{field} must be an integer or null",
+                )
+            setattr(venue, field, _clamp_int(value, lo, hi))
+    db.add(venue)
+    after_state = {attr: getattr(venue, attr) for attr in override_attrs}
+    _record_admin_action(
+        db, admin, "venue", venue.id, "policy_overrides", "Venue policy overrides updated",
+        before_state=before_state, after_state=after_state,
+    )
+    db.commit()
+    db.refresh(venue)
+    return _venue_policy_overrides_out(db, venue)
+
+
+def _apply_revert(db: Session, log: AdminAuditLog, before: dict[str, Any]) -> None:
+    """Re-apply a stored ``before_state`` to the targeted row."""
+    target_type = log.target_type
+    action = log.action
+
+    if target_type == "platform" and action == "policy_settings":
+        for key, value in before.items():
+            if value is None:
+                continue
+            set_platform_setting(db, key, str(value))
+        return
+
+    if target_type == "venue" and action == "policy_overrides":
+        venue = db.get(Venue, log.target_id)
+        if venue is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Venue not found"
+            )
+        for attr, value in before.items():
+            setattr(venue, attr, value)
+        db.add(venue)
+        return
+
+    if target_type == "venue" and action in ("verify", "unverify"):
+        venue = db.get(Venue, log.target_id)
+        if venue is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Venue not found"
+            )
+        venue.is_verified = bool(before.get("is_verified", False))
+        if "verification_attempts" in before:
+            venue.verification_attempts = before.get("verification_attempts")
+        db.add(venue)
+        return
+
+    if target_type == "venue" and action in ("suspend", "restore"):
+        venue = db.get(Venue, log.target_id)
+        if venue is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Venue not found"
+            )
+        venue.is_paid_active = bool(before.get("is_paid_active", False))
+        venue.suspension_reason = before.get("suspension_reason")
+        if "is_verified" in before:
+            venue.is_verified = bool(before.get("is_verified", False))
+        db.add(venue)
+        return
+
+    if target_type == "owner" and action in ("suspend", "restore"):
+        owner = db.get(User, log.target_id)
+        if owner is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Owner not found"
+            )
+        owner.is_active = bool(before.get("is_active", True))
+        db.add(owner)
+        for item in before.get("venues", []):
+            if not isinstance(item, dict):
+                continue
+            venue = db.get(Venue, item.get("id"))
+            if venue is None:
+                continue
+            venue.is_paid_active = bool(item.get("is_paid_active", True))
+            venue.suspension_reason = item.get("suspension_reason")
+            db.add(venue)
+        return
+
+    if target_type == "facility" and action in ("suspend", "restore"):
+        facility = db.get(Facility, log.target_id)
+        if facility is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Facility not found"
+            )
+        facility.is_active = bool(before.get("is_active", True))
+        db.add(facility)
+        return
+
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail="This action cannot be reverted",
+    )
+
+
+def revert_audit_log(db: Session, admin: User, log_id: int) -> dict[str, Any]:
+    """Roll a reversible SA action back to its recorded ``before_state``."""
+    _require_admin(admin, "Only admins can revert admin actions")
+    log = db.get(AdminAuditLog, log_id)
+    if log is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Audit log entry not found"
+        )
+    if not is_revertable(log.target_type, log.action):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This action cannot be reverted",
+        )
+    before = _parse_state(log.before_state)
+    if before is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No previous value was recorded for this action",
+        )
+
+    _apply_revert(db, log, before)
+
+    _record_admin_action(
+        db,
+        admin,
+        log.target_type,
+        log.target_id,
+        "revert",
+        f"Reverted {log.action} (log #{log.id})",
+        before_state=_parse_state(log.after_state),
+        after_state=before,
+    )
+    db.commit()
+    return {
+        "message": f"Reverted {log.action} (log #{log.id})",
+        "audit_log_id": log.id,
+    }

@@ -1,4 +1,7 @@
+from typing import Literal
+
 from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -215,3 +218,164 @@ def update_settings(
     db: Session = Depends(get_db),
 ) -> ReminderSettingsOut:
     return admin_service.update_reminder_settings(db=db, admin=current_user, payload=payload)
+
+
+class PlatformPaymentSettingsOut(BaseModel):
+    cashfree_app_id: str = ""
+    cashfree_secret_key: str = ""
+    razorpay_platform_key_id: str = ""
+    razorpay_platform_key_secret: str = ""
+    gateway_env: Literal["sandbox", "prod"] = "sandbox"
+    platform_autopay_enabled: bool = True
+
+
+class PlatformPaymentSettingsUpdate(BaseModel):
+    cashfree_app_id: str | None = Field(default=None, max_length=200)
+    cashfree_secret_key: str | None = Field(default=None, max_length=500)
+    razorpay_platform_key_id: str | None = Field(default=None, max_length=200)
+    razorpay_platform_key_secret: str | None = Field(default=None, max_length=500)
+    gateway_env: Literal["sandbox", "prod"] | None = None
+    platform_autopay_enabled: bool | None = None
+
+
+@router.get("/api/v1/admin/payment-settings", response_model=PlatformPaymentSettingsOut)
+def get_payment_settings(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> PlatformPaymentSettingsOut:
+    return PlatformPaymentSettingsOut(
+        **admin_service.get_platform_payment_settings(db=db, admin=current_user)
+    )
+
+
+@router.patch("/api/v1/admin/payment-settings", response_model=PlatformPaymentSettingsOut)
+def update_payment_settings(
+    payload: PlatformPaymentSettingsUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> PlatformPaymentSettingsOut:
+    return PlatformPaymentSettingsOut(
+        **admin_service.update_platform_payment_settings(
+            db=db,
+            admin=current_user,
+            data=payload.model_dump(exclude_unset=True),
+        )
+    )
+
+
+class PolicySettingsOut(BaseModel):
+    subscription_period_days: int = 30
+    early_renewal_window_days: int = 10
+    autopay_grace_days: int = 3
+    autopay_retry_interval_hours: int = 24
+    autopay_reminder_days: str = "7,1"
+    manual_reminder_days: str = "10,3,1"
+    cart_hold_minutes: int = 5
+    checkout_hold_minutes: int = 10
+    pay_at_venue_no_show_limit: int = 2
+    owner_auto_unverify_threshold: int = 2
+    owner_auto_unverify_window_days: int = 7
+    default_owner_max_venues: int = 3
+
+
+class PolicySettingsUpdate(BaseModel):
+    subscription_period_days: int | None = None
+    early_renewal_window_days: int | None = None
+    autopay_grace_days: int | None = None
+    autopay_retry_interval_hours: int | None = None
+    autopay_reminder_days: str | None = None
+    manual_reminder_days: str | None = None
+    cart_hold_minutes: int | None = None
+    checkout_hold_minutes: int | None = None
+    pay_at_venue_no_show_limit: int | None = None
+    owner_auto_unverify_threshold: int | None = None
+    owner_auto_unverify_window_days: int | None = None
+    default_owner_max_venues: int | None = None
+
+
+@router.get("/api/v1/admin/policy-settings", response_model=PolicySettingsOut)
+def get_policy_settings(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> PolicySettingsOut:
+    return PolicySettingsOut(**admin_service.get_policy_settings(db=db, admin=current_user))
+
+
+@router.patch("/api/v1/admin/policy-settings", response_model=PolicySettingsOut)
+def update_policy_settings(
+    payload: PolicySettingsUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> PolicySettingsOut:
+    return PolicySettingsOut(
+        **admin_service.update_policy_settings(
+            db=db,
+            admin=current_user,
+            data=payload.model_dump(exclude_unset=True),
+        )
+    )
+
+
+class VenuePolicyOverridesOut(BaseModel):
+    venue_id: int
+    override_cart_hold_minutes: int | None = None
+    override_checkout_hold_minutes: int | None = None
+    override_no_show_limit: int | None = None
+    override_auto_unverify_threshold: int | None = None
+    override_auto_unverify_window_days: int | None = None
+    cart_hold_minutes: int
+    checkout_hold_minutes: int
+    pay_at_venue_no_show_limit: int
+    owner_auto_unverify_threshold: int
+    owner_auto_unverify_window_days: int
+
+
+class VenuePolicyOverridesUpdate(BaseModel):
+    override_cart_hold_minutes: int | None = None
+    override_checkout_hold_minutes: int | None = None
+    override_no_show_limit: int | None = None
+    override_auto_unverify_threshold: int | None = None
+    override_auto_unverify_window_days: int | None = None
+
+
+@router.get(
+    "/api/v1/admin/venues/{venue_id}/policy-overrides",
+    response_model=VenuePolicyOverridesOut,
+)
+def get_venue_policy_overrides(
+    venue_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> VenuePolicyOverridesOut:
+    return VenuePolicyOverridesOut(
+        **admin_service.get_venue_policy_overrides(db=db, admin=current_user, venue_id=venue_id)
+    )
+
+
+@router.patch(
+    "/api/v1/admin/venues/{venue_id}/policy-overrides",
+    response_model=VenuePolicyOverridesOut,
+)
+def update_venue_policy_overrides(
+    venue_id: int,
+    payload: VenuePolicyOverridesUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> VenuePolicyOverridesOut:
+    return VenuePolicyOverridesOut(
+        **admin_service.set_venue_policy_overrides(
+            db=db,
+            admin=current_user,
+            venue_id=venue_id,
+            data=payload.model_dump(exclude_unset=True),
+        )
+    )
+
+
+@router.post("/api/v1/admin/audit-logs/{log_id}/revert")
+def revert_audit_log(
+    log_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    return admin_service.revert_audit_log(db=db, admin=current_user, log_id=log_id)

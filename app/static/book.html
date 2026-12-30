@@ -177,7 +177,7 @@
 
         <div id="booking-block">
         <div id="booking-blocked-banner" class="mx-4 mb-4 hidden rounded-xl border border-amber-300 bg-amber-50 p-4 sm:mx-5">
-          <p class="text-xs font-semibold leading-snug text-amber-900">Online &amp; Pay-at-Venue bookings are not yet enabled for this venue. Please contact the venue on WhatsApp to book a slot.</p>
+          <p id="booking-blocked-text" class="text-xs font-semibold leading-snug text-amber-900">Online &amp; Pay-at-Venue bookings are not yet enabled for this venue. Please contact the venue on WhatsApp to book a slot.</p>
           <div id="booking-blocked-call"></div>
         </div>
 
@@ -1335,6 +1335,39 @@
         return true;
       }
 
+      function venueUnverified() {
+        return !!(venue && venue.is_verified !== true);
+      }
+
+      function syncUnverifiedState() {
+        // Unverified venues can't be booked yet: hide the booking controls and the
+        // empty Cart card, and show one clean "opening soon" banner.
+        var banner = document.getElementById('booking-blocked-banner');
+        var textEl = document.getElementById('booking-blocked-text');
+        if (textEl) {
+          textEl.textContent = 'Bookings Opening Soon — This venue is currently undergoing verification. Check back shortly to book slots online or at the venue.';
+        }
+        var callMount = document.getElementById('booking-blocked-call');
+        if (callMount) callMount.innerHTML = '';
+        if (banner) banner.classList.remove('hidden');
+
+        ['category-step', 'date-step', 'quick-dates-row', 'slot-toolbar', 'time-step-label', 'time-select', 'duration-step', 'court-panel'].forEach(function (id) {
+          var element = document.getElementById(id);
+          if (element) element.classList.add('hidden');
+        });
+        timeSelect.disabled = true;
+        slotGrid.classList.add('hidden');
+        bookButtons.forEach(function (button) { if (button) button.disabled = true; });
+        setCourtAddDisabled(true);
+
+        var sideCart = document.getElementById('side-cart');
+        if (sideCart) sideCart.style.setProperty('display', 'none', 'important');
+        var mobileBar = document.getElementById('mobile-selection-bar');
+        if (mobileBar) mobileBar.classList.add('hidden');
+        var cartBadge = document.getElementById('cart-badge');
+        if (cartBadge) cartBadge.classList.add('hidden');
+      }
+
       function syncBookingPaymentGate() {
         var blocked = venuePaymentsBlocked();
         if (!blocked) return false;
@@ -1954,7 +1987,7 @@
           : '';
         var verifiedPill = venue.is_verified
           ? '<span class="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">✓ Verified Venue</span>'
-          : '<span class="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-500">Pay at Venue Only</span>';
+          : '<span class="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-semibold text-amber-700">Verification Pending</span>';
         var claimLink = venue.whatsapp_deep_link || ('https://wa.me/?text=' + encodeURIComponent('I want to claim or report venue ' + venue.name + ' (' + venue.venue_code + ')'));
         var claimFooter = '<div id="venue-claim" class="px-4 pb-4 sm:px-5"><a href="' + EZB.esc(claimLink) + '" target="_blank" rel="noopener noreferrer" class="text-[11px] font-semibold text-slate-400 underline decoration-slate-300 hover:text-slate-600">Own this venue? Claim or report listing</a></div>';
 
@@ -2447,6 +2480,11 @@
         try {
           venue = await EZB.api('/venues/code/' + encodeURIComponent(venueCode));
           renderVenueHeader();
+          if (venueUnverified()) {
+            syncUnverifiedState();
+            updateSelection();
+            return;
+          }
           var facilities = venueFacilities();
           if (facilityFilterId && !facilities.some(function (facility) { return String(facility.id) === facilityFilterId; })) {
             // A preselected unit with no upcoming slots must never stay scoped.

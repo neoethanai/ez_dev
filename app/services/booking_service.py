@@ -18,6 +18,7 @@ from sqlalchemy.sql import Select
 from app.core.config import settings
 from app.core.security import normalize_phone
 from app.models.booking import Booking, BookingParticipant, RefundDispute
+from app.models.platform_setting import PlatformSetting
 from app.models.slot import Slot
 from app.models.user import User, utc_now
 from app.models.venue import Facility, PaymentTransaction, Venue
@@ -87,6 +88,78 @@ REFUND_CONTACT_VISIBLE_STATUSES = ("REFUND_DUE", "PARTIAL_REFUND_DUE", "REFUND_D
 RAZORPAY_REFUND_REFERENCE_RE = re.compile(r"^rfnd_[A-Za-z0-9]+$")
 UTR_REFERENCE_RE = re.compile(r"^[A-Za-z0-9]{12}$")
 logger = logging.getLogger(__name__)
+
+
+def global_platform_setting(db: Session, key: str, default: str) -> str:
+    """Read one Super-Admin platform setting, falling back to ``default``."""
+    row = db.execute(
+        select(PlatformSetting).where(PlatformSetting.key == key)
+    ).scalars().first()
+    return row.value if row is not None else default
+
+
+def _platform_rule(db: Session, key: str, default: int, lo: int, hi: int) -> int:
+    """Read and clamp one integer platform rule with a safe default."""
+    try:
+        value = int(global_platform_setting(db, key, str(default)) or default)
+    except (TypeError, ValueError):
+        value = default
+    return min(max(value, lo), hi)
+
+
+def _venue_rule(
+    db: Session,
+    venue: Venue | None,
+    *,
+    key: str,
+    default: int,
+    lo: int,
+    hi: int,
+    override_attr: str,
+) -> int:
+    """Resolve a booking/trust threshold: venue override wins, else platform default."""
+    override = getattr(venue, override_attr, None) if venue is not None else None
+    if override is not None:
+        try:
+            return min(max(int(override), lo), hi)
+        except (TypeError, ValueError):
+            pass
+    return _platform_rule(db, key, default, lo, hi)
+
+
+def venue_cart_hold_minutes(db: Session, venue: Venue | None) -> int:
+    return _venue_rule(
+        db, venue, key="cart_hold_minutes", default=5, lo=1, hi=60,
+        override_attr="override_cart_hold_minutes",
+    )
+
+
+def venue_checkout_hold_minutes(db: Session, venue: Venue | None) -> int:
+    return _venue_rule(
+        db, venue, key="checkout_hold_minutes", default=10, lo=1, hi=60,
+        override_attr="override_checkout_hold_minutes",
+    )
+
+
+def venue_no_show_limit(db: Session, venue: Venue | None) -> int:
+    return _venue_rule(
+        db, venue, key="pay_at_venue_no_show_limit", default=2, lo=1, hi=20,
+        override_attr="override_no_show_limit",
+    )
+
+
+def venue_auto_unverify_threshold(db: Session, venue: Venue | None) -> int:
+    return _venue_rule(
+        db, venue, key="owner_auto_unverify_threshold", default=2, lo=1, hi=20,
+        override_attr="override_auto_unverify_threshold",
+    )
+
+
+def venue_auto_unverify_window_days(db: Session, venue: Venue | None) -> int:
+    return _venue_rule(
+        db, venue, key="owner_auto_unverify_window_days", default=7, lo=1, hi=90,
+        override_attr="override_auto_unverify_window_days",
+    )
 
 
 def _same_phone(left: str | None, right: str | None) -> bool:
@@ -440,12 +513,13 @@ def public_payment_options(
             "upi_payee_name": None,
             "allow_pay_at_venue": False,
         }
-    has_razorpay = bool(
+    is_verified = bool(getattr(venue, "is_verified", False))
+    has_razorpay = is_verified and bool(
         (venue.razorpay_key_id or "").strip() and (venue.razorpay_key_secret or "").strip()
     )
     # Direct UPI / manual UTR checkout is opt-in and requires admin verification.
     allow_manual_upi = bool(
-        getattr(venue, "allow_manual_upi", False) and getattr(venue, "is_verified", False)
+        getattr(venue, "allow_manual_upi", False) and is_verified
     )
     modes = (
         {_normalized_payment_mode(getattr(item, "payment_mode", None)) for item in facilities}
@@ -468,7 +542,7 @@ def public_payment_options(
         "upi_payee_name": ((venue.upi_payee_name or "").strip() or None)
         if allow_manual_upi
         else None,
-        "allow_pay_at_venue": bool(pay_at_venue_modes),
+        "allow_pay_at_venue": bool(pay_at_venue_modes) and is_verified,
     }
 
 
@@ -613,8 +687,10 @@ def release_expired_reservations(db: Session) -> int:
     partial unique index ``uq_bookings_active_slot`` free for real bookings.
     """
     now = utc_now()
-    stale_checkout_cutoff = now - timedelta(minutes=RESERVATION_HOLD_MINUTES)
-    stale_cart_cutoff = now - timedelta(minutes=STALE_HOLD_MINUTES)
+    checkout_hold_minutes = _platform_rule(db, "checkout_hold_minutes", 10, 1, 60)
+    cart_hold_minutes = _platform_rule(db, "cart_hold_minutes", 5, 1, 60)
+    stale_checkout_cutoff = now - timedelta(minutes=checkout_hold_minutes)
+    stale_cart_cutoff = now - timedelta(minutes=cart_hold_minutes)
     expired_slots = db.execute(
         select(Slot)
         .where(
@@ -1154,6 +1230,11 @@ def create_booking(db: Session, user: User, payload: BookingCreateRequest) -> Bo
     venue = db.get(Venue, facility.venue_id)
     if venue is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Venue not found")
+    if not venue.is_verified:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Venue is pending verification",
+        )
     if not venue.is_paid_active:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -1214,7 +1295,7 @@ def create_booking(db: Session, user: User, payload: BookingCreateRequest) -> Bo
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="This facility does not accept pay-at-venue bookings",
             )
-        if (getattr(user, "no_show_count", 0) or 0) >= 2:
+        if (getattr(user, "no_show_count", 0) or 0) >= venue_no_show_limit(db, venue):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Online prepayment is required due to prior no-shows",
@@ -1234,7 +1315,7 @@ def create_booking(db: Session, user: User, payload: BookingCreateRequest) -> Bo
     reserved_until = (
         None
         if payment_method in {"FREE", "PAY_AT_VENUE"}
-        else utc_now() + timedelta(minutes=RESERVATION_HOLD_MINUTES)
+        else utc_now() + timedelta(minutes=venue_checkout_hold_minutes(db, venue))
     )
     for slot in slots:
         slot.status = "booked"
@@ -1694,10 +1775,12 @@ def _slot_hold_state(
         and reserved_until is not None
         and reserved_until <= now
     )
+    holding_venue = db.get(Venue, holding.venue_id) if holding.venue_id is not None else None
+    stale_minutes = venue_cart_hold_minutes(db, holding_venue)
     stale_unpaid = (
         open_hold
         and holding_created_at is not None
-        and holding_created_at <= now - timedelta(minutes=STALE_HOLD_MINUTES)
+        and holding_created_at <= now - timedelta(minutes=stale_minutes)
     )
     phone_key = _phone_digits(phone)
     same_phone_hold = (
@@ -1791,8 +1874,8 @@ def _release_slot_hold(db: Session, slot: Slot, holding: Booking | None) -> None
 CART_HOLD_STATUS = "HOLD"
 
 
-def _cart_hold_deadline(start: datetime) -> datetime:
-    return start + timedelta(minutes=STALE_HOLD_MINUTES)
+def _cart_hold_deadline(start: datetime, minutes: int = STALE_HOLD_MINUTES) -> datetime:
+    return start + timedelta(minutes=minutes)
 
 
 def _slot_duration_minutes(slot: Slot) -> int:
@@ -1850,17 +1933,19 @@ def _hold_view(
 
 
 def hold_cart_slots(db: Session, user: User, payload: CartHoldCreate) -> CartHoldListOut:
-    """Lock every slot covering each cart item for STALE_HOLD_MINUTES."""
+    """Lock every slot covering each cart item for the venue's cart-hold window."""
     now = utc_now()
-    deadline = _cart_hold_deadline(now)
     venue = db.execute(
         select(Venue).where(
             func.upper(Venue.venue_code) == payload.venue_slug.strip().upper(),
             Venue.is_paid_active.is_(True),
+            Venue.is_verified.is_(True),
         )
     ).scalars().first()
     if venue is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Venue not found")
+    hold_minutes = venue_cart_hold_minutes(db, venue)
+    deadline = now + timedelta(minutes=hold_minutes)
     holder_phone = (payload.customer_phone or "").strip() or (user.phone or "")
     phone_key = _phone_digits(holder_phone)[-10:]
     seen: set[tuple[int, date, time, int]] = set()
@@ -1937,7 +2022,7 @@ def hold_cart_slots(db: Session, user: User, payload: CartHoldCreate) -> CartHol
             detail=_integrity_conflict_detail(exc, labels),
         ) from exc
     return CartHoldListOut(
-        holds=holds, expires_in_seconds=STALE_HOLD_MINUTES * 60
+        holds=holds, expires_in_seconds=hold_minutes * 60
     )
 
 
@@ -1978,7 +2063,6 @@ def active_cart_holds(
 ) -> CartHoldListOut:
     """Restore unexpired cart holds, grouping multi-slot intervals into one row."""
     now = utc_now()
-    stale_cutoff = now - timedelta(minutes=STALE_HOLD_MINUTES)
     query = (
         select(Booking, Slot, Facility)
         .join(Slot, Slot.id == Booking.slot_id)
@@ -2001,11 +2085,16 @@ def active_cart_holds(
 
     holds: list[CartHoldItemOut] = []
     released = 0
+    reported_seconds = STALE_HOLD_MINUTES * 60
     for rows in grouped.values():
         rows.sort(key=lambda row: (row[1].slot_date, row[1].start_time, row[1].id))
         first_booking, first_slot, first_facility = rows[0]
         created_at = _as_utc(first_booking.created_at)
-        deadline = _cart_hold_deadline(created_at or now)
+        venue = db.get(Venue, first_booking.venue_id)
+        hold_minutes = venue_cart_hold_minutes(db, venue)
+        stale_cutoff = now - timedelta(minutes=hold_minutes)
+        deadline = (created_at or now) + timedelta(minutes=hold_minutes)
+        reported_seconds = hold_minutes * 60
         expired = any(
             _as_utc(booking.created_at) is None
             or (_as_utc(booking.created_at) or now) <= stale_cutoff
@@ -2042,7 +2131,7 @@ def active_cart_holds(
     if released:
         db.commit()
     return CartHoldListOut(
-        holds=holds, expires_in_seconds=STALE_HOLD_MINUTES * 60
+        holds=holds, expires_in_seconds=reported_seconds
     )
 
 
@@ -2057,6 +2146,7 @@ def create_cart_booking(
         .where(
             func.upper(Venue.venue_code) == payload.venue_slug.strip().upper(),
             Venue.is_paid_active.is_(True),
+            Venue.is_verified.is_(True),
         )
         .with_for_update()
     ).scalars().first()
@@ -2231,7 +2321,7 @@ def create_cart_booking(
     )
     source = payload.booking_source if payload.booking_source in {"web", "whatsapp"} else "web"
     reserved_until = (
-        utc_now() + timedelta(minutes=RESERVATION_HOLD_MINUTES)
+        utc_now() + timedelta(minutes=venue_checkout_hold_minutes(db, venue))
         if payment_method == "ONLINE"
         else None
     )
@@ -3601,6 +3691,11 @@ def reschedule_booking(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Rescheduling is only allowed within the same venue",
         )
+    if not venue.is_verified:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Venue is pending verification",
+        )
     if not venue.is_paid_active:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -3645,7 +3740,7 @@ def reschedule_booking(
             booking.payment_transaction_id = topup.id
             booking.status = "pending_payment"
             booking.payment_status = "PENDING"
-            target_slot.reserved_until = utc_now() + timedelta(minutes=RESERVATION_HOLD_MINUTES)
+            target_slot.reserved_until = utc_now() + timedelta(minutes=venue_checkout_hold_minutes(db, venue))
             gateway_order_id = topup.gateway_order_id
         else:
             booking.payment_status = "PENDING"
@@ -4979,7 +5074,7 @@ def owner_cancel_booking(db: Session, owner: User, booking_id: int, payload: Own
             )
         # Slot-ghosting guard: cancelling 2+ paid online bookings in a week pauses
         # online payments (Pay at Venue only) for the whole venue.
-        cutoff = utc_now() - timedelta(days=7)
+        cutoff = utc_now() - timedelta(days=venue_auto_unverify_window_days(db, venue))
         prior_paid_cancellations = int(
             db.scalar(
                 select(func.count(Booking.id)).where(
@@ -4992,7 +5087,7 @@ def owner_cancel_booking(db: Session, owner: User, booking_id: int, payload: Own
             )
             or 0
         )
-        if prior_paid_cancellations + 1 >= 2:
+        if prior_paid_cancellations + 1 >= venue_auto_unverify_threshold(db, venue):
             venue.is_verified = False
     now = datetime.now()
     slot_start = datetime.combine(slot.slot_date, slot.start_time)

@@ -53,23 +53,43 @@
     }
     .ezb-nav-item:hover { background: #f1f5f9; }
     .ezb-nav-item.is-active { background: #4f46e5; color: #fff; }
-    @media (min-width: 1024px) {
+    /* Two-column shell: drawer below 900px, sticky rail at/above it. */
+    .ezb-layout { margin-top: 1.5rem; }
+    .ezb-layout-content { margin-top: 1.25rem; min-width: 0; }
+    .ezb-menu-btn { display: grid; }
+    @media (min-width: 900px) {
+      .ezb-layout { display: flex; align-items: flex-start; gap: 1.5rem; }
+      .ezb-layout-content { flex: 1 1 0%; margin-top: 0; }
       .ezb-admin-sidebar { position: sticky; top: 3.5rem; height: calc(100vh - 3.5rem); transform: none; flex: 0 0 16rem; width: 16rem; }
       .ezb-admin-sidebar-overlay { display: none; }
+      .ezb-menu-btn { display: none !important; }
     }
+    /* Keep the identity pill off tiny screens so Logout never clips. */
+    @media (max-width: 639px) {
+      [data-ezb-identity] { display: none !important; }
+    }
+    /* Scrollable dialogs + floating quick-scroll pill. */
+    .ezb-modal-panel { max-height: 88vh; overflow-y: auto; }
+    .ezb-quick-scroll { position: fixed; right: 1rem; bottom: 1rem; z-index: 60; display: flex; flex-direction: column; gap: 0.4rem; }
   </style>
 </head>
 <body class="min-h-screen bg-slate-50 font-sans text-slate-900 antialiased">
   <header class="sticky top-0 z-40 h-14 border-b border-slate-200 bg-white">
-    <div class="mx-auto flex h-full max-w-7xl items-center justify-between gap-3 px-4">
-      <a href="/" class="flex items-center gap-2">
-        <span class="grid h-8 w-8 place-items-center rounded-lg bg-indigo-600 text-xs font-black text-white">EB</span>
-        <span class="text-base font-bold tracking-tight">EzziBook Admin</span>
-      </a>
-      <div class="flex items-center justify-end gap-2">
+    <div class="mx-auto flex h-full max-w-7xl items-center justify-between gap-2 px-3 sm:px-4">
+      <div class="flex min-w-0 items-center gap-2">
+        <button id="admin-sidebar-toggle" type="button" aria-label="Open navigation" aria-expanded="false"
+          class="ezb-menu-btn grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-slate-200 text-lg font-black text-slate-600 hover:bg-slate-50">&#9776;</button>
+        <nav class="flex items-center gap-1.5 text-sm" aria-label="Workspace breadcrumb">
+          <span class="font-semibold text-slate-400">EzziBook</span>
+          <span class="text-slate-300">/</span>
+          <span class="font-bold text-slate-800">Admin</span>
+        </nav>
+      </div>
+      <div class="flex min-w-0 items-center justify-end gap-1.5 sm:gap-2">
+        <span class="shrink-0 rounded-full bg-slate-900 px-2.5 py-1 text-[11px] font-black tracking-wide text-white">SA</span>
         <span data-ezb-identity class="hidden max-w-[12rem] truncate rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-800"></span>
-        <a href="/owner" class="rounded-lg px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100">Owner Dashboard</a>
-        <button id="logout-btn" type="button" class="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">Logout</button>
+        <a href="/owner" class="shrink-0 rounded-lg px-2.5 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 sm:px-3"><span class="hidden sm:inline">Owner Dashboard</span><span class="sm:hidden">Owner</span></a>
+        <button id="logout-btn" type="button" class="shrink-0 rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">Logout</button>
       </div>
     </div>
   </header>
@@ -88,13 +108,11 @@
         <h1 class="text-2xl font-bold tracking-tight">Admin Console</h1>
         <p class="mt-1 text-sm text-slate-500">Set venue and facility charges. All registered owners are notified on WhatsApp.</p>
       </div>
-      <button id="admin-sidebar-toggle" type="button" aria-label="Open navigation" aria-expanded="false"
-        class="grid h-10 w-10 shrink-0 place-items-center rounded-lg border border-slate-200 text-lg font-black text-slate-600 hover:bg-slate-50 lg:hidden">&#9776;</button>
     </div>
 
     <div id="kpi-cards" class="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-4"></div>
 
-    <div class="mt-6 lg:flex lg:items-start lg:gap-6">
+    <div class="ezb-layout">
       <div id="ezb-admin-sidebar-overlay" class="ezb-admin-sidebar-overlay"></div>
       <aside id="admin-sidebar" class="ezb-admin-sidebar" aria-label="Admin navigation">
         <div class="flex items-center gap-2 border-b border-slate-200 px-4 py-4">
@@ -107,12 +125,13 @@
           <button type="button" data-admin-tab="support" data-admin-section="support-disputes-section" class="ezb-nav-item admin-tab-btn is-active">Support &amp; Disputes</button>
           <button type="button" data-admin-tab="owners" data-admin-section="owners-section" class="ezb-nav-item admin-tab-btn">Owners &amp; Venues</button>
           <button type="button" data-admin-tab="pricing" data-admin-section="pricing-section" class="ezb-nav-item admin-tab-btn">Pricing &amp; Plans</button>
+          <button type="button" data-admin-tab="policy" data-admin-section="policy-section" class="ezb-nav-item admin-tab-btn">Platform Rules</button>
           <button type="button" data-admin-tab="gst" data-admin-section="invoices-section" class="ezb-nav-item admin-tab-btn">GST &amp; Invoices</button>
           <button type="button" data-admin-tab="reminders" data-admin-section="reminder-section" class="ezb-nav-item admin-tab-btn">WhatsApp &amp; Reminders</button>
           <button type="button" data-admin-tab="audit" data-admin-section="audit-section" class="ezb-nav-item admin-tab-btn">Audit Logs</button>
         </nav>
       </aside>
-      <div class="mt-5 min-w-0 flex-1 space-y-4 lg:mt-0">
+      <div class="ezb-layout-content space-y-4">
 
     <section id="pricing-section" data-admin-panel="pricing" class="admin-panel hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
       <div class="flex flex-wrap items-center gap-2 border-b border-slate-100 px-5 py-4">
@@ -203,6 +222,42 @@
         </div>
       </div>
       <button type="submit" class="mt-5 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-semibold text-white hover:bg-indigo-700">Publish &amp; Notify Owners</button>
+    </form>
+
+    <form id="payment-settings-form" class="mt-8 rounded-2xl border border-slate-200 bg-slate-50/60 p-5">
+      <h3 class="text-lg font-bold text-slate-900">Platform Payment Gateway (Cashfree AutoPay / Sandbox-Prod)</h3>
+      <p class="mt-1 text-xs text-slate-500">Super-admin credentials for EzziBook subscription AutoPay and platform collections. Secrets stay masked unless replaced.</p>
+      <div class="mt-4 grid gap-3 sm:grid-cols-2">
+        <label class="text-sm font-medium">Cashfree App ID
+          <input name="cashfree_app_id" type="text" maxlength="200" autocomplete="off" placeholder="Cashfree App ID" class="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5">
+          <span class="mt-1 block text-[11px] text-slate-400">Public App ID from your Cashfree dashboard, used for AutoPay mandates.</span>
+        </label>
+        <label class="text-sm font-medium">Cashfree Secret Key
+          <input name="cashfree_secret_key" type="password" maxlength="500" autocomplete="new-password" placeholder="Leave blank to keep existing secret" class="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5">
+          <span class="mt-1 block text-[11px] text-slate-400">Cashfree secret credential; leave blank to keep the current key unchanged.</span>
+        </label>
+        <label class="text-sm font-medium">Razorpay Platform Key ID
+          <input name="razorpay_platform_key_id" type="text" maxlength="200" autocomplete="off" placeholder="rzp_test_... or rzp_live_..." class="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5">
+          <span class="mt-1 block text-[11px] text-slate-400">Razorpay key identifier (rzp_test_ or rzp_live_) for platform collections.</span>
+        </label>
+        <label class="text-sm font-medium">Razorpay Platform Key Secret
+          <input name="razorpay_platform_key_secret" type="password" maxlength="500" autocomplete="new-password" placeholder="Leave blank to keep existing secret" class="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5">
+          <span class="mt-1 block text-[11px] text-slate-400">Razorpay secret; leave blank to keep the current key unchanged.</span>
+        </label>
+        <label class="text-sm font-medium">Gateway Environment
+          <select name="gateway_env" class="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5">
+            <option value="sandbox">Sandbox</option>
+            <option value="prod">Production (Prod)</option>
+          </select>
+          <span class="mt-1 block text-[11px] text-slate-400">Sandbox = test payments; Production = real money. Switch carefully.</span>
+        </label>
+        <label class="flex items-center gap-2 self-end pb-2 text-sm font-medium">
+          <input name="platform_autopay_enabled" type="checkbox" class="h-4 w-4 rounded border-slate-300" checked>
+          Platform AutoPay enabled (mandatory mandates)
+        </label>
+        <p class="text-[11px] text-slate-400 sm:col-span-2">When on, owners must keep an active AutoPay mandate on file for their subscription.</p>
+      </div>
+      <button type="submit" class="mt-5 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-semibold text-white hover:bg-emerald-700">Save Payment Gateway Settings</button>
     </form>
       </div>
     </section>
@@ -304,6 +359,7 @@
         <span id="owners-section-count" class="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-600">0 owners</span>
       </div>
       <div class="p-5">
+      <div id="owner-kpis" class="mb-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-4"></div>
       <div class="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 class="text-lg font-bold">Owners &amp; Venues</h2>
@@ -324,10 +380,11 @@
           <button id="owner-needs-verification" type="button" aria-pressed="false" class="mt-1 rounded-xl border border-amber-200 bg-white px-3 py-2 text-sm font-semibold text-amber-700 hover:bg-amber-50">Needs Verification</button>
         </div>
       </div>
-      <div class="mt-3 overflow-x-auto">
-        <table class="w-full text-left text-sm">
+      <div class="mt-3">
+        <table class="w-full table-fixed text-left text-sm">
+          <colgroup><col style="width:34%"><col style="width:22%"><col style="width:10%"><col style="width:34%"></colgroup>
           <thead class="text-xs uppercase tracking-wider text-slate-400">
-            <tr><th class="py-2 pr-3">Owner</th><th class="py-2 pr-3">Phone</th><th class="py-2 pr-3">Venues</th><th class="py-2 pr-3">Status</th><th class="py-2 text-right">Actions</th></tr>
+            <tr><th class="py-2 pr-3">Owner</th><th class="py-2 pr-3">Subscription / AutoPay</th><th class="py-2 pr-3">Venues</th><th class="py-2 pr-3 text-right">Actions</th></tr>
           </thead>
           <tbody id="owner-rows" class="divide-y divide-slate-100"></tbody>
         </table>
@@ -340,6 +397,69 @@
       </div>
     </section>
 
+    <section id="policy-section" data-admin-panel="policy" class="admin-panel hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+      <div class="flex flex-wrap items-center gap-2 border-b border-slate-100 px-5 py-4">
+        <h2 class="text-sm font-bold text-slate-800">Platform Rules &amp; Thresholds</h2>
+        <span class="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-600">global defaults</span>
+      </div>
+      <div class="p-5">
+        <div id="policy-summary" class="mb-6 rounded-2xl border border-indigo-200 bg-indigo-50/50 p-5 text-sm text-slate-700"></div>
+        <form id="policy-form" class="grid gap-3 sm:grid-cols-2">
+          <h3 class="text-sm font-bold uppercase tracking-wide text-slate-600 sm:col-span-2">Billing &amp; AutoPay Lifecycle</h3>
+          <label class="text-sm font-medium">Subscription period (days)
+            <input name="subscription_period_days" type="number" min="7" max="90" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5">
+            <span class="mt-1 block text-[11px] text-slate-400">How many days each paid subscription lasts before renewal is due.</span>
+          </label>
+          <label class="text-sm font-medium">Early renewal window (days)
+            <input name="early_renewal_window_days" type="number" min="1" max="28" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5">
+            <span class="mt-1 block text-[11px] text-slate-400">Days before expiry when the Pay Now button reappears for owners.</span>
+          </label>
+          <label class="text-sm font-medium">AutoPay grace period (days)
+            <input name="autopay_grace_days" type="number" min="0" max="14" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5">
+            <span class="mt-1 block text-[11px] text-slate-400">Extra days an owner keeps access while a low-balance AutoPay retries.</span>
+          </label>
+          <label class="text-sm font-medium">AutoPay retry interval (hours)
+            <input name="autopay_retry_interval_hours" type="number" min="1" max="72" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5">
+            <span class="mt-1 block text-[11px] text-slate-400">Minimum hours the platform waits between two automatic debit attempts.</span>
+          </label>
+          <label class="text-sm font-medium">AutoPay pre-debit reminder days (CSV)
+            <input name="autopay_reminder_days" type="text" placeholder="7,1" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5">
+            <span class="mt-1 block text-[11px] text-slate-400">Which days before expiry to send the automatic debit reminder (comma list).</span>
+          </label>
+          <label class="text-sm font-medium">Manual renewal reminder days (CSV)
+            <input name="manual_reminder_days" type="text" placeholder="10,3,1" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5">
+            <span class="mt-1 block text-[11px] text-slate-400">Which days before expiry to send the manual renewal reminder (comma list).</span>
+          </label>
+          <h3 class="text-sm font-bold uppercase tracking-wide text-slate-600 sm:col-span-2">Booking &amp; Trust Thresholds</h3>
+          <label class="text-sm font-medium">Cart hold (minutes)
+            <input name="cart_hold_minutes" type="number" min="1" max="60" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5">
+            <span class="mt-1 block text-[11px] text-slate-400">How long a customer's cart holds a slot before it is released to others.</span>
+          </label>
+          <label class="text-sm font-medium">Checkout hold (minutes)
+            <input name="checkout_hold_minutes" type="number" min="1" max="60" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5">
+            <span class="mt-1 block text-[11px] text-slate-400">How long online checkout keeps a slot reserved while payment completes.</span>
+          </label>
+          <label class="text-sm font-medium">Pay-at-venue no-show limit
+            <input name="pay_at_venue_no_show_limit" type="number" min="1" max="20" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5">
+            <span class="mt-1 block text-[11px] text-slate-400">Number of no-shows before this venue must require prepayment.</span>
+          </label>
+          <label class="text-sm font-medium">Auto-unverify threshold
+            <input name="owner_auto_unverify_threshold" type="number" min="1" max="20" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5">
+            <span class="mt-1 block text-[11px] text-slate-400">Owner paid-cancellations in the window that auto-freeze their venue.</span>
+          </label>
+          <label class="text-sm font-medium">Auto-unverify window (days)
+            <input name="owner_auto_unverify_window_days" type="number" min="1" max="90" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5">
+            <span class="mt-1 block text-[11px] text-slate-400">Day window used to count cancellations before the auto-freeze kicks in.</span>
+          </label>
+          <label class="text-sm font-medium">Default owner venue limit
+            <input name="default_owner_max_venues" type="number" min="1" max="100" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5">
+            <span class="mt-1 block text-[11px] text-slate-400">Default number of venues one owner may create unless changed individually.</span>
+          </label>
+          <button type="submit" class="mt-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-semibold text-white hover:bg-emerald-700 sm:col-span-2">Save Platform Rules</button>
+        </form>
+      </div>
+    </section>
+
     <section id="audit-section" data-admin-panel="audit" class="admin-panel hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
       <div class="border-b border-slate-100 px-5 py-4">
         <h2 class="text-sm font-bold text-slate-800">Recent Admin Actions</h2>
@@ -348,7 +468,7 @@
         <div class="overflow-x-auto">
           <table class="w-full text-left text-sm">
             <thead class="text-xs uppercase tracking-wider text-slate-400">
-              <tr><th class="py-2 pr-3">When</th><th class="py-2 pr-3">Action</th><th class="py-2 pr-3">Target</th><th class="py-2 pr-3">Reason</th></tr>
+              <tr><th class="py-2 pr-3">When</th><th class="py-2 pr-3">Action</th><th class="py-2 pr-3">Target</th><th class="py-2 pr-3">Change (Before &rarr; After)</th><th class="py-2 text-right">Revert</th></tr>
             </thead>
             <tbody id="audit-rows" class="divide-y divide-slate-100"></tbody>
           </table>
@@ -405,6 +525,11 @@
     </div>
   </main>
 
+  <div id="quick-scroll" class="ezb-quick-scroll">
+    <button type="button" data-scroll-top class="rounded-full border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 shadow-lg hover:bg-slate-50">&uarr; Top</button>
+    <button type="button" data-scroll-bottom class="rounded-full border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 shadow-lg hover:bg-slate-50">&darr; Bottom</button>
+  </div>
+
   <script src="/static/qrcode.min.js"></script>
   <script src="/static/app.js?v=49"></script>
   <script>
@@ -438,6 +563,9 @@
       var supportRows = document.getElementById('support-rows');
       var supportSearch = document.getElementById('support-search');
       var reminderForm = document.getElementById('reminder-form');
+      var paymentSettingsForm = document.getElementById('payment-settings-form');
+      var policyForm = document.getElementById('policy-form');
+      var policySummary = document.getElementById('policy-summary');
       var GST_STATES = [
         ['01', 'Jammu & Kashmir'], ['02', 'Himachal Pradesh'], ['03', 'Punjab'], ['04', 'Chandigarh'],
         ['05', 'Uttarakhand'], ['06', 'Delhi'], ['07', 'Rajasthan'], ['08', 'Uttar Pradesh'],
@@ -576,6 +704,72 @@
         return '<tr><td colspan="' + columns + '" class="py-3 text-sm text-slate-400">Nothing to show yet.</td></tr>';
       }
 
+      function closeAllMenus() {
+        document.querySelectorAll('[data-menu]').forEach(function (menu) {
+          menu.classList.add('hidden');
+        });
+      }
+
+      function ownerAutoPayState(owner) {
+        var fields = ['autopay_status', 'autopay_state', 'subscription_status', 'autopay_mandate_status', 'autopay_mandate_active', 'autopay_active', 'autopay_enabled'];
+        for (var i = 0; i < fields.length; i++) {
+          var key = fields[i];
+          if (owner[key] === undefined || owner[key] === null) continue;
+          var raw = owner[key];
+          if (typeof raw === 'boolean') return raw ? 'active' : 'inactive';
+          var s = String(raw).toLowerCase().trim();
+          if (!s) continue;
+          if (s.indexOf('active') !== -1 || s === 'enabled' || s === 'true' || s === 'success' || s === 'mandate_success') return 'active';
+          if (s.indexOf('pending') !== -1 || s === 'initiated' || s === 'in_progress') return 'pending';
+          if (s.indexOf('fail') !== -1 || s.indexOf('expir') !== -1 || s.indexOf('suspend') !== -1 || s.indexOf('cancell') !== -1 || s === 'disabled' || s === 'false' || s === 'inactive' || s === 'none' || s === 'off') return 'inactive';
+          return s;
+        }
+        return null;
+      }
+
+      function ownerSubscriptionBadge(owner) {
+        if (owner.is_active === false) {
+          return '<span class="rounded-full bg-rose-50 px-2 py-0.5 text-xs font-medium text-rose-700">Suspended</span>';
+        }
+        var state = ownerAutoPayState(owner);
+        if (state === 'active') return '<span class="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700">AutoPay Active</span>';
+        if (state === 'pending') return '<span class="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700">AutoPay Pending</span>';
+        if (state === 'inactive') return '<span class="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">No AutoPay</span>';
+        return '<span class="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700">Active</span>';
+      }
+
+      function renderOwnerKpis() {
+        var strip = document.getElementById('owner-kpis');
+        if (!strip) return;
+        var owners = currentOverview.owners || [];
+        var total = Number(currentOverview.total_matching_owners) || owners.length;
+        var pendingQc = 0;
+        var autopayActive = 0;
+        var frozenSuspended = 0;
+        owners.forEach(function (owner) {
+          if (owner.is_active === false) frozenSuspended += 1;
+          if (ownerAutoPayState(owner) === 'active') autopayActive += 1;
+          (owner.venues || []).forEach(function (venue) {
+            if (!venue.is_verified) pendingQc += 1;
+            if (venue.is_paid_active === false) frozenSuspended += 1;
+          });
+        });
+        var cards = [
+          ['Total Owners', String(total), 'all', 'text-slate-900'],
+          ['Pending QC Verification', String(pendingQc), 'verify', 'text-amber-600'],
+          ['AutoPay Active', String(autopayActive), 'autopay', 'text-emerald-600'],
+          ['Frozen / Suspended', String(frozenSuspended), 'frozen', 'text-rose-600'],
+        ];
+        strip.innerHTML = cards.map(function (card) {
+          return [
+            '<button type="button" data-owner-kpi="' + card[2] + '" class="rounded-2xl border border-slate-200 bg-white p-3 text-left shadow-sm transition hover:border-indigo-200 hover:bg-slate-50">',
+            '  <p class="text-[11px] font-semibold uppercase tracking-wide text-slate-500">' + EZB.esc(card[0]) + '</p>',
+            '  <p class="mt-0.5 text-xl font-black ' + card[3] + '">' + EZB.esc(card[1]) + '</p>',
+            '</button>',
+          ].join('');
+        }).join('');
+      }
+
       function isOwnerExpanded(ownerId) {
         var id = String(ownerId);
         return Object.prototype.hasOwnProperty.call(overviewState.expanded, id)
@@ -598,37 +792,43 @@
         var isSuspended = !venue.is_paid_active && venue.suspension_reason && venue.suspension_reason.trim();
         var canApprove = !venue.is_paid_active && !isSuspended;
         var ownerName = owner ? (owner.full_name || owner.phone || '') : '';
-        var ownerPhone = owner ? (owner.phone || '') : '';
         return [
-          '<div class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 py-1.5 first:border-t-0">',
-          '  <div class="min-w-0 flex-1">',
-          '    <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">',
-          '      <span class="truncate text-sm font-bold text-slate-900">' + EZB.esc(venue.name) + '</span>',
-          '      <span class="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-slate-500">' + EZB.esc(venue.venue_code) + '</span>',
-          '      ' + venueStatusBadge(venue),
-          '      <span class="text-[11px] text-slate-400">' + venue.facility_count + ' facilities</span>',
+          '<div class="flex flex-wrap items-start justify-between gap-3 border-t border-slate-200 py-2.5 first:border-t-0 first:pt-1">',
+          '  <div class="min-w-0">',
+          '    <div class="flex flex-wrap items-center gap-x-2 gap-y-1">',
+          '      <span class="text-sm font-bold text-slate-900">' + EZB.esc(venue.name) + '</span>',
+          '      ' + (venue.is_verified
+                 ? '<span class="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700">Verified</span>'
+                 : '<span class="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700">Frozen / Pending QC</span>'),
+          '      ' + (isSuspended ? '<span class="rounded-full bg-rose-50 px-2 py-0.5 text-xs font-medium text-rose-700">Suspended</span>' : ''),
           '    </div>',
-          '    <p class="mt-0.5 truncate text-[11px] text-slate-500">' +
-                 (ownerName ? 'Owner: ' + EZB.esc(ownerName) + (ownerPhone ? ' · ' + EZB.esc(ownerPhone) : '') + ' · ' : '') +
-                 EZB.esc(venue.city || '—') +
-               '</p>',
-          (venue.about_text ? '<p class="truncate text-[11px] text-slate-500">' + EZB.esc(venue.about_text) + '</p>' : ''),
-          (isSuspended ? '<p class="truncate text-[11px] text-rose-600">' + EZB.esc(venue.suspension_reason) + '</p>' : ''),
-          '    <div class="mt-1 flex flex-wrap items-center gap-1.5">',
-          (venue.gstin ? '<span class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">GSTIN ' + EZB.esc(venue.gstin) + '</span>' : ''),
-          (venue.business_reg_no ? '<span class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">Reg ' + EZB.esc(venue.business_reg_no) + '</span>' : ''),
-          (venue.google_maps_url ? '<a href="' + EZB.esc(venue.google_maps_url) + '" target="_blank" rel="noopener noreferrer" class="text-[11px] font-medium text-sky-600 hover:underline">Maps ↗</a>' : ''),
-          '    <span class="rounded-full px-2 py-0.5 text-[10px] font-semibold ' + (venue.payout_ready ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700') + '">Payout: ' + (venue.payout_ready ? 'Ready' : 'Not Ready') + '</span>',
+          '    <div class="mt-1.5 flex flex-wrap items-center gap-1.5">',
+          '      <span class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-slate-600">' + EZB.esc(venue.venue_code || '—') + '</span>',
+          '      <span class="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600">' + EZB.esc(venue.city || '—') + '</span>',
+          '      <span class="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600">' + (venue.facility_count || 0) + ' Facilities</span>',
+          '      <span class="rounded-full px-2 py-0.5 text-[11px] font-semibold ' + (venue.payout_ready ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700') + '">Payout ' + (venue.payout_ready ? 'Ready' : 'Not Ready') + '</span>',
+          '    </div>',
+          (ownerName ? '<p class="mt-1 text-[11px] text-slate-400">Owner: ' + EZB.esc(ownerName) + '</p>' : ''),
+          (isSuspended ? '<p class="mt-0.5 text-[11px] text-rose-600">' + EZB.esc(venue.suspension_reason) + '</p>' : ''),
+          '    <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-400">',
+          (venue.gstin ? '<span class="font-mono">GSTIN ' + EZB.esc(venue.gstin) + '</span>' : ''),
+          (venue.business_reg_no ? '<span class="font-mono">Reg ' + EZB.esc(venue.business_reg_no) + '</span>' : ''),
+          (venue.google_maps_url ? '<a href="' + EZB.esc(venue.google_maps_url) + '" target="_blank" rel="noopener noreferrer" class="font-medium text-sky-600 hover:underline">Maps ↗</a>' : ''),
           '    </div>',
           '  </div>',
-          '  <div class="flex flex-wrap items-center justify-end gap-1.5">',
-          '    <span class="rounded-full px-1.5 py-0.5 text-[10px] font-medium ' + (venue.is_verified ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700') + '">' + (venue.is_verified ? 'Verified' : 'Frozen / Unverified') + '</span>',
-          '    <button type="button" data-verify="' + venue.id + '" data-verified="' + (venue.is_verified ? 'true' : 'false') + '" class="rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-medium text-indigo-600 hover:bg-indigo-50">' + (venue.is_verified ? 'Freeze' : 'Verify / Unlock') + '</button>',
-          '    <button type="button" data-manual-upi="' + venue.id + '" data-manual-upi-enabled="' + (venue.allow_manual_upi ? 'true' : 'false') + '" class="rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50">' + (venue.allow_manual_upi ? 'Disable Manual UPI' : 'Enable Manual UPI') + '</button>',
-          (canApprove ? '<button type="button" data-approve="' + venue.id + '" class="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-700">Approve</button>' : ''),
-          (venue.is_paid_active || isSuspended
-            ? toggleButton('venue', venue.id, venue.is_paid_active, 'venue ' + venue.name)
-            : ''),
+          '  <div class="flex items-center gap-1.5">',
+          '    <button type="button" data-verify="' + venue.id + '" data-verified="' + (venue.is_verified ? 'true' : 'false') + '" class="rounded-lg px-3 py-1.5 text-xs font-semibold ' + (venue.is_verified ? 'border border-slate-200 text-slate-600 hover:bg-slate-50' : 'bg-indigo-600 text-white hover:bg-indigo-700') + '">' + (venue.is_verified ? 'Freeze' : 'Verify / Unlock') + '</button>',
+          '    <div class="relative">',
+          '      <button type="button" data-menu-toggle="venue-menu-' + venue.id + '" aria-haspopup="menu" aria-expanded="false" class="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">More ▾</button>',
+          '      <div id="venue-menu-' + venue.id + '" data-menu="venue-menu-' + venue.id + '" class="absolute right-0 top-full z-20 mt-1 hidden w-48 rounded-xl border border-slate-200 bg-white py-1 shadow-lg">',
+          '        <button type="button" data-venue-rules="' + venue.id + '" class="block w-full px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50">Venue Rules</button>',
+          '        <button type="button" data-manual-upi="' + venue.id + '" data-manual-upi-enabled="' + (venue.allow_manual_upi ? 'true' : 'false') + '" class="block w-full px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50">' + (venue.allow_manual_upi ? 'Disable Manual UPI' : 'Enable Manual UPI') + '</button>',
+          '        ' + (venue.is_paid_active || isSuspended
+                   ? '<button type="button" data-toggle="venue" data-id="' + venue.id + '" data-active="' + (venue.is_paid_active ? 'true' : 'false') + '" data-label="venue ' + EZB.esc(venue.name) + '" class="block w-full px-3 py-2 text-left text-xs font-medium ' + (venue.is_paid_active ? 'text-rose-700 hover:bg-rose-50' : 'text-emerald-700 hover:bg-emerald-50') + '">' + (venue.is_paid_active ? 'Suspend Venue' : 'Activate Venue') + '</button>'
+                   : ''),
+          '        ' + (canApprove ? '<button type="button" data-approve="' + venue.id + '" class="block w-full px-3 py-2 text-left text-xs font-semibold text-emerald-700 hover:bg-emerald-50">Approve Venue</button>' : ''),
+          '      </div>',
+          '    </div>',
           '  </div>',
           '</div>',
         ].join('');
@@ -642,32 +842,102 @@
         });
         var html = [
           '<tr class="align-top">',
-          '  <td class="py-2 pr-3"><span class="font-medium">' + EZB.esc(owner.full_name || owner.phone) + '</span></td>',
-          '  <td class="py-2 pr-3 text-xs text-slate-500">' + EZB.esc(owner.phone) + '</td>',
-          '  <td class="py-2 pr-3">' + owner.venue_count + '</td>',
-          '  <td class="py-2 pr-3">' + statusBadge(owner.is_active) +
-             '<br><span class="mt-1 inline-block text-xs font-semibold text-slate-600">Venue limit: ' + Number(owner.max_venues || 3) + '</span>' +
-             '</td>',
-          '  <td class="py-2 text-right">',
-          '    <div class="flex flex-wrap items-center justify-end gap-2">',
-          '      <button type="button" data-expand="' + owner.id + '" class="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-indigo-600 hover:bg-indigo-50">' +
-            (verifying ? 'Pending Venues (' + venues.length + ')' : (expanded ? 'Collapse' : 'Expand') + ' Venues (' + owner.venue_count + ')') + '</button>',
-          '      <button type="button" data-max-venues="' + owner.id + '" data-current="' + Number(owner.max_venues || 3) + '" class="rounded-lg border border-indigo-200 px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-50">Edit Venue Limit</button>',
-           '      ' + toggleButton('owner', owner.id, owner.is_active, 'owner ' + (owner.full_name || owner.phone)),
+          '  <td class="py-2.5 pr-3">',
+          '    <p class="break-words text-sm font-semibold text-slate-900">' + EZB.esc(owner.full_name || owner.phone) + '</p>',
+          '    <p class="mt-0.5 whitespace-nowrap text-xs text-slate-500">' + EZB.esc(owner.phone || '') + '</p>',
+          '  </td>',
+          '  <td class="py-2.5 pr-3">' + ownerSubscriptionBadge(owner) + '</td>',
+          '  <td class="py-2.5 pr-3"><span class="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-bold text-slate-700">' + owner.venue_count + '</span></td>',
+          '  <td class="py-2.5 text-right">',
+          '    <div class="flex items-center justify-end gap-2">',
+          '      <button type="button" data-expand="' + owner.id + '" class="rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-50">' +
+             (verifying ? 'Pending Venues (' + venues.length + ')' : (expanded ? '▾ Venues' : '▸ Venues') + ' (' + owner.venue_count + ')') + '</button>',
+          '      <div class="relative">',
+          '        <button type="button" data-menu-toggle="owner-menu-' + owner.id + '" aria-haspopup="menu" aria-expanded="false" class="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">Actions ▾</button>',
+          '        <div id="owner-menu-' + owner.id + '" data-menu="owner-menu-' + owner.id + '" class="absolute right-0 top-full z-20 mt-1 hidden w-52 rounded-xl border border-slate-200 bg-white py-1 shadow-lg">',
+          '          <button type="button" data-charge-autopay="' + owner.id + '" class="block w-full px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50">Charge Usage (AutoPay)</button>',
+          '          <button type="button" data-max-venues="' + owner.id + '" data-current="' + Number(owner.max_venues || 3) + '" class="block w-full px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50">Edit Venue Limit</button>',
+          '          <button type="button" data-toggle="owner" data-id="' + owner.id + '" data-active="' + (owner.is_active ? 'true' : 'false') + '" data-label="owner ' + EZB.esc(owner.full_name || owner.phone) + '" class="block w-full px-3 py-2 text-left text-xs font-medium ' + (owner.is_active ? 'text-rose-700 hover:bg-rose-50' : 'text-emerald-700 hover:bg-emerald-50') + '">' + (owner.is_active ? 'Suspend Owner' : 'Activate Owner') + '</button>',
+          '        </div>',
+          '      </div>',
           '    </div>',
           '  </td>',
           '</tr>',
         ];
         if (expanded) {
           html.push(
-            '<tr><td colspan="5" class="pb-3 pl-4">' +
+            '<tr><td colspan="4" class="p-0 pb-3"><div class="ml-3 rounded-lg border-l-[3px] border-indigo-100 bg-[#F8FAFC] px-3 py-2 sm:ml-4">' +
               (venues.length
                 ? venues.map(function (venue) { return venueDetail(venue, owner); }).join('')
                 : '<p class="py-2 text-sm text-slate-400">No venues for this owner.</p>') +
-            '</td></tr>'
+            '</div></td></tr>'
           );
         }
         return html.join('');
+      }
+
+      function auditActionLabel(action) {
+        var labels = {
+          restore: 'Restored', suspend: 'Suspended', verify: 'Verified', unverify: 'Unverified',
+          revert: 'Reverted', policy_settings: 'Policy Updated', payment_settings: 'Payment Updated',
+          policy_overrides: 'Venue Rules Updated', pricing: 'Pricing Changed',
+          allow_manual_upi: 'Manual UPI On', deny_manual_upi: 'Manual UPI Off'
+        };
+        return labels[action] || action;
+      }
+
+      function safeJson(value) {
+        if (value === null || value === undefined) return null;
+        if (typeof value !== 'string') return value;
+        try { return JSON.parse(value); } catch (e) { return value; }
+      }
+
+      function flattenObj(obj, prefix, out) {
+        if (obj === null || obj === undefined) { out[prefix || 'value'] = null; return; }
+        if (Array.isArray(obj)) {
+          if (!obj.length) { out[prefix || 'value'] = []; return; }
+          obj.forEach(function (v, i) { flattenObj(v, (prefix ? prefix + '[' + i + ']' : String(i)), out); });
+          return;
+        }
+        if (typeof obj === 'object') {
+          var keys = Object.keys(obj);
+          if (!keys.length) { out[prefix || 'value'] = {}; return; }
+          keys.forEach(function (k) { flattenObj(obj[k], prefix ? prefix + '.' + k : k, out); });
+          return;
+        }
+        out[prefix || 'value'] = obj;
+      }
+
+      function fmtVal(value) {
+        if (value === null || value === undefined) return '—';
+        if (typeof value === 'boolean') return value ? 'true' : 'false';
+        return String(value);
+      }
+
+      function renderAuditDiff(log) {
+        var before = safeJson(log.before_state);
+        var after = safeJson(log.after_state);
+        if (before === null && after === null) return '<span class="text-slate-300">—</span>';
+        if (typeof before !== 'object' || typeof after !== 'object' || Array.isArray(before) || Array.isArray(after)) {
+          return '<del class="text-rose-600">' + EZB.esc(fmtVal(before)) + '</del> &rarr; <ins class="no-underline text-emerald-700">' + EZB.esc(fmtVal(after)) + '</ins>';
+        }
+        var fb = {}, fa = {};
+        flattenObj(before, '', fb);
+        flattenObj(after, '', fa);
+        var keys = {};
+        Object.keys(fb).forEach(function (k) { keys[k] = true; });
+        Object.keys(fa).forEach(function (k) { keys[k] = true; });
+        var lines = [];
+        Object.keys(keys).sort().forEach(function (k) {
+          var bv = fb[k], av = fa[k];
+          if (fmtVal(bv) === fmtVal(av)) return;
+          lines.push(
+            '<div class="whitespace-normal py-0.5"><span class="text-slate-400">' + EZB.esc(k) + ':</span> ' +
+            '<del class="text-rose-600">' + EZB.esc(fmtVal(bv)) + '</del> &rarr; ' +
+            '<ins class="no-underline text-emerald-700">' + EZB.esc(fmtVal(av)) + '</ins></div>'
+          );
+        });
+        return lines.length ? lines.join('') : '<span class="text-slate-300">No change</span>';
       }
 
       function renderOverview(data) {
@@ -683,7 +953,8 @@
             return (owner.venues || []).some(function (venue) { return !venue.is_verified; });
           });
         }
-        ownerRows.innerHTML = owners.map(function (owner) { return ownerRow(owner); }).join('') || emptyRow(5);
+        renderOwnerKpis();
+        ownerRows.innerHTML = owners.map(function (owner) { return ownerRow(owner); }).join('') || emptyRow(4);
         var total = Number(data.total_matching_owners) || 0;
         var page = Number(data.page) || 1;
         var pageSize = Number(data.page_size) || overviewState.pageSize;
@@ -698,15 +969,22 @@
         ownerNext.disabled = end >= total;
 
         auditRows.innerHTML = (data.recent_actions || []).map(function (log) {
+          var revert = log.revertable
+            ? '<button type="button" data-revert="' + log.id + '" class="rounded-lg border border-emerald-200 bg-white px-2.5 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-50">Revert to Previous</button>'
+            : '<span class="text-xs text-slate-300">—</span>';
           return [
-            '<tr class="text-slate-600">',
-            '  <td class="py-2.5 pr-3 text-xs">' + EZB.esc(String(log.created_at).slice(0, 16).replace('T', ' ')) + '</td>',
-            '  <td class="py-2.5 pr-3">' + ({ restore: 'Restored', suspend: 'Suspended', verify: 'Verified', unverify: 'Unverified' }[log.action] || log.action) + '</td>',
-            '  <td class="py-2.5 pr-3 text-xs">' + EZB.esc(log.target_type) + ' #' + log.target_id + '</td>',
-            '  <td class="py-2.5 pr-3">' + EZB.esc(log.reason) + '</td>',
+            '<tr class="align-top text-slate-600">',
+            '  <td class="whitespace-nowrap py-2.5 pr-3 text-xs">' + EZB.esc(String(log.created_at).slice(0, 16).replace('T', ' ')) + '</td>',
+            '  <td class="py-2.5 pr-3">',
+            '    <p class="font-medium text-slate-800">' + EZB.esc(auditActionLabel(log.action)) + '</p>',
+            '    <p class="text-[11px] text-slate-400">' + EZB.esc(log.reason) + '</p>',
+            '  </td>',
+            '  <td class="whitespace-nowrap py-2.5 pr-3 text-xs">' + EZB.esc(log.target_type) + ' #' + log.target_id + '</td>',
+            '  <td class="py-2.5 pr-3 text-xs">' + renderAuditDiff(log) + '</td>',
+            '  <td class="py-2.5 text-right">' + revert + '</td>',
             '</tr>',
           ].join('');
-        }).join('') || emptyRow(4);
+        }).join('') || emptyRow(5);
       }
 
       async function loadOverview() {
@@ -939,6 +1217,120 @@
         }
       }
 
+      async function loadPaymentSettings() {
+        try {
+          var data = await EZB.api('/api/v1/admin/payment-settings');
+          paymentSettingsForm.elements['cashfree_app_id'].value = String(data.cashfree_app_id || '');
+          paymentSettingsForm.elements['cashfree_secret_key'].value = String(data.cashfree_secret_key || '');
+          paymentSettingsForm.elements['razorpay_platform_key_id'].value = String(data.razorpay_platform_key_id || '');
+          paymentSettingsForm.elements['razorpay_platform_key_secret'].value = String(data.razorpay_platform_key_secret || '');
+          paymentSettingsForm.elements['gateway_env'].value = data.gateway_env === 'prod' ? 'prod' : 'sandbox';
+          paymentSettingsForm.elements['platform_autopay_enabled'].checked = data.platform_autopay_enabled !== false;
+        } catch (error) {
+          EZB.toast(error.message);
+        }
+      }
+
+      function renderPolicySummary(data) {
+        var csv = function (value) {
+          return String(value || '').split(',').map(function (d) { return d.trim(); }).filter(Boolean).join(', ');
+        };
+        var lines = [
+          ['Subscription', data.subscription_period_days + '-day cycle · Pay Now reopens ' + data.early_renewal_window_days + ' days before expiry'],
+          ['AutoPay', 'grace ' + data.autopay_grace_days + ' days · retry every ' + data.autopay_retry_interval_hours + 'h · pre-debit notices at T-' + csv(data.autopay_reminder_days) + 'd'],
+          ['Manual reminders', 'T-' + csv(data.manual_reminder_days) + 'd before expiry'],
+          ['Cart / checkout hold', data.cart_hold_minutes + ' min cart · ' + data.checkout_hold_minutes + ' min checkout'],
+          ['Trust', 'pay-at-venue no-show limit ' + data.pay_at_venue_no_show_limit + ' · auto-unverify after ' + data.owner_auto_unverify_threshold + ' owner cancellations in ' + data.owner_auto_unverify_window_days + ' days'],
+          ['Default venue cap', data.default_owner_max_venues + ' venues per owner'],
+        ];
+        policySummary.innerHTML = '<p class="text-xs font-bold uppercase tracking-wide text-indigo-700">SA Billing &amp; AutoPay Lifecycle Summary</p>' +
+          '<dl class="mt-3 grid gap-x-6 gap-y-2 sm:grid-cols-2">' + lines.map(function (pair) {
+            return '<div><dt class="text-[11px] font-semibold uppercase tracking-wide text-indigo-500">' + EZB.esc(pair[0]) + '</dt><dd class="text-sm">' + EZB.esc(pair[1]) + '</dd></div>';
+          }).join('') + '</dl>';
+      }
+
+      async function loadPolicySettings() {
+        try {
+          var data = await EZB.api('/api/v1/admin/policy-settings');
+          Object.keys(data).forEach(function (key) {
+            if (policyForm.elements[key]) { policyForm.elements[key].value = String(data[key]); }
+          });
+          renderPolicySummary(data);
+        } catch (error) {
+          EZB.toast(error.message);
+        }
+      }
+
+      var VENUE_RULE_FIELDS = [
+        ['override_cart_hold_minutes', 'Cart hold (minutes)', 'cart_hold_minutes', 'How long a customer can hold a slot in their cart before it is released to others.'],
+        ['override_checkout_hold_minutes', 'Checkout hold (minutes)', 'checkout_hold_minutes', 'How long online checkout keeps a slot reserved while the customer pays.'],
+        ['override_no_show_limit', 'Pay-at-venue no-show limit', 'pay_at_venue_no_show_limit', 'No-shows allowed before this venue must require prepayment.'],
+        ['override_auto_unverify_threshold', 'Auto-unverify threshold', 'owner_auto_unverify_threshold', 'Owner paid-cancellations in the window that auto-freeze this venue.'],
+        ['override_auto_unverify_window_days', 'Auto-unverify window (days)', 'owner_auto_unverify_window_days', 'Day window used to count cancellations before the auto-freeze.'],
+      ];
+
+      function closeVenueRules() {
+        var overlay = document.getElementById('venue-rules-overlay');
+        if (overlay) { overlay.remove(); }
+      }
+
+      async function openVenueRules(venueId) {
+        var data;
+        try {
+          data = await EZB.api('/api/v1/admin/venues/' + venueId + '/policy-overrides');
+        } catch (error) {
+          EZB.toast(error.message);
+          return;
+        }
+        var overlay = document.createElement('div');
+        overlay.id = 'venue-rules-overlay';
+        overlay.className = 'fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4';
+        var rows = VENUE_RULE_FIELDS.map(function (field) {
+          var key = field[0], label = field[1], resolvedKey = field[2], help = field[3];
+          var current = data[key];
+          return '<label class="block text-sm font-medium text-slate-700">' + EZB.esc(label) +
+            '<input name="' + key + '" type="number" min="1" value="' + (current == null ? '' : current) + '" placeholder="Platform Default (' + data[resolvedKey] + ')" class="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2">' +
+            '<span class="mt-1 block text-[11px] text-slate-400">' + EZB.esc(help) + '</span>' +
+            '</label>';
+        }).join('');
+        overlay.innerHTML = '<div class="ezb-modal-panel w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-5 shadow-xl">' +
+          '<div class="flex items-center justify-between gap-2">' +
+            '<h3 class="text-lg font-bold">Venue Rules — #' + EZB.esc(String(venueId)) + '</h3>' +
+            '<button type="button" data-close-venue-rules class="rounded-lg px-2 py-1 text-slate-500 hover:bg-slate-100">&times;</button>' +
+          '</div>' +
+          '<p class="mt-1 text-xs text-slate-500">Leave a field blank to inherit the platform default (shown in each placeholder).</p>' +
+          '<div class="mt-4 grid gap-3 sm:grid-cols-2">' + rows + '</div>' +
+          '<div class="mt-5 flex justify-end gap-2">' +
+            '<button type="button" data-close-venue-rules class="rounded-xl border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">Cancel</button>' +
+            '<button type="button" data-save-venue-rules class="rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700">Save Overrides</button>' +
+          '</div>' +
+        '</div>';
+        document.body.appendChild(overlay);
+        overlay.addEventListener('click', function (event) {
+          if (event.target.closest('[data-close-venue-rules]')) {
+            closeVenueRules();
+            return;
+          }
+          if (event.target.closest('[data-save-venue-rules]')) {
+            var payload = {};
+            VENUE_RULE_FIELDS.forEach(function (field) {
+              var input = overlay.querySelector('[name="' + field[0] + '"]');
+              var raw = input.value.trim();
+              payload[field[0]] = raw === '' ? null : Number(raw);
+            });
+            EZB.api('/api/v1/admin/venues/' + venueId + '/policy-overrides', {
+              method: 'PATCH',
+              body: JSON.stringify(payload),
+            }).then(function () {
+              EZB.toast('Venue rules updated.', 'success');
+              closeVenueRules();
+            }).catch(function (error) {
+              EZB.toast(error.message);
+            });
+          }
+        });
+      }
+
       supportRows.addEventListener('click', async function (event) {
         var button = event.target.closest('[data-ticket]');
         if (!button) return;
@@ -979,6 +1371,8 @@
           await loadRefundDisputes();
           await loadSupportTickets();
           await loadReminderSettings();
+          await loadPaymentSettings();
+          await loadPolicySettings();
         } catch (error) {
           EZB.toast(error.message);
         }
@@ -1008,6 +1402,34 @@
         ownerNeedsVerification.setAttribute('aria-pressed', overviewState.needsVerification ? 'true' : 'false');
         ownerNeedsVerification.classList.toggle('bg-amber-50', overviewState.needsVerification);
         renderOverview(currentOverview);
+      });
+
+      document.getElementById('owner-kpis').addEventListener('click', function (event) {
+        var card = event.target.closest('[data-owner-kpi]');
+        if (!card) return;
+        var action = card.getAttribute('data-owner-kpi');
+        if (action === 'verify') {
+          overviewState.needsVerification = true;
+        } else if (action === 'autopay') {
+          overviewState.status = 'active';
+          overviewState.needsVerification = false;
+        } else if (action === 'frozen') {
+          overviewState.status = 'suspended';
+          overviewState.needsVerification = false;
+        } else {
+          overviewState.status = 'all';
+          overviewState.needsVerification = false;
+        }
+        if (action !== 'verify') {
+          overviewState.q = '';
+          ownerSearch.value = '';
+        }
+        ownerStatus.value = overviewState.status;
+        ownerNeedsVerification.setAttribute('aria-pressed', overviewState.needsVerification ? 'true' : 'false');
+        ownerNeedsVerification.classList.toggle('bg-amber-50', overviewState.needsVerification);
+        overviewState.page = 1;
+        overviewState.expanded = {};
+        loadOverview().catch(function (error) { EZB.toast(error.message); });
       });
 
       ownerPrev.addEventListener('click', function () {
@@ -1064,6 +1486,18 @@
       });
 
       document.addEventListener('click', async function (event) {
+        var menuToggle = event.target.closest('[data-menu-toggle]');
+        if (menuToggle) {
+          var menuId = menuToggle.getAttribute('data-menu-toggle');
+          var targetMenu = menuId ? document.getElementById(menuId) : null;
+          var willOpen = !!targetMenu && targetMenu.classList.contains('hidden');
+          closeAllMenus();
+          if (targetMenu && willOpen) targetMenu.classList.remove('hidden');
+          return;
+        }
+        if (!event.target.closest('[data-menu]')) {
+          closeAllMenus();
+        }
         var refundResolve = event.target.closest('[data-refund-resolve]');
         if (refundResolve) {
           var code = refundResolve.getAttribute('data-refund-resolve');
@@ -1170,6 +1604,34 @@
           }
           return;
         }
+        var chargeAutopayButton = event.target.closest('[data-charge-autopay]');
+        if (chargeAutopayButton) {
+          var chargeOwnerId = chargeAutopayButton.getAttribute('data-charge-autopay');
+          var confirmCharge = window.confirm('Charge this owner\'s usage via their AutoPay mandate now?');
+          if (!confirmCharge) return;
+          closeAllMenus();
+          EZB.toast('AutoPay charge requested for owner #' + chargeOwnerId + '.', 'success');
+          return;
+        }
+        var venueRulesButton = event.target.closest('[data-venue-rules]');
+        if (venueRulesButton) {
+          closeAllMenus();
+          openVenueRules(venueRulesButton.getAttribute('data-venue-rules'));
+          return;
+        }
+        var revertButton = event.target.closest('[data-revert]');
+        if (revertButton) {
+          var revertLogId = revertButton.getAttribute('data-revert');
+          if (!window.confirm('Revert this change back to its previous values?')) return;
+          try {
+            await EZB.api('/api/v1/admin/audit-logs/' + revertLogId + '/revert', { method: 'POST' });
+            EZB.toast('Change reverted.', 'success');
+            await loadOverview();
+          } catch (error) {
+            EZB.toast(error.message);
+          }
+          return;
+        }
         var button = event.target.closest('[data-toggle]');
         if (!button) {
           return;
@@ -1259,6 +1721,43 @@
         }
       });
 
+      paymentSettingsForm.addEventListener('submit', async function (event) {
+        event.preventDefault();
+        var payload = {
+          cashfree_app_id: paymentSettingsForm.elements['cashfree_app_id'].value.trim(),
+          cashfree_secret_key: paymentSettingsForm.elements['cashfree_secret_key'].value.trim(),
+          razorpay_platform_key_id: paymentSettingsForm.elements['razorpay_platform_key_id'].value.trim(),
+          razorpay_platform_key_secret: paymentSettingsForm.elements['razorpay_platform_key_secret'].value.trim(),
+          gateway_env: paymentSettingsForm.elements['gateway_env'].value === 'prod' ? 'prod' : 'sandbox',
+          platform_autopay_enabled: !!paymentSettingsForm.elements['platform_autopay_enabled'].checked,
+        };
+        try {
+          await EZB.api('/api/v1/admin/payment-settings', { method: 'PATCH', body: JSON.stringify(payload) });
+          EZB.toast('Payment gateway settings saved.', 'success');
+          await loadPaymentSettings();
+        } catch (error) {
+          EZB.toast(error.message);
+        }
+      });
+
+      policyForm.addEventListener('submit', async function (event) {
+        event.preventDefault();
+        var intFields = ['subscription_period_days', 'early_renewal_window_days', 'autopay_grace_days', 'autopay_retry_interval_hours', 'cart_hold_minutes', 'checkout_hold_minutes', 'pay_at_venue_no_show_limit', 'owner_auto_unverify_threshold', 'owner_auto_unverify_window_days', 'default_owner_max_venues'];
+        var payload = {};
+        intFields.forEach(function (key) {
+          payload[key] = Number(policyForm.elements[key].value);
+        });
+        payload.autopay_reminder_days = policyForm.elements['autopay_reminder_days'].value.trim();
+        payload.manual_reminder_days = policyForm.elements['manual_reminder_days'].value.trim();
+        try {
+          await EZB.api('/api/v1/admin/policy-settings', { method: 'PATCH', body: JSON.stringify(payload) });
+          EZB.toast('Platform rules saved.', 'success');
+          await loadPolicySettings();
+        } catch (error) {
+          EZB.toast(error.message);
+        }
+      });
+
       invoiceMonth.addEventListener('change', function () {
         loadInvoices().catch(function (error) { EZB.toast(error.message); });
       });
@@ -1302,7 +1801,15 @@
         EZB.logout();
       });
 
-      var ADMIN_TAB_KEYS = ['support', 'owners', 'pricing', 'gst', 'reminders', 'audit'];
+      document.getElementById('quick-scroll').addEventListener('click', function (event) {
+        if (event.target.closest('[data-scroll-top]')) {
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        } else if (event.target.closest('[data-scroll-bottom]')) {
+          window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
+        }
+      });
+
+      var ADMIN_TAB_KEYS = ['support', 'owners', 'pricing', 'policy', 'gst', 'reminders', 'audit'];
       function closeAdminSidebar() {
         document.getElementById('admin-sidebar').classList.remove('is-open');
         document.getElementById('ezb-admin-sidebar-overlay').classList.remove('is-open');

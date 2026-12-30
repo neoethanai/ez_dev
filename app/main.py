@@ -137,6 +137,8 @@ def _run_reminder_cycle() -> None:
         reminder_service.process_upcoming_reminders(db)
         # T-10d / T-3d / T-1d Utility renewal reminders, once per billing cycle.
         subscription_service.process_subscription_reminders(db)
+        # AutoPay on-demand renewal debits at expiry, with a 3-day grace retry.
+        subscription_service.process_subscription_autopay_renewals(db)
 
 
 async def _reminder_loop() -> None:

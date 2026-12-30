@@ -819,13 +819,25 @@
           </div>
           <span id="subscription-status-badge" class="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-slate-600">…</span>
         </div>
+        <div id="subscription-qc-banner" class="mt-3 hidden rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-medium leading-relaxed text-amber-900"></div>
         <div class="mt-3 grid gap-2 text-sm text-slate-700 sm:grid-cols-2">
           <p>Plan: <strong id="subscription-plan">Pay-per-Venue</strong></p>
           <p>Renews on: <strong id="subscription-expiry">—</strong></p>
           <p>Amount due: <strong id="subscription-amount">₹0</strong></p>
-          <div class="flex flex-wrap items-center gap-2">
-            <label class="flex items-center gap-2 font-semibold"><input id="subscription-autopay" type="checkbox" class="h-4 w-4 rounded border-slate-300"> Enable AutoPay</label>
-            <span id="autopay-mandate-badge" class="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">…</span>
+          <div class="sm:col-span-2">
+            <div class="flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
+              <label class="relative inline-flex shrink-0 cursor-pointer items-center">
+                <input id="subscription-autopay" type="checkbox" checked class="peer sr-only">
+                <div class="h-6 w-11 rounded-full bg-slate-300 transition-colors peer-checked:bg-emerald-600 after:absolute after:left-0.5 after:top-0.5 after:h-5 after:w-5 after:rounded-full after:bg-white after:transition-all after:content-[''] peer-checked:after:translate-x-5"></div>
+              </label>
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="text-sm font-semibold text-slate-800">AutoPay</span>
+                  <span id="autopay-mandate-badge" class="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">On</span>
+                </div>
+                <p class="mt-1 text-xs leading-relaxed text-slate-600">AutoPay is enabled by default. You'll get a 7-day heads-up and a 24-hour pre-debit notice with the exact amount before every charge. Opt out anytime.</p>
+              </div>
+            </div>
           </div>
           <div class="sm:col-span-2">
             <label for="subscription-gstin" class="block text-xs font-semibold uppercase tracking-wide text-slate-500">Your Business GSTIN (Optional — for Input Tax Credit)</label>
@@ -2001,14 +2013,15 @@
       $('subscription-plan').textContent = sub.plan_name || 'Pay-per-Venue';
       $('subscription-expiry').textContent = shortDate(sub.period_end);
       $('subscription-consent-price').textContent = inrWhole(sub.amount_due_paise) + '/mo';
-      $('subscription-autopay').checked = !!sub.autopay_enabled;
+      $('subscription-autopay').checked = sub.autopay_enabled !== false;
       $('subscription-gstin').value = sub.gstin || '';
       $('subscription-gstin-status').textContent = sub.gstin
         ? 'Saved for GST invoices: ' + sub.gstin + '.'
         : 'Shown on EzziBook GST invoices for input tax credit.';
       var mandate = $('autopay-mandate-badge');
-      mandate.textContent = sub.autopay_enabled ? 'Mandate Active' : 'Will activate on next renewal';
-      mandate.className = 'rounded-full px-2 py-0.5 text-[10px] font-bold ' + (sub.autopay_enabled ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600');
+      var autopayOn = sub.autopay_enabled !== false;
+      mandate.textContent = autopayOn ? 'On' : 'Off';
+      mandate.className = 'rounded-full px-2 py-0.5 text-[10px] font-bold ' + (autopayOn ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600');
       $('subscription-consent').checked = !sub.needs_pricing_consent;
       $('subscription-consent-wrap').classList.toggle('bg-amber-50', !!sub.needs_pricing_consent);
       $('subscription-consent-wrap').classList.toggle('bg-emerald-50', !sub.needs_pricing_consent);
@@ -2016,7 +2029,16 @@
       var hasAddon = Number(sub.addon_due_paise || 0) > 0;
       // A paid cycle stays locked until the T-10d window so owners cannot pay twice.
       var active = sub.status === 'Active' && days !== null && days !== undefined && days > 10 && !hasAddon;
-      if (days === null || days === undefined) {
+      var pendingQc = !!sub.pending_verification;
+      var qcMessage = 'Your payment is confirmed and your profile has been submitted for quality & document verification. Verification typically takes 24–48 hours—your subscription period will start once approved.';
+      var qcBanner = $('subscription-qc-banner');
+      if (qcBanner) {
+        qcBanner.textContent = pendingQc ? qcMessage : '';
+        qcBanner.classList.toggle('hidden', !pendingQc);
+      }
+      if (pendingQc) {
+        summary.textContent = qcMessage;
+      } else if (days === null || days === undefined) {
         summary.textContent = 'No renewal date on file yet. Pay now to start a billing cycle.';
       } else if (active) {
         summary.textContent = 'Current cycle is paid. Renews on ' + shortDate(sub.period_end) + '.';
@@ -2026,10 +2048,20 @@
         summary.textContent = 'Renews in ' + days + ' day' + (days === 1 ? '' : 's') + '.';
       }
       var urgent = days !== null && days !== undefined && days <= 3;
-      badge.textContent = urgent ? 'Renewal Due' : (sub.status || 'Active');
-      badge.className = 'rounded-full px-2.5 py-1 text-[11px] font-bold ' + (urgent ? 'bg-rose-50 text-rose-700' : (active ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'));
+      if (pendingQc) {
+        badge.textContent = 'Pending QC Verification';
+        badge.className = 'rounded-full bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-700';
+      } else {
+        badge.textContent = urgent ? 'Renewal Due' : (sub.status || 'Active');
+        badge.className = 'rounded-full px-2.5 py-1 text-[11px] font-bold ' + (urgent ? 'bg-rose-50 text-rose-700' : (active ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'));
+      }
       var payBtn = $('subscription-pay-now');
-      if (active) {
+      if (pendingQc) {
+        $('subscription-amount').textContent = inrWhole(sub.amount_due_paise);
+        payBtn.textContent = 'Payment Confirmed — Pending QC';
+        payBtn.disabled = true;
+        payBtn.className = 'cursor-not-allowed rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-sm font-bold text-amber-800';
+      } else if (active) {
         $('subscription-amount').textContent = '₹0';
         payBtn.textContent = 'Paid through ' + shortDate(sub.period_end);
         payBtn.disabled = true;
@@ -6767,7 +6799,11 @@
     });
     $('subscription-autopay').addEventListener('change', function(){
       if (!state.subscription) return;
-      saveSubscriptionConsent({ accepted_pricing_plan_id: state.subscription.plan_id, autopay_enabled: this.checked }, 'AutoPay preference saved');
+      var enabled = this.checked;
+      saveSubscriptionConsent(
+        { autopay_enabled: enabled },
+        enabled ? 'AutoPay enabled.' : 'AutoPay turned off — mandate cancelled. No further auto-debits.'
+      );
     });
     $('subscription-gstin-save').addEventListener('click', function(){
       if (!state.subscription) return;

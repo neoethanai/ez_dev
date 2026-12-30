@@ -77,8 +77,52 @@
   </main>
 
   <footer class="border-t border-slate-200 bg-white py-6 text-center text-xs text-slate-500">
-    EzziBook · Privacy Policy v1.0 · OTP login and booking notifications with your consent · <a href="/terms" class="font-semibold text-indigo-700 underline">Terms</a>
+    <p class="mx-auto max-w-3xl px-4 leading-relaxed">© 2026 Parag Manubhai Khatri (Proprietor, EzziBook). All Rights Reserved.</p>
+    <p class="mx-auto mt-2 flex max-w-3xl flex-wrap items-center justify-center gap-x-2 gap-y-1 px-4">
+      <span>Privacy Policy v1.0</span>
+      <span aria-hidden="true">·</span>
+      <a href="/terms" class="font-semibold text-indigo-700 underline">Terms</a>
+      <span aria-hidden="true">·</span>
+      <button id="refund-policy-link" type="button" class="font-semibold text-indigo-700 underline">Refund &amp; Cancellation</button>
+    </p>
+    <p class="mx-auto mt-2 max-w-3xl px-4">
+      Contact Us:
+      <a href="mailto:support@ezzibook.in" class="font-semibold text-indigo-700 underline">support@ezzibook.in</a>
+      <span aria-hidden="true">·</span>
+      <a href="tel:+918087616404" class="font-semibold text-indigo-700 underline">+91 8087616404</a>
+    </p>
+    <p class="mx-auto mt-2 max-w-3xl px-4">OTP login and booking notifications with your consent.</p>
   </footer>
+
+  <div id="refund-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/50 p-4" role="dialog" aria-modal="true" aria-labelledby="refund-modal-title">
+    <div class="max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-5 text-left text-sm text-slate-700 shadow-xl">
+      <div class="flex items-start justify-between gap-3">
+        <h2 id="refund-modal-title" class="text-base font-bold text-slate-900">Refund &amp; Cancellation Policy</h2>
+        <button id="refund-modal-close" type="button" aria-label="Close refund policy" class="rounded-lg border border-slate-200 px-2 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-100">Close</button>
+      </div>
+      <div class="mt-3 space-y-3">
+        <p><span class="font-semibold text-slate-900">Venue bookings:</span> Cancellations requested before the slot start time are eligible for a refund as per the venue's cancellation window. Approved refunds are processed to the original payment method within 5–7 business days. No-shows and bookings cancelled after the slot begins are non-refundable.</p>
+        <p><span class="font-semibold text-slate-900">B2B SaaS subscriptions &amp; AutoPay:</span> Monthly/annual venue partner subscriptions may be cancelled at any time from the Owner Cockpit. AutoPay mandates can be opted out or cancelled directly from your bank/UPI app or the Owner Cockpit; cancellation stops future debits and does not refund the current billing cycle unless required by law.</p>
+        <p><span class="font-semibold text-slate-900">Contact for refunds:</span> <a href="mailto:support@ezzibook.in" class="font-semibold text-indigo-700 underline">support@ezzibook.in</a> · <a href="tel:+918087616404" class="font-semibold text-indigo-700 underline">+91 8087616404</a></p>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+      var modal = document.getElementById('refund-modal');
+      var openBtn = document.getElementById('refund-policy-link');
+      var closeBtn = document.getElementById('refund-modal-close');
+      if (!modal || !openBtn || !closeBtn) return;
+      function openModal() { modal.classList.remove('hidden'); modal.classList.add('flex'); }
+      function closeModal() { modal.classList.add('hidden'); modal.classList.remove('flex'); }
+      openBtn.addEventListener('click', openModal);
+      closeBtn.addEventListener('click', closeModal);
+      modal.addEventListener('click', function (event) { if (event.target === modal) closeModal(); });
+      document.addEventListener('keydown', function (event) { if (event.key === 'Escape') closeModal(); });
+    })();
+  </script>
 
   <script src="/static/app.js?v=49"></script>
   <script>
