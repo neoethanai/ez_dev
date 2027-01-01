@@ -34,8 +34,8 @@ class RazorpayOrderOut(BaseModel):
 
 class RazorpayVerifyIn(BaseModel):
     razorpay_order_id: str = Field(min_length=1, max_length=120)
-    razorpay_payment_id: str = Field(min_length=1, max_length=120)
-    razorpay_signature: str = Field(min_length=1, max_length=200)
+    razorpay_payment_id: str = Field(default="", max_length=120)
+    razorpay_signature: str = Field(default="", max_length=200)
 
 
 class ClaimUpiIn(BaseModel):

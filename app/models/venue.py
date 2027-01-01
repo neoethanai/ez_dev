@@ -16,12 +16,12 @@ class Venue(Base):
     name: Mapped[str] = mapped_column(String(150), nullable=False)
     venue_code: Mapped[str] = mapped_column(String(20), unique=True, index=True, nullable=False)
     address: Mapped[str] = mapped_column(String(300), nullable=False)
-    city: Mapped[str] = mapped_column(String(100), index=True, nullable=False)
+    city: Mapped[str] = mapped_column(String(255), index=True, nullable=False)
     latitude: Mapped[float | None] = mapped_column(Float, index=True, nullable=True)
     longitude: Mapped[float | None] = mapped_column(Float, index=True, nullable=True)
     google_maps_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     business_category: Mapped[str | None] = mapped_column(String(50), nullable=True)
-    registration_number: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    registration_number: Mapped[str | None] = mapped_column(String(255), nullable=True)
     # Owner-supplied verification details, reviewed inside the admin portal.
     about_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     gstin: Mapped[str | None] = mapped_column(String(20), nullable=True)
@@ -49,11 +49,11 @@ class Venue(Base):
     payout_mode: Mapped[str] = mapped_column(
         String(30), default="gateway_direct", server_default="gateway_direct", nullable=False
     )
-    gateway_linked_account_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
-    owner_upi_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    gateway_linked_account_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    owner_upi_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     # Direct-to-venue payments: customer money settles into the venue's own account.
-    razorpay_account_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
-    razorpay_key_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    razorpay_account_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    razorpay_key_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     # Secret is stored for gateway signature verification but never serialized on GET.
     razorpay_key_secret: Mapped[str | None] = mapped_column(String(200), nullable=True)
     # Plug-and-play gateway: "razorpay" | "cashfree" | "phonepe".
@@ -64,8 +64,8 @@ class Venue(Base):
     gateway_merchant_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
     # Cashfree Secret Key or PhonePe Salt Key; never serialized on GET.
     gateway_secret_key: Mapped[str | None] = mapped_column(String(200), nullable=True)
-    upi_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
-    upi_payee_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    upi_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    upi_payee_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     # Admin-controlled switch: direct UPI / manual UTR checkout is opt-in only.
     allow_manual_upi: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="false", nullable=False
@@ -192,7 +192,7 @@ class VenueStaff(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     venue_id: Mapped[int] = mapped_column(Integer, ForeignKey("venues.id"), index=True, nullable=False)
     user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), index=True, nullable=False)
-    staff_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    staff_name: Mapped[str] = mapped_column(String(255), nullable=False)
     staff_phone: Mapped[str] = mapped_column(String(20), nullable=False)
     # RBAC sub-role: "manager" (edit pricing/cancel) or "desk" (reception-only).
     staff_role: Mapped[str] = mapped_column(
@@ -287,11 +287,11 @@ class PaymentTransaction(Base):
     user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), index=True, nullable=False)
     venue_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("venues.id"), nullable=True)
     purpose: Mapped[str] = mapped_column(String(50), nullable=False)
-    gateway_order_id: Mapped[str] = mapped_column(String(100), unique=True, index=True, nullable=False)
-    gateway_payment_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    gateway_order_id: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
+    gateway_payment_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     # Manual quota unlocks must persist the UTR supplied by the owner.
     manual_utr: Mapped[str | None] = mapped_column(String(35), nullable=True)
-    gateway_linked_account_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    gateway_linked_account_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     amount_paise: Mapped[int] = mapped_column(Integer, nullable=False)
     included_facilities_quota: Mapped[int | None] = mapped_column(Integer, nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="created", nullable=False)

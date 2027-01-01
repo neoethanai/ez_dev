@@ -2597,6 +2597,8 @@ def create_razorpay_order(
         secret = (getattr(venue, "gateway_secret_key", None) or "").strip()
         if not payment.gateway_order_id.startswith("order_"):
             order_id = f"order_{secrets.token_hex(10)}"
+            raw_phone = "".join(ch for ch in str(getattr(user, "phone", None) or "") if ch.isdigit())
+            customer_phone = raw_phone[-10:] if len(raw_phone) >= 10 else "9999999999"
             try:
                 response = httpx.post(
                     f"{cashfree_base}/orders",
@@ -2612,18 +2614,39 @@ def create_razorpay_order(
                         "order_currency": "INR",
                         "customer_details": {
                             "customer_id": f"ezb_{user.id}",
-                            "customer_phone": (getattr(user, "phone", None) or "9999999999").strip(),
+                            "customer_phone": customer_phone,
                         },
                         "order_note": f"EzziBook {display_code}",
                         "order_meta": {"return_url": build_ticket_url(display_code)},
                     },
                     timeout=10,
                 )
-                response.raise_for_status()
+                if response.status_code >= 400:
+                    detail = "Cashfree order creation failed. Please try again."
+                    try:
+                        err = response.json() if response.content else {}
+                        if isinstance(err, dict):
+                            msg = str(err.get("message") or "").strip()
+                            if msg:
+                                detail = f"Cashfree: {msg[:200]}"
+                    except Exception:
+                        pass
+                    raise HTTPException(
+                        status_code=(
+                            status.HTTP_400_BAD_REQUEST
+                            if response.status_code < 500
+                            else status.HTTP_502_BAD_GATEWAY
+                        ),
+                        detail=detail,
+                    )
                 data = response.json() if response.content else {}
+                if not isinstance(data, dict):
+                    data = {}
                 order_id = str(data.get("order_id") or order_id)
                 payment_session_id = str(data.get("payment_session_id") or "").strip() or None
-            except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
+            except HTTPException:
+                raise
+            except (httpx.HTTPError, KeyError, TypeError, ValueError, AttributeError) as exc:
                 raise HTTPException(
                     status_code=status.HTTP_502_BAD_GATEWAY,
                     detail="Cashfree order creation failed. Please try again.",
@@ -2794,10 +2817,31 @@ def verify_razorpay_payment(
                 },
                 timeout=10,
             )
-            response.raise_for_status()
+            if response.status_code >= 400:
+                detail = "Cashfree payment verification failed. Please try again."
+                try:
+                    err = response.json() if response.content else {}
+                    if isinstance(err, dict):
+                        msg = str(err.get("message") or "").strip()
+                        if msg:
+                            detail = f"Cashfree: {msg[:200]}"
+                except Exception:
+                    pass
+                raise HTTPException(
+                    status_code=(
+                        status.HTTP_400_BAD_REQUEST
+                        if response.status_code < 500
+                        else status.HTTP_502_BAD_GATEWAY
+                    ),
+                    detail=detail,
+                )
             data = response.json() if response.content else {}
+            if not isinstance(data, dict):
+                data = {}
             order_status = str(data.get("order_status") or "").upper()
-        except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
+        except HTTPException:
+            raise
+        except (httpx.HTTPError, KeyError, TypeError, ValueError, AttributeError) as exc:
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail="Cashfree payment verification failed. Please try again.",

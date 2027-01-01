@@ -1442,9 +1442,19 @@
       function updateCartPaymentHint() {
         var hint = document.getElementById('cart-payment-hint');
         if (hint) {
-          hint.textContent = selectedCartPaymentMethod() === 'ONLINE'
-            ? 'Pay now by Razorpay / UPI and unlock your ENTRY PASS instantly.'
-            : 'Instant ENTRY PASS · pay at the venue when you arrive.';
+          if (selectedCartPaymentMethod() === 'ONLINE') {
+            var gatewayName = 'Razorpay';
+            if (venue && venue.has_online_gateway && !venue.has_razorpay) {
+              var activeGateway = String(venue.payment_gateway || 'razorpay').toLowerCase();
+              gatewayName = activeGateway === 'cashfree' ? 'Cashfree'
+                : activeGateway === 'phonepe' ? 'PhonePe' : 'Razorpay';
+            }
+            hint.textContent = venue && venue.has_online_gateway
+              ? 'Pay now by ' + gatewayName + ' and unlock your ENTRY PASS instantly.'
+              : 'Pay now by Razorpay / UPI and unlock your ENTRY PASS instantly.';
+          } else {
+            hint.textContent = 'Instant ENTRY PASS · pay at the venue when you arrive.';
+          }
         }
         syncCartPaymentUi();
       }
@@ -1633,14 +1643,26 @@
           renderEntryPass(ticket);
           clearStoredBookingState();
         } else {
-          receiptCard.innerHTML = '';
-          mountPaymentCheckout(
-            result.cart_group_code,
-            result.total_paise,
-            currentBooking,
-            currentBooking.status
-          );
-          savePendingBooking();
+          var onlineGatewayReady = !!(venue && (venue.has_razorpay || venue.has_online_gateway));
+          if (currentBooking.payment_method === 'ONLINE' && onlineGatewayReady && result.total_paise > 0) {
+            savePendingBooking();
+            receiptCard.innerHTML = '<p class="text-sm text-slate-500">Complete your online payment to unlock your ENTRY PASS…</p>';
+            await payWithRazorpay(
+              result.cart_group_code,
+              result.total_paise,
+              currentBooking,
+              cartCheckout
+            );
+          } else {
+            receiptCard.innerHTML = '';
+            mountPaymentCheckout(
+              result.cart_group_code,
+              result.total_paise,
+              currentBooking,
+              currentBooking.status
+            );
+            savePendingBooking();
+          }
         }
         receiptCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
