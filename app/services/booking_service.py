@@ -1004,13 +1004,13 @@ def _send_entry_pass(db: Session, booking: Booking) -> None:
 
     display_start = min(starts) if starts else slot.start_time
     display_end = max(ends) if ends else slot.end_time
-    amount = "Free" if total_paise == 0 else f"â‚¹{total_paise / 100:.2f}"
+    amount = "Free" if total_paise == 0 else f"₹{total_paise / 100:.2f}"
     pass_code = group_code or (booking.booking_code or "").strip().upper()
     body_text = "\n".join(
         [
-            "ðŸŽŸï¸ EZZIBOOK ENTRY PASS",
-            f"{venue.name} Â· {facility.name}",
-            f"{slot.slot_date.strftime('%d %b %Y')} Â· "
+            "🎟️ EZZIBOOK ENTRY PASS",
+            f"{venue.name} · {facility.name}",
+            f"{slot.slot_date.strftime('%d %b %Y')} · "
             f"{display_start.strftime('%H:%M')} - {display_end.strftime('%H:%M')}",
             f"Amount: {amount}",
         ]
@@ -1019,7 +1019,7 @@ def _send_entry_pass(db: Session, booking: Booking) -> None:
         phone=user.phone,
         body_text=body_text,
         url=whatsapp_service.build_whatsapp_pass_url(pass_code, user.phone),
-        footer_text=f"{pass_code} Â· Show this at the counter",
+        footer_text=f"{pass_code} · Show this at the counter",
     )
     now = utc_now()
     for row in bookings:
@@ -3109,6 +3109,14 @@ def get_cart_ticket(db: Session, group_code: str) -> TicketOut:
     """Build one combined ENTRY PASS for every unit in a shared cart."""
     bookings = _cart_bookings(db, group_code)
     first = bookings[0]
+    if (
+        str(getattr(first, "status", "") or "").upper() == "PENDING_PAYMENT"
+        and str(getattr(first, "payment_status", "") or "").upper() != "PAID"
+        and getattr(first, "payment_transaction_id", None) is not None
+    ):
+        if reconcile_booking_payment(db, first):
+            bookings = _cart_bookings(db, group_code)
+            first = bookings[0]
     venue = db.get(Venue, first.venue_id)
     facility = db.get(Facility, first.facility_id)
     slot = db.get(Slot, first.slot_id)
@@ -3340,6 +3348,113 @@ def _entry_pass_access(
     return (_viewer_is_host(db, booking, viewer) or joined, joined)
 
 
+def reconcile_booking_payment(db: Session, booking: Booking) -> bool:
+    """Best-effort: if a pending online gateway payment was captured, confirm it."""
+    try:
+        if str(getattr(booking, "status", "") or "").upper() != "PENDING_PAYMENT":
+            return False
+        if str(getattr(booking, "payment_status", "") or "").upper() == "PAID":
+            return False
+        payment_id = getattr(booking, "payment_transaction_id", None)
+        if payment_id is None:
+            return False
+        payment = db.get(PaymentTransaction, payment_id)
+        if payment is None or (payment.status or "").lower() == "paid":
+            return False
+        order_id = (payment.gateway_order_id or "").strip()
+        if not order_id or not order_id.startswith("order_"):
+            return False
+        venue = db.get(Venue, booking.venue_id)
+        if venue is None:
+            return False
+        options = public_payment_options(venue, db=db)
+        gateway = (options.get("payment_gateway") or "razorpay").strip().lower()
+        gateway_mode = (options.get("gateway_mode") or "sandbox").strip().lower()
+        is_razorpay = bool(options.get("has_razorpay")) or gateway == "razorpay"
+        gateway_payment_id: str | None = None
+
+        if gateway == "cashfree" and options.get("has_online_gateway") and not is_razorpay:
+            cashfree_base = (
+                "https://sandbox.cashfree.com/pg"
+                if gateway_mode == "sandbox"
+                else "https://api.cashfree.com/pg"
+            )
+            merchant_id = (getattr(venue, "gateway_merchant_id", None) or "").strip()
+            secret = (getattr(venue, "gateway_secret_key", None) or "").strip()
+            resp = httpx.get(
+                f"{cashfree_base}/orders/{order_id}",
+                headers={
+                    "x-api-version": "2023-08-01",
+                    "x-client-id": merchant_id,
+                    "x-client-secret": secret,
+                },
+                timeout=8,
+            )
+            if resp.status_code >= 400:
+                return False
+            data = resp.json() if resp.content else {}
+            if not isinstance(data, dict) or str(data.get("order_status") or "").upper() != "PAID":
+                return False
+            gateway_payment_id = f"cf_{order_id}"
+        elif gateway == "phonepe" and options.get("has_online_gateway") and not is_razorpay:
+            phonepe_base = (
+                "https://api-preprod.phonepe.com/apis/pg-sandbox"
+                if gateway_mode == "sandbox"
+                else "https://api.phonepe.com/apis/hermes"
+            )
+            merchant_id = (getattr(venue, "gateway_merchant_id", None) or "").strip()
+            secret = (getattr(venue, "gateway_secret_key", None) or "").strip()
+            path = f"/pg/v1/status/{merchant_id}/{order_id}"
+            checksum = hashlib.sha256(f"{path}{secret}".encode("utf-8")).hexdigest() + "###1"
+            resp = httpx.get(
+                f"{phonepe_base}{path}",
+                headers={
+                    "Content-Type": "application/json",
+                    "X-VERIFY": checksum,
+                    "X-MERCHANT-ID": merchant_id,
+                    "accept": "application/json",
+                },
+                timeout=8,
+            )
+            if resp.status_code >= 400:
+                return False
+            data = resp.json() if resp.content else {}
+            if not isinstance(data, dict):
+                return False
+            code = str(data.get("code") or "").upper()
+            state = str(((data.get("data") or {}).get("state")) or "").upper()
+            if not (code == "PAYMENT_SUCCESS" or state == "COMPLETED"):
+                return False
+            gateway_payment_id = str(((data.get("data") or {}).get("transactionId")) or f"pp_{order_id}")
+        else:
+            # Razorpay cannot be safely confirmed without client signature.
+            return False
+
+        finalize_paid_transaction(db=db, gateway_order_id=order_id, gateway_payment_id=gateway_payment_id)
+        for row in db.execute(
+            select(Booking).where(Booking.payment_transaction_id == payment.id)
+        ).scalars().all():
+            if str(row.status).upper() != "CONFIRMED":
+                row.status = "confirmed"
+            row.payment_status = "PAID"
+            row.payment_method = getattr(row, "payment_method", "ONLINE") or "ONLINE"
+            db.add(row)
+        db.commit()
+        db.refresh(booking)
+        return True
+    except Exception:
+        logger.warning(
+            "Best-effort gateway reconcile failed for booking %s",
+            getattr(booking, "booking_code", None),
+            exc_info=True,
+        )
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        return False
+
+
 def get_booking_ticket(
     db: Session, booking_code: str, viewer: User | None = None, wa_token: str | None = None
 ) -> TicketOut:
@@ -3358,6 +3473,14 @@ def get_booking_ticket(
     if group_code:
         # Consolidated pass: child code or group code opens the full cart pass.
         return get_cart_ticket(db, group_code)
+    # Best-effort auto-reconcile: flip to PAID/CONFIRMED if gateway already captured.
+    if (
+        str(getattr(booking, "status", "") or "").upper() == "PENDING_PAYMENT"
+        and str(getattr(booking, "payment_status", "") or "").upper() != "PAID"
+        and getattr(booking, "payment_transaction_id", None) is not None
+    ):
+        if reconcile_booking_payment(db, booking):
+            booking = _get_booking_by_code(db, booking_code)
     if viewer is None and wa_token:
         viewer = whatsapp_service.whatsapp_pass_viewer(
             db,
@@ -4327,11 +4450,40 @@ def list_my_bookings(
         Slot.slot_date > now.date(),
         and_(Slot.slot_date == now.date(), Slot.start_time >= now.time()),
     )
+    phone_variants: list[str] = []
+    candidate_user_ids = [user.id]
+    normalized_phone = ""
+    try:
+        if user.phone:
+            normalized_phone = normalize_phone(str(user.phone))
+    except Exception:
+        normalized_phone = str(user.phone or "").strip()
+    if normalized_phone:
+        digits = re.sub(r"\D", "", normalized_phone)
+        phone_variants = list(
+            dict.fromkeys(
+                [
+                    normalized_phone,
+                    digits,
+                    f"+{digits}",
+                    f"0{digits[-10:]}" if len(digits) >= 10 else digits,
+                ]
+            )
+        )
+        same_phone_user_ids = list(
+            db.execute(select(User.id).where(User.phone.in_(phone_variants))).scalars().all()
+        )
+        for uid in same_phone_user_ids:
+            if uid not in candidate_user_ids:
+                candidate_user_ids.append(uid)
+    ownership_clause = Booking.user_id.in_(candidate_user_ids)
+    if phone_variants:
+        ownership_clause = or_(ownership_clause, Booking.customer_phone.in_(phone_variants))
     bookings = db.execute(
         select(Booking)
         .join(Slot, Booking.slot_id == Slot.id)
         .where(
-            Booking.user_id == user.id,
+            ownership_clause,
             func.upper(Booking.status) != CART_HOLD_STATUS,
         )
         .order_by(

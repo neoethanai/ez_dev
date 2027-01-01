@@ -142,6 +142,7 @@
       </div>
 
       <div id="ticket-actions" class="no-print grid grid-cols-2 gap-2 border-t border-slate-800 p-4">
+        <button id="ticket-complete-payment" type="button" class="hidden col-span-2 rounded-xl bg-emerald-600 px-3 py-2.5 text-xs font-semibold text-white hover:bg-emerald-500">Complete / Verify Payment</button>
         <button id="ticket-download" type="button" class="rounded-xl border border-slate-700 px-3 py-2.5 text-xs font-semibold text-slate-100 hover:bg-slate-800">Download Ticket</button>
         <button id="ticket-share" type="button" class="rounded-xl bg-emerald-500 px-3 py-2.5 text-xs font-semibold text-emerald-950 hover:bg-emerald-400">Share on WhatsApp</button>
       </div>
@@ -587,6 +588,19 @@
         disputeButton.classList.toggle('hidden', !canDispute);
         disputeButton.textContent = refundStatus === 'REFUND_DISPUTED' ? 'Update Refund Follow-up' : 'Report Refund Issue';
 
+        var statusUpper = String(ticket.status || '').toUpperCase();
+        var payStatusUpper = String(ticket.payment_status || ticket.refund_status || '').toUpperCase();
+        var methodUpper = String(ticket.payment_method || '').toUpperCase();
+        var canCompletePayment = showPass && !isCancelled
+          && (statusUpper === 'PENDING_PAYMENT' || payStatusUpper === 'UNPAID' || payStatusUpper === 'PENDING')
+          && ['ONLINE', 'RAZORPAY', 'UPI'].indexOf(methodUpper) >= 0
+          && Number(combinedTotal == null ? ticket.amount_paise : combinedTotal) > 0;
+        var completeBtn = document.getElementById('ticket-complete-payment');
+        completeBtn.classList.toggle('hidden', !canCompletePayment);
+        if (canCompletePayment) {
+          document.getElementById('ticket-actions').classList.remove('hidden');
+        }
+
         renderOpenGame(ticket, loggedIn, tokenOnlyView);
 
         loading.classList.add('hidden');
@@ -638,6 +652,98 @@
         link.download = 'ezzibook-confirmation-' + code + '.png';
         link.click();
       }
+
+      function loadRazorpayCheckout() {
+        if (window.Razorpay) return Promise.resolve(true);
+        return new Promise(function (resolve) {
+          var script = document.createElement('script');
+          script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+          script.onload = function () { resolve(!!window.Razorpay); };
+          script.onerror = function () { resolve(false); };
+          document.head.appendChild(script);
+        });
+      }
+
+      function loadCashfreeCheckout() {
+        if (window.Cashfree) return Promise.resolve(true);
+        return new Promise(function (resolve) {
+          var script = document.createElement('script');
+          script.src = 'https://sdk.cashfree.com/js/v3/cashfree.js';
+          script.onload = function () { resolve(!!window.Cashfree); };
+          script.onerror = function () { resolve(false); };
+          document.head.appendChild(script);
+        });
+      }
+
+      async function completePayment() {
+        if (!currentTicket) return;
+        var btn = document.getElementById('ticket-complete-payment');
+        if (!EZB.session().token) {
+          EZB.openAuthModal({ onSuccess: function () { renderAuthNav(); completePayment(); } });
+          return;
+        }
+        btn.disabled = true;
+        btn.textContent = 'Opening payment...';
+        try {
+          var code = currentTicket.booking_code;
+          var order = await EZB.api('/api/v1/public/bookings/' + encodeURIComponent(code) + '/razorpay/order', {
+            method: 'POST',
+            body: JSON.stringify({}),
+          });
+          if (order.gateway === 'cashfree' && order.payment_session_id) {
+            var cfReady = await loadCashfreeCheckout();
+            if (!cfReady || !window.Cashfree) throw new Error('Cashfree checkout is unavailable. Please try again.');
+            var cashfree = window.Cashfree({ mode: order.gateway_mode || 'sandbox' });
+            var cfResult = await cashfree.checkout({ paymentSessionId: order.payment_session_id, redirectTarget: '_modal' });
+            if (cfResult && cfResult.error) throw new Error(cfResult.error.message || 'Cashfree payment was not completed.');
+            await EZB.api('/api/v1/public/bookings/' + encodeURIComponent(code) + '/razorpay/verify', {
+              method: 'POST',
+              body: JSON.stringify({ razorpay_order_id: order.order_id, razorpay_payment_id: '', razorpay_signature: '' }),
+            });
+          } else if (order.gateway === 'phonepe' && order.redirect_url) {
+            window.location.href = order.redirect_url;
+            return;
+          } else {
+            var ready = await loadRazorpayCheckout();
+            if (!ready || !window.Razorpay) throw new Error('Razorpay checkout is unavailable. Please try again.');
+            await new Promise(function (resolve, reject) {
+              var checkout = new window.Razorpay({
+                key: order.razorpay_key_id,
+                amount: order.amount_paise,
+                currency: order.currency || 'INR',
+                name: 'EzziBook',
+                description: 'Booking ' + code,
+                order_id: order.order_id,
+                theme: { color: '#4f46e5' },
+                handler: async function (response) {
+                  try {
+                    await EZB.api('/api/v1/public/bookings/' + encodeURIComponent(code) + '/razorpay/verify', {
+                      method: 'POST',
+                      body: JSON.stringify({
+                        razorpay_order_id: response.razorpay_order_id,
+                        razorpay_payment_id: response.razorpay_payment_id,
+                        razorpay_signature: response.razorpay_signature,
+                      }),
+                    });
+                    resolve();
+                  } catch (err) { reject(err); }
+                },
+                modal: { ondismiss: function () { reject(new Error('Payment was not completed.')); } },
+              });
+              checkout.open();
+            });
+          }
+          await loadTicket();
+          EZB.toast('Payment verified. ENTRY PASS is ready.', 'success');
+        } catch (error) {
+          EZB.toast(error.message || 'Payment could not be completed.');
+        } finally {
+          btn.disabled = false;
+          btn.textContent = 'Complete / Verify Payment';
+        }
+      }
+
+      document.getElementById('ticket-complete-payment').addEventListener('click', completePayment);
 
       function downloadTicket() {
         if (currentTicket && String(currentTicket.pass_style || 'standard') === 'standard') {
