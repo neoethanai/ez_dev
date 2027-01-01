@@ -637,8 +637,10 @@
 
       function renderPlatformUpiQr(upi) {
         var vpa = String(upi || '').trim();
+        var panel = document.getElementById('platform-qr-panel');
         platformUpiValue.textContent = vpa || 'Set a Platform UPI ID to preview its scan code.';
         platformUpiQr.innerHTML = '';
+        if (panel) panel.classList.toggle('hidden', !vpa);
         if (!vpa) return;
         if (typeof QRCode !== 'function') {
           platformUpiQr.textContent = 'QR unavailable';
@@ -661,6 +663,7 @@
       function fillForm(plan) {
         form.elements['platform_upi_id'].value = String(plan.platform_upi_id || '');
         renderPlatformUpiQr(plan.platform_upi_id);
+        form.elements['notice_message'].value = String(plan.notice_message || '');
         form.elements['first_venue_price_rupees'].value = String((plan.first_venue_price == null ? plan.first_venue_paise : plan.first_venue_price) / 100);
         form.elements['additional_venue_price_rupees'].value = String((plan.additional_venue_price == null ? plan.additional_venue_paise : plan.additional_venue_price) / 100);
         form.elements['additional_category_price_rupees'].value = String((plan.additional_category_price == null ? plan.extra_facility_paise : plan.additional_category_price) / 100);

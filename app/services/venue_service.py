@@ -474,16 +474,32 @@ def _has_verified_contact(db: Session, venue: Venue) -> bool:
 
 
 MAX_VERIFICATION_ATTEMPTS = 3
-GATEWAY_VERIFICATION_AMOUNT_PAISE = 100  # ₹1 order check — never charged.
+GATEWAY_VERIFICATION_AMOUNT_PAISE = 100  # Rs.1 order check - never charged.
 INVALID_BUSINESS_REG_DETAIL = (
-    "Invalid GSTIN checksum or Udyam format — please check your certificate."
+    "Invalid GSTIN checksum or Udyam format - please check your certificate."
 )
 MAX_ATTEMPTS_DETAIL = (
     "Maximum automated verification attempts (3) reached. "
     "Please contact support with your certificate."
 )
-CASHFREE_API_BASE = "https://api.cashfree.com/pg"
-PHONEPE_API_BASE = "https://api.phonepe.com/apis/pg"
+CASHFREE_API_BASE_PROD = "https://api.cashfree.com/pg"
+CASHFREE_API_BASE_SANDBOX = "https://sandbox.cashfree.com/pg"
+PHONEPE_API_BASE_PROD = "https://api.phonepe.com/apis/pg"
+PHONEPE_API_BASE_SANDBOX = "https://api-preprod.phonepe.com/apis/pg-sandbox"
+
+
+def _cashfree_api_base(gateway_env: str | None = None, app_id: str | None = None) -> str:
+    env = (gateway_env or "").strip().lower()
+    key = (app_id or "").strip().upper()
+    if env == "sandbox" or key.startswith("TEST"):
+        return CASHFREE_API_BASE_SANDBOX
+    return CASHFREE_API_BASE_PROD
+
+
+def _phonepe_api_base(gateway_env: str | None = None) -> str:
+    if (gateway_env or "").strip().lower() == "sandbox":
+        return PHONEPE_API_BASE_SANDBOX
+    return PHONEPE_API_BASE_PROD
 
 
 def _verification_offline() -> bool:
@@ -493,34 +509,43 @@ def _verification_offline() -> bool:
     )
 
 
-def _has_live_gateway_keys(venue: Venue) -> bool:
-    """Require live gateway credentials (never test keys) for self-verification."""
+def _has_live_gateway_keys(venue: Venue, gateway_env: str = "prod") -> bool:
+    """Require gateway credentials; sandbox accepts test keys, prod requires live keys."""
     gateway = (getattr(venue, "payment_gateway", None) or "razorpay").strip().lower()
+    env = (gateway_env or "prod").strip().lower()
     if gateway in {"cashfree", "phonepe"}:
-        return bool(
-            (getattr(venue, "gateway_merchant_id", None) or "").strip()
-            and (getattr(venue, "gateway_secret_key", None) or "").strip()
-        )
-    return bool(
-        (getattr(venue, "razorpay_key_id", None) or "").startswith("rzp_live_")
-        and (getattr(venue, "razorpay_key_secret", None) or "").strip()
-    )
+        merchant_id = (getattr(venue, "gateway_merchant_id", None) or "").strip()
+        secret = (getattr(venue, "gateway_secret_key", None) or "").strip()
+        if not (merchant_id and secret):
+            return False
+        if env == "sandbox":
+            return True
+        return not merchant_id.upper().startswith("TEST")
+    key_id = (getattr(venue, "razorpay_key_id", None) or "").strip()
+    secret = (getattr(venue, "razorpay_key_secret", None) or "").strip()
+    if not (key_id and secret):
+        return False
+    if env == "sandbox":
+        return key_id.startswith("rzp_test_") or key_id.startswith("rzp_live_")
+    return key_id.startswith("rzp_live_")
 
 
-def _gateway_credentials_live(venue: Venue) -> bool:
-    """Free ₹1 order / auth check that the submitted live gateway keys are real."""
+def _gateway_credentials_live(venue: Venue, gateway_env: str = "prod") -> bool:
+    """Free Rs.1 order / auth check that the submitted gateway keys are real."""
     if _verification_offline():
         return True
     gateway = (getattr(venue, "payment_gateway", None) or "razorpay").strip().lower()
     receipt = f"verify_{venue.id}_{secrets.token_hex(4)}"
     try:
         if gateway == "cashfree":
+            app_id = (getattr(venue, "gateway_merchant_id", None) or "").strip()
+            secret = (getattr(venue, "gateway_secret_key", None) or "").strip()
             response = httpx.post(
-                f"{CASHFREE_API_BASE}/orders",
+                f"{_cashfree_api_base(gateway_env, app_id)}/orders",
                 headers={
                     "x-api-version": "2023-08-01",
-                    "x-client-id": (getattr(venue, "gateway_merchant_id", None) or "").strip(),
-                    "x-client-secret": (getattr(venue, "gateway_secret_key", None) or "").strip(),
+                    "x-client-id": app_id,
+                    "x-client-secret": secret,
                 },
                 json={
                     "order_id": f"order_{secrets.token_hex(8)}",
@@ -534,8 +559,10 @@ def _gateway_credentials_live(venue: Venue) -> bool:
                 timeout=10,
             )
         elif gateway == "phonepe":
+            merchant_id = (getattr(venue, "gateway_merchant_id", None) or "").strip()
+            salt_key = (getattr(venue, "gateway_secret_key", None) or "").strip()
             body = {
-                "merchantId": (getattr(venue, "gateway_merchant_id", None) or "").strip(),
+                "merchantId": merchant_id,
                 "merchantTransactionId": f"verify_{secrets.token_hex(8)}",
                 "merchantUserId": str(venue.owner_id),
                 "amount": GATEWAY_VERIFICATION_AMOUNT_PAISE,
@@ -545,19 +572,13 @@ def _gateway_credentials_live(venue: Venue) -> bool:
                 "mobileNumber": "9999999999",
                 "paymentInstrument": {"type": "PAY_PAGE"},
             }
-            salt_key = (getattr(venue, "gateway_secret_key", None) or "").strip()
-            payload = json.dumps(body)
-            checksum = (
-                hashlib.sha256((payload + "/pg/v1/pay" + salt_key).encode("utf-8")).hexdigest()
-                + "###1"
-            )
+            payload = base64.b64encode(json.dumps(body).encode("utf-8")).decode("utf-8")
+            path = "/pg/v1/pay"
+            checksum = hashlib.sha256((payload + path + salt_key).encode("utf-8")).hexdigest() + "###1"
             response = httpx.post(
-                f"{PHONEPE_API_BASE}/pg/v1/pay",
-                headers={
-                    "Content-Type": "application/json",
-                    "X-VERIFY": base64.b64encode(checksum.encode("utf-8")).decode("utf-8"),
-                },
-                content=payload,
+                f"{_phonepe_api_base(gateway_env)}{path}",
+                headers={"Content-Type": "application/json", "X-VERIFY": checksum},
+                json={"request": payload},
                 timeout=10,
             )
         else:

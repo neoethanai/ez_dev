@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 import logging
 import os
 import uuid
@@ -28,10 +30,19 @@ STANDARD_PLAN_CODE = "STANDARD"
 SUBSCRIPTION_RENEWAL_PURPOSE = "subscription_renewal"
 SUBSCRIPTION_PERIOD_DAYS = 30
 AUTOPAY_GRACE_DAYS = 3
-CASHFREE_API_BASE = "https://api.cashfree.com/pg"
+CASHFREE_API_BASE_PROD = "https://api.cashfree.com/pg"
+CASHFREE_API_BASE_SANDBOX = "https://sandbox.cashfree.com/pg"
 REMINDER_STAGE_ORDER = {"10d": 1, "7d": 2, "3d": 3, "1d": 4}
 DEFAULT_REMINDER_TEMPLATE = "subscription_renewal_reminder"
 DEFAULT_AUTOPAY_TEMPLATE = "subscription_autopay_predebit_notice"
+
+
+def _cashfree_api_base(gateway_env: str | None = None, app_id: str | None = None) -> str:
+    env = (gateway_env or "").strip().lower()
+    key = (app_id or "").strip().upper()
+    if env == "sandbox" or key.startswith("TEST"):
+        return CASHFREE_API_BASE_SANDBOX
+    return CASHFREE_API_BASE_PROD
 
 # SA-configurable billing / AutoPay lifecycle defaults (overridable via the
 # ``platform_settings`` key-value store and the policy-settings admin API).
@@ -391,6 +402,72 @@ def _require_pricing_consent(db: Session, owner: User) -> PlatformPricingPlan:
     return plan
 
 
+def _platform_gateway_config(db: Session) -> dict[str, str]:
+    return {
+        "gateway_env": (_setting(db, "gateway_env", "sandbox") or "sandbox").strip().lower(),
+        "cashfree_app_id": (_setting(db, "cashfree_app_id", "") or "").strip(),
+        "cashfree_secret_key": (_setting(db, "cashfree_secret_key", "") or "").strip(),
+        "razorpay_key_id": (_setting(db, "razorpay_key_id", "") or "").strip(),
+        "razorpay_key_secret": (_setting(db, "razorpay_key_secret", "") or "").strip(),
+    }
+
+
+def _subscription_offline() -> bool:
+    return _renewal_offline()
+
+
+def _create_platform_cashfree_order(db: Session, payment: PaymentTransaction, owner: User) -> dict[str, str] | None:
+    cfg = _platform_gateway_config(db)
+    app_id = cfg["cashfree_app_id"]
+    secret = cfg["cashfree_secret_key"]
+    if _subscription_offline() or not app_id or not secret:
+        return None
+    base = _cashfree_api_base(cfg["gateway_env"], app_id)
+    order_id = payment.gateway_order_id
+    try:
+        resp = httpx.post(
+            f"{base}/orders",
+            headers={"x-api-version": "2023-08-01", "x-client-id": app_id, "x-client-secret": secret, "Content-Type": "application/json"},
+            json={"order_id": order_id, "order_amount": int(payment.amount_paise) / 100, "order_currency": "INR", "customer_details": {"customer_id": f"owner_{owner.id}", "customer_phone": (owner.phone or "9999999999").strip()}, "order_note": "EzziBook subscription renewal"},
+            timeout=10,
+        )
+        resp.raise_for_status()
+        data = resp.json() if resp.content else {}
+        session_id = str(data.get("payment_session_id") or "").strip() or None
+        if not session_id:
+            return None
+        return {"gateway": "cashfree", "payment_session_id": session_id, "gateway_mode": "sandbox" if base == CASHFREE_API_BASE_SANDBOX else "production"}
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Cashfree subscription order create failed: %s", exc)
+        return None
+
+
+def _create_platform_razorpay_order(db: Session, payment: PaymentTransaction) -> dict[str, str] | None:
+    cfg = _platform_gateway_config(db)
+    key_id = cfg["razorpay_key_id"]
+    key_secret = cfg["razorpay_key_secret"]
+    if _subscription_offline() or not key_id or not key_secret:
+        return None
+    try:
+        resp = httpx.post(
+            f"{settings.RAZORPAY_API_URL.rstrip('/')}/orders",
+            auth=(key_id, key_secret),
+            json={"amount": int(payment.amount_paise), "currency": "INR", "receipt": payment.gateway_order_id, "notes": {"purpose": SUBSCRIPTION_RENEWAL_PURPOSE, "user_id": str(payment.user_id)}},
+            headers={"Idempotency-Key": payment.gateway_order_id},
+            timeout=10,
+        )
+        resp.raise_for_status()
+        data = resp.json() if resp.content else {}
+        rp_order_id = str(data.get("id") or "").strip()
+        if not rp_order_id:
+            return None
+        payment.gateway_order_id = rp_order_id
+        return {"gateway": "razorpay", "razorpay_order_id": rp_order_id, "razorpay_key_id": key_id}
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Razorpay subscription order create failed: %s", exc)
+        return None
+
+
 def initiate_subscription_payment(db: Session, owner: User) -> SubscriptionPaymentOut:
     """Create one renewal transaction at the live plan price."""
     plan = _require_pricing_consent(db, owner)
@@ -426,6 +503,13 @@ def initiate_subscription_payment(db: Session, owner: User) -> SubscriptionPayme
     owner.autopay_enabled = True
     db.add(payment)
     db.add(owner)
+    db.flush()
+
+    gateway_fields: dict[str, str] | None = None
+    gateway_fields = _create_platform_cashfree_order(db, payment, owner)
+    if gateway_fields is None:
+        gateway_fields = _create_platform_razorpay_order(db, payment)
+    db.add(payment)
     db.commit()
     db.refresh(payment)
     return SubscriptionPaymentOut(
@@ -434,6 +518,11 @@ def initiate_subscription_payment(db: Session, owner: User) -> SubscriptionPayme
         status=payment.status,
         plan_id=payment.plan_id,
         period_end=subscription_period_end(owner),
+        gateway=(gateway_fields or {}).get("gateway"),
+        gateway_mode=(gateway_fields or {}).get("gateway_mode"),
+        payment_session_id=(gateway_fields or {}).get("payment_session_id"),
+        razorpay_order_id=(gateway_fields or {}).get("razorpay_order_id"),
+        razorpay_key_id=(gateway_fields or {}).get("razorpay_key_id"),
     )
 
 

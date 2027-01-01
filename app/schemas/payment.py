@@ -10,17 +10,26 @@ class PublicPaymentOptionsOut(BaseModel):
     upi_id: str | None = None
     upi_payee_name: str | None = None
     allow_pay_at_venue: bool = False
+    # Gateway-aware fields (backward compatible). has_razorpay kept for existing clients.
+    payment_gateway: str = "razorpay"
+    gateway_mode: str | None = None  # cashfree: sandbox|production
+    has_online_gateway: bool = False
 
 
 class RazorpayOrderOut(BaseModel):
-    """Order details the customer browser needs to open Razorpay Checkout."""
+    """Order details the customer browser needs to open Razorpay/Cashfree Checkout."""
 
     booking_code: str
     order_id: str
-    razorpay_key_id: str
+    razorpay_key_id: str | None = None
     amount_paise: int
     currency: str = "INR"
     ticket_url: str | None = None
+    # Gateway-aware optional fields (backward compatible)
+    gateway: str = "razorpay"
+    gateway_mode: str | None = None
+    payment_session_id: str | None = None
+    redirect_url: str | None = None
 
 
 class RazorpayVerifyIn(BaseModel):

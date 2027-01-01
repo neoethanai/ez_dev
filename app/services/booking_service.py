@@ -1,4 +1,4 @@
-import hashlib
+﻿import hashlib
 import hmac
 import logging
 import re
@@ -486,23 +486,47 @@ def _normalized_payment_mode(value: str | None) -> str:
     return mode if mode in {"ONLINE_ONLY", "PAY_AT_VENUE", "BOTH"} else "BOTH"
 
 
-def _venue_has_online_payment(venue: Venue | None) -> bool:
+def _venue_gateway_mode(db: Session, venue: Venue) -> str:
+    gateway_env = (global_platform_setting(db, "gateway_env", "sandbox") or "sandbox").strip().lower()
+    merchant_id = (getattr(venue, "gateway_merchant_id", None) or "").strip().upper()
+    if gateway_env == "sandbox" or merchant_id.startswith("TEST"):
+        return "sandbox"
+    return "production"
+
+
+def _venue_has_gateway_credentials(db: Session, venue: Venue | None) -> bool:
+    if venue is None:
+        return False
+    gateway = (getattr(venue, "payment_gateway", None) or "razorpay").strip().lower()
+    if gateway not in {"cashfree", "phonepe"}:
+        return False
+    merchant_id = (getattr(venue, "gateway_merchant_id", None) or "").strip()
+    secret = (getattr(venue, "gateway_secret_key", None) or "").strip()
+    if not (merchant_id and secret):
+        return False
+    if _venue_gateway_mode(db, venue) == "sandbox":
+        return True
+    return not merchant_id.upper().startswith("TEST")
+
+
+def _venue_has_online_payment(venue: Venue | None, db: Session | None = None) -> bool:
     if venue is None:
         return False
     has_razorpay = bool(
         (venue.razorpay_key_id or "").strip()
         and (venue.razorpay_key_secret or "").strip()
     )
+    has_gateway = bool(db is not None and _venue_has_gateway_credentials(db, venue))
     has_manual_upi = bool(
         getattr(venue, "allow_manual_upi", False)
         and getattr(venue, "is_verified", False)
         and (venue.upi_id or "").strip()
     )
-    return has_razorpay or has_manual_upi
+    return has_razorpay or has_gateway or has_manual_upi
 
 
 def public_payment_options(
-    venue: Venue | None, facilities: list[Facility] | None = None
+    venue: Venue | None, facilities: list[Facility] | None = None, db: Session | None = None
 ) -> dict[str, Any]:
     """Return only customer-safe payment capabilities; never return a secret."""
     if venue is None:
@@ -512,11 +536,20 @@ def public_payment_options(
             "upi_id": None,
             "upi_payee_name": None,
             "allow_pay_at_venue": False,
+            "has_online_gateway": False,
+            "payment_gateway": "razorpay",
+            "gateway_mode": "sandbox",
         }
     is_verified = bool(getattr(venue, "is_verified", False))
     has_razorpay = is_verified and bool(
         (venue.razorpay_key_id or "").strip() and (venue.razorpay_key_secret or "").strip()
     )
+    payment_gateway = (getattr(venue, "payment_gateway", None) or "razorpay").strip().lower()
+    if payment_gateway not in {"razorpay", "cashfree", "phonepe"}:
+        payment_gateway = "razorpay"
+    gateway_mode = _venue_gateway_mode(db, venue) if db is not None else "sandbox"
+    has_gateway = is_verified and bool(db is not None and _venue_has_gateway_credentials(db, venue))
+    has_online_gateway = bool(has_razorpay or has_gateway)
     # Direct UPI / manual UTR checkout is opt-in and requires admin verification.
     allow_manual_upi = bool(
         getattr(venue, "allow_manual_upi", False) and is_verified
@@ -530,7 +563,7 @@ def public_payment_options(
     venue_mode = _normalized_payment_mode(getattr(venue, "payment_mode", None))
     if not pay_at_venue_modes and (
         venue_mode == "PAY_AT_VENUE"
-        or (venue_mode == "BOTH" and not (has_razorpay or allow_manual_upi))
+        or (venue_mode == "BOTH" and not (has_online_gateway or allow_manual_upi))
     ):
         # The venue-level Pay at Venue switch must not be defeated by a stale
         # unit-level ONLINE_ONLY flag, especially when no online route exists.
@@ -543,6 +576,9 @@ def public_payment_options(
         if allow_manual_upi
         else None,
         "allow_pay_at_venue": bool(pay_at_venue_modes) and is_verified,
+        "has_online_gateway": has_online_gateway,
+        "payment_gateway": payment_gateway,
+        "gateway_mode": gateway_mode,
     }
 
 
@@ -656,7 +692,7 @@ def _to_out(db: Session, booking: Booking) -> BookingOut:
         refunded_at=getattr(booking, "refunded_at", None),
         refund_escalated_at=getattr(booking, "refund_escalated_at", None),
         refund_escalation_note=getattr(booking, "refund_escalation_note", None),
-        **public_payment_options(venue),
+        **public_payment_options(venue, db=db),
         gateway_order_id=gateway_order_id,
         confirmation_sent_via=booking.confirmation_sent_via,
         payout_mode=payout_mode,
@@ -968,13 +1004,13 @@ def _send_entry_pass(db: Session, booking: Booking) -> None:
 
     display_start = min(starts) if starts else slot.start_time
     display_end = max(ends) if ends else slot.end_time
-    amount = "Free" if total_paise == 0 else f"₹{total_paise / 100:.2f}"
+    amount = "Free" if total_paise == 0 else f"â‚¹{total_paise / 100:.2f}"
     pass_code = group_code or (booking.booking_code or "").strip().upper()
     body_text = "\n".join(
         [
-            "🎟️ EZZIBOOK ENTRY PASS",
-            f"{venue.name} · {facility.name}",
-            f"{slot.slot_date.strftime('%d %b %Y')} · "
+            "ðŸŽŸï¸ EZZIBOOK ENTRY PASS",
+            f"{venue.name} Â· {facility.name}",
+            f"{slot.slot_date.strftime('%d %b %Y')} Â· "
             f"{display_start.strftime('%H:%M')} - {display_end.strftime('%H:%M')}",
             f"Amount: {amount}",
         ]
@@ -983,7 +1019,7 @@ def _send_entry_pass(db: Session, booking: Booking) -> None:
         phone=user.phone,
         body_text=body_text,
         url=whatsapp_service.build_whatsapp_pass_url(pass_code, user.phone),
-        footer_text=f"{pass_code} · Show this at the counter",
+        footer_text=f"{pass_code} Â· Show this at the counter",
     )
     now = utc_now()
     for row in bookings:
@@ -1015,7 +1051,7 @@ def _safe_send_whatsapp_text(phone: str | None, text: str, context: str) -> None
 
 
 def _booking_amount_label(amount_paise: int) -> str:
-    return "Free" if int(amount_paise or 0) == 0 else f"₹{int(amount_paise) / 100:.2f}"
+    return "Free" if int(amount_paise or 0) == 0 else f"â‚¹{int(amount_paise) / 100:.2f}"
 
 
 def _booking_slot_label(booking: Booking) -> str:
@@ -1060,7 +1096,7 @@ def _group_alert_bookings(bookings: list[Booking]) -> list[list[Booking]]:
 
 
 def _alert_group_line(db: Session, group: list[Booking]) -> str:
-    """One ``• Court: date · start - end`` line for a consolidated booking item."""
+    """One ``â€¢ Court: date Â· start - end`` line for a consolidated booking item."""
     first = sorted(
         group,
         key=lambda row: (getattr(row, "start_time", None) or time.min, int(row.id or 0)),
@@ -1080,8 +1116,8 @@ def _alert_group_line(db: Session, group: list[Booking]) -> str:
         time_label = f"{_short_time(window_start)} - {_short_time(window_end)}"
     else:
         time_label = _short_time(window_start)
-    details = " · ".join(part for part in (date_label, time_label) if part)
-    return f"• {facility_name}: {details}" if details else f"• {facility_name}"
+    details = " Â· ".join(part for part in (date_label, time_label) if part)
+    return f"â€¢ {facility_name}: {details}" if details else f"â€¢ {facility_name}"
 
 
 def _notify_venue_booking_confirmed(
@@ -1091,7 +1127,7 @@ def _notify_venue_booking_confirmed(
     facility_name = facility.name if facility is not None else f"Facility #{booking.facility_id}"
     text = "\n".join(
         [
-            "✅ New booking confirmed",
+            "âœ… New booking confirmed",
             f"Booking: {booking.booking_code}",
             f"Venue: {venue.name}",
             f"Unit: {facility_name}",
@@ -1113,7 +1149,7 @@ def _notify_venue_cart_booking_confirmed(
     groups = _group_alert_bookings(bookings)
     total_paise = sum(int(booking.amount_paise or 0) for booking in bookings)
     lines = [
-        "✅ New booking confirmed",
+        "âœ… New booking confirmed",
         f"Booking: {group_code}",
         f"Venue: {venue.name}",
         f"Slots: {len(groups)}",
@@ -1123,7 +1159,7 @@ def _notify_venue_cart_booking_confirmed(
     for group in groups[:5]:
         lines.append(_alert_group_line(db, group))
     if len(groups) > 5:
-        lines.append(f"• +{len(groups) - 5} more")
+        lines.append(f"â€¢ +{len(groups) - 5} more")
     _safe_send_whatsapp_text(phone, "\n".join(lines), f"cart_booking_confirmed:{group_code}")
 
 
@@ -1134,7 +1170,7 @@ def _notify_venue_booking_cancelled(
     facility_name = facility.name if facility is not None else f"Facility #{booking.facility_id}"
     text = "\n".join(
         [
-            "❌ Booking cancelled by customer",
+            "âŒ Booking cancelled by customer",
             f"Booking: {booking.booking_code}",
             f"Venue: {venue.name}",
             f"Unit: {facility_name}",
@@ -1161,7 +1197,7 @@ def _notify_venue_booking_rescheduled(
     new_label = f"{new_slot.slot_date.strftime('%d %b %Y')} {_short_time(new_slot.start_time)}"
     text = "\n".join(
         [
-            "🔁 Booking rescheduled by customer",
+            "ðŸ” Booking rescheduled by customer",
             f"Booking: {booking.booking_code}",
             f"Venue: {venue.name}",
             f"Unit: {facility_name}",
@@ -1180,10 +1216,10 @@ def _notify_owner_manual_upi(db: Session, booking: Booking, venue: Venue, custom
         return
     text = "\n".join(
         [
-            "💸 Direct UPI payment pending verification",
+            "ðŸ’¸ Direct UPI payment pending verification",
             f"Booking: {booking.booking_code}",
             f"Venue: {venue.name}",
-            f"Amount: ₹{booking.amount_paise / 100:.2f}",
+            f"Amount: â‚¹{booking.amount_paise / 100:.2f}",
             f"Customer: {customer.phone}",
             "Confirm the payment in your UPI app, then verify the ticket in the owner dashboard.",
         ]
@@ -1196,7 +1232,7 @@ def _facility_payment_mode(facility: Facility, venue: Venue | None = None) -> st
     if venue is not None and mode == "ONLINE_ONLY":
         venue_mode = _normalized_payment_mode(getattr(venue, "payment_mode", None))
         if venue_mode == "PAY_AT_VENUE" or (
-            venue_mode == "BOTH" and not _venue_has_online_payment(venue)
+            venue_mode == "BOTH" and not _venue_has_online_payment(venue, db=db)
         ):
             # A venue-level Pay at Venue switch must not be defeated by a stale
             # unit-level ONLINE_ONLY flag, especially with no online route.
@@ -1650,10 +1686,10 @@ def _lock_cart_interval(
 def _cart_slot_label(
     facility: Facility, slot_date: date, start_time: time, end_time: time
 ) -> str:
-    """Unit • date • start-end label used in cart conflict details."""
+    """Unit â€¢ date â€¢ start-end label used in cart conflict details."""
     return (
-        f"{facility.name} • {slot_date.isoformat()} • "
-        f"{start_time.strftime('%H:%M')}–{end_time.strftime('%H:%M')}"
+        f"{facility.name} â€¢ {slot_date.isoformat()} â€¢ "
+        f"{start_time.strftime('%H:%M')}â€“{end_time.strftime('%H:%M')}"
     )
 
 
@@ -1684,7 +1720,7 @@ def _slot_conflict_detail(
         PAYMENT_CLAIMED_STATUS,
     }:
         return (
-            f"{label} is currently in checkout by another user — "
+            f"{label} is currently in checkout by another user â€” "
             "try again in a few mins or pick another slot"
         )
     elif booking_status:
@@ -1692,7 +1728,7 @@ def _slot_conflict_detail(
     else:
         reason = "no longer available"
     return (
-        f"{label} • {slot.status}: {reason}. "
+        f"{label} â€¢ {slot.status}: {reason}. "
         "Remove it from your cart and try again."
     )
 
@@ -1706,11 +1742,11 @@ def _integrity_conflict_detail(
         slots = "; ".join(slot_context or [])
         if slots:
             return (
-                f"{slots} is currently in checkout by another user — "
+                f"{slots} is currently in checkout by another user â€” "
                 "try again in a few mins or pick another slot"
             )
         return (
-            "The selected slot is currently in checkout by another user — "
+            "The selected slot is currently in checkout by another user â€” "
             "try again in a few mins or pick another slot"
         )
     constraint = re.search(r'constraint "([^"]+)"', message)
@@ -2013,8 +2049,8 @@ def hold_cart_slots(db: Session, user: User, payload: CartHoldCreate) -> CartHol
         # A stale full-unique index (or a racing checkout) must answer 409, not 500.
         db.rollback()
         labels = [
-            f"{hold.facility_name} • {hold.booking_date.isoformat()} • "
-            f"{hold.start_time.strftime('%H:%M')}–{hold.end_time.strftime('%H:%M')}"
+            f"{hold.facility_name} â€¢ {hold.booking_date.isoformat()} â€¢ "
+            f"{hold.start_time.strftime('%H:%M')}â€“{hold.end_time.strftime('%H:%M')}"
             for hold in holds
         ]
         raise HTTPException(
@@ -2386,7 +2422,7 @@ def create_cart_booking(
                     slot_context.append(label)
                 stale, _holding = _slot_hold_state(db, current, phone=holder_phone)
                 if current.status != "available" and not stale:
-                    conflicts.append(f"{label} • {current.status}")
+                    conflicts.append(f"{label} â€¢ {current.status}")
                 index += 1
         if conflicts:
             detail = (
@@ -2534,11 +2570,11 @@ def create_razorpay_order(
     bookings = _checkout_bookings(db, booking_or_cart_code)
     _require_checkout_access(db, bookings, user)
     venue = _checkout_venue(db, bookings)
-    options = public_payment_options(venue)
-    if not options["has_razorpay"]:
+    options = public_payment_options(venue, db=db)
+    if not options.get("has_online_gateway") and not options.get("has_razorpay"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="This venue does not accept Razorpay payments",
+            detail="This venue does not accept online payments",
         )
     _require_pending_checkout(bookings, {"PENDING_PAYMENT"})
     payment = _checkout_payment(db, bookings)
@@ -2550,6 +2586,130 @@ def create_razorpay_order(
 
     display_code = _checkout_display_code(bookings)
     amount_paise = sum(int(booking.amount_paise or 0) for booking in bookings)
+    gateway = (options.get("payment_gateway") or "razorpay").strip().lower()
+    gateway_mode = (options.get("gateway_mode") or "sandbox").strip().lower()
+    use_razorpay = bool(options.get("has_razorpay")) or gateway == "razorpay"
+
+    # Cashfree path (only when venue is configured for Cashfree and no Razorpay path is selected).
+    if gateway == "cashfree" and options.get("has_online_gateway") and not bool(options.get("has_razorpay")):
+        cashfree_base = "https://sandbox.cashfree.com/pg" if gateway_mode == "sandbox" else "https://api.cashfree.com/pg"
+        merchant_id = (getattr(venue, "gateway_merchant_id", None) or "").strip()
+        secret = (getattr(venue, "gateway_secret_key", None) or "").strip()
+        if not payment.gateway_order_id.startswith("order_"):
+            order_id = f"order_{secrets.token_hex(10)}"
+            try:
+                response = httpx.post(
+                    f"{cashfree_base}/orders",
+                    headers={
+                        "x-api-version": "2023-08-01",
+                        "x-client-id": merchant_id,
+                        "x-client-secret": secret,
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "order_id": order_id,
+                        "order_amount": round(amount_paise / 100, 2),
+                        "order_currency": "INR",
+                        "customer_details": {
+                            "customer_id": f"ezb_{user.id}",
+                            "customer_phone": (getattr(user, "phone", None) or "9999999999").strip(),
+                        },
+                        "order_note": f"EzziBook {display_code}",
+                        "order_meta": {"return_url": build_ticket_url(display_code)},
+                    },
+                    timeout=10,
+                )
+                response.raise_for_status()
+                data = response.json() if response.content else {}
+                order_id = str(data.get("order_id") or order_id)
+                payment_session_id = str(data.get("payment_session_id") or "").strip() or None
+            except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail="Cashfree order creation failed. Please try again.",
+                ) from exc
+            if not payment_session_id:
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail="Cashfree order creation failed. Please try again.",
+                )
+            payment.gateway_order_id = order_id
+            payment.gateway_payment_id = payment_session_id  # store session for reuse on retry
+            db.add(payment)
+            db.commit()
+            db.refresh(payment)
+        return RazorpayOrderOut(
+            booking_code=display_code,
+            order_id=payment.gateway_order_id,
+            razorpay_key_id=None,
+            amount_paise=amount_paise,
+            ticket_url=build_ticket_url(display_code),
+            gateway="cashfree",
+            gateway_mode=gateway_mode,
+            payment_session_id=(payment.gateway_payment_id or None),
+        )
+
+    # PhonePe path.
+    if gateway == "phonepe" and options.get("has_online_gateway") and not bool(options.get("has_razorpay")):
+        phonepe_base = "https://api-preprod.phonepe.com/apis/pg-sandbox" if gateway_mode == "sandbox" else "https://api.phonepe.com/apis/hermes"
+        merchant_id = (getattr(venue, "gateway_merchant_id", None) or "").strip()
+        secret = (getattr(venue, "gateway_secret_key", None) or "").strip()
+        if not payment.gateway_order_id.startswith("order_"):
+            order_id = f"order_{secrets.token_hex(10)}"
+            payload = {
+                "merchantId": merchant_id,
+                "merchantTransactionId": order_id,
+                "merchantUserId": f"ezb_{user.id}",
+                "amount": amount_paise,
+                "redirectUrl": build_ticket_url(display_code),
+                "redirectMode": "REDIRECT",
+                "callbackUrl": build_ticket_url(display_code),
+                "paymentInstrument": {"type": "PAY_PAGE"},
+            }
+            import base64, json as _json
+            encoded = base64.b64encode(_json.dumps(payload).encode("utf-8")).decode("utf-8")
+            checksum = hashlib.sha256(f"{encoded}/pg/v1/pay{secret}".encode("utf-8")).hexdigest() + "###1"
+            try:
+                response = httpx.post(
+                    f"{phonepe_base}/pg/v1/pay",
+                    headers={"Content-Type": "application/json", "X-VERIFY": checksum, "accept": "application/json"},
+                    json={"request": encoded},
+                    timeout=10,
+                )
+                response.raise_for_status()
+                data = response.json() if response.content else {}
+                redirect_url = (
+                    ((data.get("data") or {}).get("instrumentResponse") or {}).get("redirectInfo") or {}
+                ).get("url")
+                if not redirect_url:
+                    raise ValueError("missing redirect url")
+            except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail="PhonePe order creation failed. Please try again.",
+                ) from exc
+            payment.gateway_order_id = order_id
+            payment.gateway_payment_id = str(redirect_url)
+            db.add(payment)
+            db.commit()
+            db.refresh(payment)
+        return RazorpayOrderOut(
+            booking_code=display_code,
+            order_id=payment.gateway_order_id,
+            razorpay_key_id=None,
+            amount_paise=amount_paise,
+            ticket_url=build_ticket_url(display_code),
+            gateway="phonepe",
+            gateway_mode=gateway_mode,
+            redirect_url=(payment.gateway_payment_id or None),
+        )
+
+    # Razorpay path (existing behavior).
+    if not options.get("has_razorpay"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This venue does not accept Razorpay payments",
+        )
     # Local ids start with ezbkorder_; gateway ids start with order_. Reuse the
     # gateway id on retries so repeated clicks never create duplicate orders.
     if not payment.gateway_order_id.startswith("order_"):
@@ -2603,27 +2763,90 @@ def verify_razorpay_payment(
     bookings = _checkout_bookings(db, booking_or_cart_code)
     _require_checkout_access(db, bookings, user)
     venue = _checkout_venue(db, bookings)
-    if not public_payment_options(venue)["has_razorpay"]:
+    options = public_payment_options(venue, db=db)
+    if not options.get("has_online_gateway") and not options.get("has_razorpay"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="This venue does not accept Razorpay payments",
+            detail="This venue does not accept online payments",
         )
     payment = _checkout_payment(db, bookings)
     if payment.gateway_order_id != payload.razorpay_order_id:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Razorpay order does not match this booking",
+            detail="Payment order does not match this booking",
         )
-    if not verify_razorpay_signature(
-        str(venue.razorpay_key_secret),
-        payload.razorpay_order_id,
-        payload.razorpay_payment_id,
-        payload.razorpay_signature,
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid Razorpay payment signature",
-        )
+
+    gateway = (options.get("payment_gateway") or "razorpay").strip().lower()
+    gateway_mode = (options.get("gateway_mode") or "sandbox").strip().lower()
+    is_razorpay = bool(options.get("has_razorpay")) or gateway == "razorpay"
+
+    if gateway == "cashfree" and options.get("has_online_gateway") and not is_razorpay:
+        cashfree_base = "https://sandbox.cashfree.com/pg" if gateway_mode == "sandbox" else "https://api.cashfree.com/pg"
+        merchant_id = (getattr(venue, "gateway_merchant_id", None) or "").strip()
+        secret = (getattr(venue, "gateway_secret_key", None) or "").strip()
+        try:
+            response = httpx.get(
+                f"{cashfree_base}/orders/{payload.razorpay_order_id}",
+                headers={
+                    "x-api-version": "2023-08-01",
+                    "x-client-id": merchant_id,
+                    "x-client-secret": secret,
+                },
+                timeout=10,
+            )
+            response.raise_for_status()
+            data = response.json() if response.content else {}
+            order_status = str(data.get("order_status") or "").upper()
+        except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Cashfree payment verification failed. Please try again.",
+            ) from exc
+        if order_status != "PAID":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cashfree payment is not confirmed yet.",
+            )
+        gateway_payment_id = payload.razorpay_payment_id or f"cf_{payload.razorpay_order_id}"
+    elif gateway == "phonepe" and options.get("has_online_gateway") and not is_razorpay:
+        phonepe_base = "https://api-preprod.phonepe.com/apis/pg-sandbox" if gateway_mode == "sandbox" else "https://api.phonepe.com/apis/hermes"
+        merchant_id = (getattr(venue, "gateway_merchant_id", None) or "").strip()
+        secret = (getattr(venue, "gateway_secret_key", None) or "").strip()
+        path = f"/pg/v1/status/{merchant_id}/{payload.razorpay_order_id}"
+        checksum = hashlib.sha256(f"{path}{secret}".encode("utf-8")).hexdigest() + "###1"
+        try:
+            response = httpx.get(
+                f"{phonepe_base}{path}",
+                headers={"Content-Type": "application/json", "X-VERIFY": checksum, "X-MERCHANT-ID": merchant_id, "accept": "application/json"},
+                timeout=10,
+            )
+            response.raise_for_status()
+            data = response.json() if response.content else {}
+            code = str(data.get("code") or "").upper()
+            state = str(((data.get("data") or {}).get("state")) or "").upper()
+        except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="PhonePe payment verification failed. Please try again.",
+            ) from exc
+        if not (code == "PAYMENT_SUCCESS" or state == "COMPLETED"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="PhonePe payment is not confirmed yet.",
+            )
+        gateway_payment_id = str(((data.get("data") or {}).get("transactionId")) or payload.razorpay_payment_id or payload.razorpay_order_id)
+    else:
+        if not verify_razorpay_signature(
+            str(venue.razorpay_key_secret),
+            payload.razorpay_order_id,
+            payload.razorpay_payment_id,
+            payload.razorpay_signature,
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid Razorpay payment signature",
+            )
+        gateway_payment_id = payload.razorpay_payment_id
 
     display_code = _checkout_display_code(bookings)
     if payment.status == "paid" and all(
@@ -2646,7 +2869,7 @@ def verify_razorpay_payment(
     finalize_paid_transaction(
         db=db,
         gateway_order_id=payload.razorpay_order_id,
-        gateway_payment_id=payload.razorpay_payment_id,
+        gateway_payment_id=gateway_payment_id,
     )
     for booking in bookings:
         booking.payment_method = "RAZORPAY"
@@ -2669,7 +2892,7 @@ def claim_upi_payment(
     bookings = _checkout_bookings(db, booking_or_cart_code)
     _require_checkout_access(db, bookings, user)
     venue = _checkout_venue(db, bookings)
-    options = public_payment_options(venue)
+    options = public_payment_options(venue, db=db)
     if not options["upi_id"]:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -2711,7 +2934,7 @@ def switch_to_pay_at_venue(
     bookings = _checkout_bookings(db, booking_or_cart_code)
     _require_checkout_access(db, bookings, user)
     venue = _checkout_venue(db, bookings)
-    if not public_payment_options(venue)["allow_pay_at_venue"]:
+    if not public_payment_options(venue, db=db)["allow_pay_at_venue"]:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="This venue does not accept pay-at-venue bookings",
@@ -3282,8 +3505,8 @@ def _whatsapp_invite_url(booking: Booking, venue: Venue | None) -> str:
     text = "\n".join(
         [
             f"Looking for players at {place}!",
-            f"Booking {booking.booking_code} · {booking.slot_date} {_short_time(booking.start_time)}",
-            f"Skill: {getattr(booking, 'skill_level', None) or 'Any'} · spots needed: {getattr(booking, 'players_needed', 0)}",
+            f"Booking {booking.booking_code} Â· {booking.slot_date} {_short_time(booking.start_time)}",
+            f"Skill: {getattr(booking, 'skill_level', None) or 'Any'} Â· spots needed: {getattr(booking, 'players_needed', 0)}",
             f"Join on EzziBook: {invite_url}",
         ]
     )
@@ -4693,7 +4916,7 @@ def owner_adjust_booking_time(
     moved_start, moved_end = group_booked_window(group_bookings)
     time_text = "\n".join(
         [
-            "⏱️ Booking time updated by venue",
+            "â±ï¸ Booking time updated by venue",
             f"Booking: {group_rows[0][0].booking_code}",
             f"Venue: {venue.name}",
             f"Unit: {facility.name}",
@@ -5114,7 +5337,7 @@ def owner_cancel_booking(db: Session, owner: User, booking_id: int, payload: Own
             f"Venue: {venue.name}",
             f"Booking: {booking.booking_code}",
             f"Unit: {facility.name if facility is not None else ''}",
-            f"Date/Time: {slot.slot_date.strftime('%d %b %Y')} · "
+            f"Date/Time: {slot.slot_date.strftime('%d %b %Y')} Â· "
             f"{slot.start_time.strftime('%H:%M')} - {slot.end_time.strftime('%H:%M')}",
             f"Reason: {reason}",
             f"Refund: {refund_line}",

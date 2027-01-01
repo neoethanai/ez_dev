@@ -1310,7 +1310,7 @@
       function venueOnlinePaymentsAvailable() {
         if (!venue) return true;
         var razorpayReady = !!venue.has_razorpay && !!venue.razorpay_key_id;
-        return razorpayReady || !!venue.upi_id;
+        return razorpayReady || !!venue.has_online_gateway || !!venue.upi_id;
       }
 
       function venueCanPayOnline() {
@@ -2588,6 +2588,17 @@
         });
       }
 
+      function loadCashfreeCheckout() {
+        if (window.Cashfree) return Promise.resolve(true);
+        return new Promise(function (resolve) {
+          var script = document.createElement('script');
+          script.src = 'https://sdk.cashfree.com/js/v3/cashfree.js';
+          script.onload = function () { resolve(!!window.Cashfree); };
+          script.onerror = function () { resolve(false); };
+          document.head.appendChild(script);
+        });
+      }
+
       async function payWithRazorpay(code, amountPaise, options, button) {
         button.disabled = true;
         try {
@@ -2595,6 +2606,30 @@
             method: 'POST',
             body: JSON.stringify({}),
           });
+          if (order.gateway === 'cashfree' && order.payment_session_id) {
+            var cfReady = await loadCashfreeCheckout();
+            if (!cfReady || !window.Cashfree) throw new Error('Cashfree checkout is unavailable. Please try again.');
+            var cashfree = window.Cashfree({ mode: order.gateway_mode || 'sandbox' });
+            var cfResult = await cashfree.checkout({ paymentSessionId: order.payment_session_id, redirectTarget: '_modal' });
+            if (cfResult && cfResult.error) throw new Error(cfResult.error.message || 'Cashfree payment was not completed.');
+            await EZB.api('/api/v1/public/bookings/' + encodeURIComponent(code) + '/razorpay/verify', {
+              method: 'POST',
+              body: JSON.stringify({
+                razorpay_order_id: order.order_id,
+                razorpay_payment_id: '',
+                razorpay_signature: '',
+              }),
+            });
+            currentTicket = await EZB.api('/bookings/' + encodeURIComponent(code) + '/ticket');
+            renderEntryPass(currentTicket);
+            clearStoredBookingState();
+            EZB.toast('Payment confirmed. ENTRY PASS is ready!', 'success');
+            return;
+          }
+          if (order.gateway === 'phonepe' && order.redirect_url) {
+            window.location.href = order.redirect_url;
+            return;
+          }
           var ready = await loadRazorpayCheckout();
           if (!ready) throw new Error('Razorpay checkout is unavailable. Please try again.');
           var checkout = new window.Razorpay({

@@ -54,6 +54,13 @@ class SubscriptionPaymentOut(BaseModel):
     status: str
     plan_id: int | None = None
     period_end: datetime | None = None
+    # Optional real-gateway checkout fields (sandbox/prod); absent in offline/test mode.
+    gateway: str | None = None
+    gateway_mode: str | None = None  # cashfree: "sandbox" | "production"
+    payment_session_id: str | None = None  # cashfree order token
+    razorpay_order_id: str | None = None
+    razorpay_key_id: str | None = None
+    currency: str = "INR"
 
 
 class SubscriptionPaymentVerifyIn(BaseModel):
@@ -61,6 +68,10 @@ class SubscriptionPaymentVerifyIn(BaseModel):
     gateway_payment_id: str | None = Field(default=None, max_length=120)
     status: str = "paid"
     failure_reason: str | None = Field(default=None, max_length=300)
+    # Optional Razorpay checkout proof (when platform Razorpay is used)
+    razorpay_order_id: str | None = Field(default=None, max_length=120)
+    razorpay_payment_id: str | None = Field(default=None, max_length=120)
+    razorpay_signature: str | None = Field(default=None, max_length=200)
 
 
 class OwnerInvoiceHistoryItem(BaseModel):

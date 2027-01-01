@@ -664,6 +664,10 @@ def get_moderation_overview(
                     payout_ready=bool(
                         (getattr(venue, "upi_id", None) or "").strip()
                         or (getattr(venue, "razorpay_key_id", None) or "").strip()
+                        or (
+                            (getattr(venue, "gateway_merchant_id", None) or "").strip()
+                            and (getattr(venue, "gateway_secret_key", None) or "").strip()
+                        )
                     ),
                 )
             )
