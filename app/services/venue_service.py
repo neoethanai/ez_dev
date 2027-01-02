@@ -1298,6 +1298,9 @@ def erase_user_data(db: Session, user: User) -> dict[str, str]:
     return {"message": "User data erased successfully"}
 
 
+EXTRA_VENUE_PURPOSE = "extra_venue_unlock"
+
+
 def create_venue(db: Session, owner: User, payload: VenueCreate) -> Venue:
     _require_owner(owner)
     _reject_external_urls(
@@ -1314,6 +1317,32 @@ def create_venue(db: Session, owner: User, payload: VenueCreate) -> Venue:
 
     plan = get_current_pricing(db)
     _, included_quota = venue_fee_and_quota(plan, paid_count)
+    # Every new venue starts with 1 included category (strict pay-before-usage).
+    included_quota = max(1, int(included_quota or 1))
+    is_extra_venue = paid_count >= 1
+    extra_venue_payment: PaymentTransaction | None = None
+    if is_extra_venue:
+        extra_venue_payment = db.execute(
+            select(PaymentTransaction)
+            .where(
+                PaymentTransaction.user_id == owner.id,
+                PaymentTransaction.venue_id.is_(None),
+                PaymentTransaction.purpose == EXTRA_VENUE_PURPOSE,
+                PaymentTransaction.status == "paid",
+            )
+            .order_by(PaymentTransaction.id.desc())
+            .with_for_update()
+        ).scalars().first()
+        if extra_venue_payment is None:
+            raise HTTPException(
+                status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                detail={
+                    "code": "EXTRA_VENUE_PAYMENT_REQUIRED",
+                    "message": f"Pay ₹{int(plan.additional_venue_price) // 100:,} to add another venue before creating it.",
+                    "amount_paise": int(plan.additional_venue_price),
+                    "purpose": EXTRA_VENUE_PURPOSE,
+                },
+            )
     owner_upi_id = _clean_optional(payload.owner_upi_id)
     _validate_payout_settings(payload.payout_mode, owner_upi_id)
     contact_phone = _clean_optional(getattr(payload, "contact_phone", None)) or owner.phone
@@ -1364,11 +1393,20 @@ def create_venue(db: Session, owner: User, payload: VenueCreate) -> Venue:
         is_paid_active=False,
         included_facilities_quota=included_quota,
         paid_extra_facilities=0,
+        max_facilities=1,
     )
     _apply_verification_details(db, venue, owner)
     db.add(venue)
+    db.flush()
+    if extra_venue_payment is not None:
+        # Consume the one-time extra-venue unlock on the venue being created.
+        extra_venue_payment.venue_id = venue.id
+        db.add(extra_venue_payment)
     db.commit()
     db.refresh(venue)
+    _notify_admin_phone(
+        f"EzziBook SA Alert: New venue created '{venue.name}' (owner #{owner.id}, venue #{venue.id}, {venue.city})."
+    )
     return venue
 
 
@@ -1953,54 +1991,190 @@ def bulk_update_category(
     )
 
 
+def _platform_gateway_config(db: Session) -> dict[str, str]:
+    from app.models.platform_setting import PlatformSetting
+
+    def _s(key: str, default: str = "") -> str:
+        row = db.execute(select(PlatformSetting).where(PlatformSetting.key == key)).scalars().first()
+        return (row.value if row is not None and row.value is not None else default) or default
+
+    gateway_env = (_s("gateway_env", "sandbox") or "sandbox").strip().lower()
+    if gateway_env not in ("sandbox", "prod"):
+        gateway_env = "sandbox"
+    return {
+        "gateway_env": gateway_env,
+        "cashfree_app_id": _s("cashfree_app_id", "").strip(),
+        "cashfree_secret_key": _s("cashfree_secret_key", "").strip(),
+        "razorpay_key_id": _s("razorpay_key_id", settings.RAZORPAY_KEY_ID or "").strip(),
+        "razorpay_key_secret": _s("razorpay_key_secret", settings.RAZORPAY_KEY_SECRET or "").strip(),
+        "phonepe_merchant_id": _s("phonepe_merchant_id", "").strip(),
+        "phonepe_salt_key": _s("phonepe_salt_key", "").strip(),
+        "phonepe_salt_index": _s("phonepe_salt_index", "1").strip() or "1",
+    }
+
+
+def _platform_payment_offline() -> bool:
+    env = (settings.APP_ENV or "").strip().lower()
+    return env in {"dev", "test"} or bool(os.environ.get("PYTEST_CURRENT_TEST"))
+
+
 def create_quota_unlock_order(
-    db: Session, owner: User, venue_id: int
+    db: Session, owner: User, venue_id: int, *, purpose: str = QUOTA_UNLOCK_PURPOSE, amount_paise: int | None = None
 ) -> dict[str, Any]:
-    """Create (or reuse) a Razorpay order at the live price; fall back to manual UPI."""
+    """Create (or reuse) a platform-gateway order for a paid unlock; fall back to manual UPI only when no gateway is configured.
+
+    venue_id==0 is a special sentinel for extra-venue unlock (2nd/3rd venue fee).
+    """
+    if int(venue_id) == 0 and purpose == QUOTA_UNLOCK_PURPOSE:
+        return create_extra_venue_unlock_order(db, owner)
     venue = _get_owned_venue(db=db, owner=owner, venue_id=venue_id)
     _require_paid_venue(venue)
-    unlock_price_paise = _quota_unlock_price_paise(db)
+    full_monthly_paise = _quota_unlock_price_paise(db) if purpose == QUOTA_UNLOCK_PURPOSE else int(amount_paise or 0)
+    if purpose != QUOTA_UNLOCK_PURPOSE and full_monthly_paise <= 0:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid unlock amount")
+    unlock_price_paise = full_monthly_paise
+    remaining_days: int | None = None
+    renewal_date: str | None = None
+    if purpose == QUOTA_UNLOCK_PURPOSE:
+        sub_end = getattr(owner, "subscription_ends_at", None)
+        now = utc_now()
+        if sub_end is not None:
+            sub_end = sub_end if sub_end.tzinfo is not None else sub_end.replace(tzinfo=timezone.utc)
+            if sub_end > now:
+                remaining_days = max(1, min(30, math.ceil((sub_end - now).total_seconds() / 86400)))
+                renewal_date = sub_end.date().isoformat()
+                if remaining_days < 30:
+                    unlock_price_paise = max(10000, int(round(full_monthly_paise * remaining_days / 30)))
 
     pending = db.execute(
         select(PaymentTransaction)
         .where(
             PaymentTransaction.venue_id == venue.id,
             PaymentTransaction.user_id == owner.id,
-            PaymentTransaction.purpose == QUOTA_UNLOCK_PURPOSE,
+            PaymentTransaction.purpose == purpose,
             PaymentTransaction.status == "created",
         )
         .order_by(PaymentTransaction.id.desc())
     ).scalars().first()
     if pending is not None:
-        return _quota_order_response(pending, db)
+        # Cashfree session IDs are not stored; create a fresh order instead of reusing.
+        # Also refresh if the pro-rated amount changed for the current cycle.
+        if str(pending.gateway_order_id or "").startswith("cfquota_") or int(pending.amount_paise or 0) != int(unlock_price_paise):
+            pending.status = "expired"
+            db.add(pending)
+            db.flush()
+        else:
+            result = _quota_order_response(pending, db)
+            result.update({
+                "order_id": pending.gateway_order_id,
+                "full_monthly_paise": full_monthly_paise,
+                "remaining_days": remaining_days,
+                "renewal_date": renewal_date,
+            })
+            if result.get("gateway") == "razorpay":
+                result["key_id"] = result.get("razorpay_key_id")
+            return result
 
-    if settings.RAZORPAY_KEY_ID and settings.RAZORPAY_KEY_SECRET:
-        try:
+    cfg = _platform_gateway_config(db)
+    gateway_env = cfg["gateway_env"]
+    is_prod = gateway_env == "prod"
+    order_id = f"manual_quota_{uuid.uuid4().hex[:16]}"
+    gateway = "manual_upi"
+    gateway_mode = "production" if is_prod else "sandbox"
+    payment_session_id: str | None = None
+    razorpay_order_id: str | None = None
+    razorpay_key_id: str | None = None
+    phonepe_redirect_url: str | None = None
+
+    if not _platform_payment_offline():
+        # Prefer Cashfree when configured, then Razorpay, then PhonePe. No manual fallback when a gateway is configured.
+        cf_id = cfg["cashfree_app_id"]
+        cf_secret = cfg["cashfree_secret_key"]
+        rz_id = cfg["razorpay_key_id"]
+        rz_secret = cfg["razorpay_key_secret"]
+        pp_mid = cfg.get("phonepe_merchant_id", "")
+        pp_key = cfg.get("phonepe_salt_key", "")
+        pp_index = cfg.get("phonepe_salt_index", "1")
+        if cf_id and cf_secret:
+            base = "https://sandbox.cashfree.com/pg" if gateway_env == "sandbox" else "https://api.cashfree.com/pg"
+            cf_order_id = f"cfquota_{venue.id}_{secrets.token_hex(6)}"
+            response = httpx.post(
+                f"{base}/orders",
+                headers={
+                    "x-api-version": "2023-08-01",
+                    "x-client-id": cf_id,
+                    "x-client-secret": cf_secret,
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "order_id": cf_order_id,
+                    "order_amount": int(unlock_price_paise) / 100,
+                    "order_currency": "INR",
+                    "customer_details": {"customer_id": f"owner_{owner.id}", "customer_phone": (owner.phone or "9999999999").strip()},
+                    "order_note": f"EzziBook quota unlock venue {venue.id}",
+                },
+                timeout=10,
+            )
+            response.raise_for_status()
+            data = response.json() if response.content else {}
+            session_id = str(data.get("payment_session_id") or "").strip() or None
+            if not session_id:
+                raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Cashfree did not return a payment session.")
+            order_id = cf_order_id
+            gateway = "cashfree"
+            payment_session_id = session_id
+        elif rz_id and rz_secret:
             response = httpx.post(
                 f"{settings.RAZORPAY_API_URL.rstrip('/')}/orders",
-                auth=(settings.RAZORPAY_KEY_ID, settings.RAZORPAY_KEY_SECRET),
+                auth=(rz_id, rz_secret),
                 json={
                     "amount": unlock_price_paise,
                     "currency": "INR",
                     "receipt": f"quota_{venue.id}_{secrets.token_hex(4)}",
-                    "notes": {"venue_id": str(venue.id), "purpose": QUOTA_UNLOCK_PURPOSE},
+                    "notes": {"venue_id": str(venue.id), "purpose": purpose},
                 },
                 timeout=10,
             )
             response.raise_for_status()
             order_id = str(response.json()["id"])
-        except (httpx.HTTPError, KeyError, ValueError) as exc:
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail="Razorpay order creation failed. Please try again.",
-            ) from exc
-    else:
-        order_id = f"manual_quota_{uuid.uuid4().hex[:16]}"
+            gateway = "razorpay"
+            razorpay_order_id = order_id
+            razorpay_key_id = rz_id
+        elif pp_mid and pp_key:
+            phonepe_base = "https://api-preprod.phonepe.com/apis/pg-sandbox" if gateway_env == "sandbox" else "https://api.phonepe.com/apis/hermes"
+            pp_order_id = f"ppquota_{venue.id}_{secrets.token_hex(6)}"
+            payload = {
+                "merchantId": pp_mid,
+                "merchantTransactionId": pp_order_id,
+                "merchantUserId": f"owner_{owner.id}",
+                "amount": int(unlock_price_paise),
+                "redirectUrl": f"{settings.FRONTEND_BASE_URL.rstrip('/')}/owner?quota_unlock=1&order_id={pp_order_id}&venue_id={venue.id}",
+                "redirectMode": "REDIRECT",
+                "callbackUrl": f"{settings.FRONTEND_BASE_URL.rstrip('/')}/payments/phonepe/webhook",
+                "paymentInstrument": {"type": "PAY_PAGE"},
+            }
+            import base64, json as _json
+            encoded = base64.b64encode(_json.dumps(payload).encode("utf-8")).decode("utf-8")
+            checksum = hashlib.sha256(f"{encoded}/pg/v1/pay{pp_key}".encode("utf-8")).hexdigest() + f"###{pp_index}"
+            resp = httpx.post(
+                f"{phonepe_base}/pg/v1/pay",
+                headers={"Content-Type": "application/json", "X-VERIFY": checksum, "accept": "application/json"},
+                json={"request": encoded},
+                timeout=10,
+            )
+            resp.raise_for_status()
+            data_pp = resp.json() if resp.content else {}
+            redirect_url = (((data_pp.get("data") or {}).get("instrumentResponse") or {}).get("redirectInfo") or {}).get("url")
+            if not redirect_url:
+                raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="PhonePe did not return a checkout URL.")
+            order_id = pp_order_id
+            gateway = "phonepe"
+            phonepe_redirect_url = str(redirect_url)
 
     payment = PaymentTransaction(
         user_id=owner.id,
         venue_id=venue.id,
-        purpose=QUOTA_UNLOCK_PURPOSE,
+        purpose=purpose,
         gateway_order_id=order_id,
         amount_paise=unlock_price_paise,
         status="created",
@@ -2008,13 +2182,259 @@ def create_quota_unlock_order(
     db.add(payment)
     db.commit()
     db.refresh(payment)
-    return _quota_order_response(payment, db)
+    result = _quota_order_response(payment, db)
+    # Enrich with gateway fields for multi-gateway frontend handling.
+    if gateway == "cashfree" and payment_session_id:
+        result.update({"mode": "cashfree", "gateway": "cashfree", "payment_session_id": payment_session_id, "gateway_mode": gateway_mode, "order_id": order_id})
+    elif gateway == "razorpay":
+        result.update({"mode": "razorpay", "gateway": "razorpay", "razorpay_order_id": razorpay_order_id or payment.gateway_order_id, "razorpay_key_id": razorpay_key_id or result.get("razorpay_key_id"), "key_id": razorpay_key_id or result.get("razorpay_key_id"), "order_id": order_id})
+    elif gateway == "phonepe" and phonepe_redirect_url:
+        result.update({"mode": "phonepe", "gateway": "phonepe", "redirect_url": phonepe_redirect_url, "gateway_mode": gateway_mode, "order_id": order_id})
+    result.update({
+        "amount_paise": int(unlock_price_paise),
+        "full_monthly_paise": full_monthly_paise,
+        "remaining_days": remaining_days,
+        "renewal_date": renewal_date,
+    })
+    return result
+
+
+def create_extra_venue_unlock_order(db: Session, owner: User) -> dict[str, Any]:
+    """Platform-gateway order for paying the additional-venue fee before creating a 2nd+ venue."""
+    _require_owner(owner)
+    plan = get_current_pricing(db)
+    full_monthly_paise = int(plan.additional_venue_price)
+    amount = full_monthly_paise
+    remaining_days: int | None = None
+    renewal_date: str | None = None
+    sub_end = getattr(owner, "subscription_ends_at", None)
+    now = utc_now()
+    if sub_end is not None:
+        sub_end = sub_end if sub_end.tzinfo is not None else sub_end.replace(tzinfo=timezone.utc)
+        if sub_end > now:
+            remaining_days = max(1, min(30, math.ceil((sub_end - now).total_seconds() / 86400)))
+            renewal_date = sub_end.date().isoformat()
+            if remaining_days < 30:
+                amount = max(10000, int(round(full_monthly_paise * remaining_days / 30)))
+
+    pending = db.execute(
+        select(PaymentTransaction)
+        .where(
+            PaymentTransaction.user_id == owner.id,
+            PaymentTransaction.venue_id.is_(None),
+            PaymentTransaction.purpose == EXTRA_VENUE_PURPOSE,
+            PaymentTransaction.status == "created",
+        )
+        .order_by(PaymentTransaction.id.desc())
+    ).scalars().first()
+    if pending is not None:
+        if str(pending.gateway_order_id or "").startswith("cfquota_") or int(pending.amount_paise or 0) != int(amount):
+            pending.status = "expired"
+            db.add(pending)
+            db.flush()
+        else:
+            result = _quota_order_response(pending, db)
+            result.update({"order_id": pending.gateway_order_id, "full_monthly_paise": full_monthly_paise, "remaining_days": remaining_days, "renewal_date": renewal_date})
+            if result.get("gateway") == "razorpay":
+                result["key_id"] = result.get("razorpay_key_id")
+            return result
+
+    cfg = _platform_gateway_config(db)
+    gateway_env = cfg["gateway_env"]
+    gateway_mode = "production" if gateway_env == "prod" else "sandbox"
+    order_id = f"manual_ev_{uuid.uuid4().hex[:16]}"
+    payment_session_id = None
+    razorpay_order_id = None
+    razorpay_key_id = None
+    phonepe_redirect_url = None
+    gateway = "manual_upi"
+    if not _platform_payment_offline():
+        cf_id, cf_secret = cfg["cashfree_app_id"], cfg["cashfree_secret_key"]
+        rz_id, rz_secret = cfg["razorpay_key_id"], cfg["razorpay_key_secret"]
+        pp_mid = cfg.get("phonepe_merchant_id", "")
+        pp_key = cfg.get("phonepe_salt_key", "")
+        pp_index = cfg.get("phonepe_salt_index", "1")
+        if cf_id and cf_secret:
+            base = "https://sandbox.cashfree.com/pg" if gateway_env == "sandbox" else "https://api.cashfree.com/pg"
+            cf_order_id = f"cfquota_ev_{owner.id}_{secrets.token_hex(6)}"
+            resp = httpx.post(
+                f"{base}/orders",
+                headers={"x-api-version": "2023-08-01", "x-client-id": cf_id, "x-client-secret": cf_secret, "Content-Type": "application/json"},
+                json={"order_id": cf_order_id, "order_amount": amount / 100, "order_currency": "INR",
+                      "customer_details": {"customer_id": f"owner_{owner.id}", "customer_phone": (owner.phone or "9999999999").strip()},
+                      "order_note": "EzziBook extra venue unlock"},
+                timeout=10,
+            )
+            resp.raise_for_status()
+            data = resp.json() if resp.content else {}
+            session_id = str(data.get("payment_session_id") or "").strip() or None
+            if not session_id:
+                raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Cashfree did not return a payment session.")
+            order_id, gateway, payment_session_id = cf_order_id, "cashfree", session_id
+        elif rz_id and rz_secret:
+            resp = httpx.post(
+                f"{settings.RAZORPAY_API_URL.rstrip('/')}/orders",
+                auth=(rz_id, rz_secret),
+                json={"amount": amount, "currency": "INR", "receipt": f"exvenue_{owner.id}_{secrets.token_hex(4)}", "notes": {"purpose": EXTRA_VENUE_PURPOSE, "owner_id": str(owner.id)}},
+                timeout=10,
+            )
+            resp.raise_for_status()
+            order_id = str(resp.json()["id"])
+            gateway, razorpay_order_id, razorpay_key_id = "razorpay", order_id, rz_id
+        elif pp_mid and pp_key:
+            phonepe_base = "https://api-preprod.phonepe.com/apis/pg-sandbox" if gateway_env == "sandbox" else "https://api.phonepe.com/apis/hermes"
+            pp_order_id = f"ppquota_ev_{owner.id}_{secrets.token_hex(6)}"
+            payload = {
+                "merchantId": pp_mid,
+                "merchantTransactionId": pp_order_id,
+                "merchantUserId": f"owner_{owner.id}",
+                "amount": int(amount),
+                "redirectUrl": f"{settings.FRONTEND_BASE_URL.rstrip('/')}/owner?quota_unlock=1&order_id={pp_order_id}&venue_id=0",
+                "redirectMode": "REDIRECT",
+                "callbackUrl": f"{settings.FRONTEND_BASE_URL.rstrip('/')}/payments/phonepe/webhook",
+                "paymentInstrument": {"type": "PAY_PAGE"},
+            }
+            import base64, json as _json
+            encoded = base64.b64encode(_json.dumps(payload).encode("utf-8")).decode("utf-8")
+            checksum = hashlib.sha256(f"{encoded}/pg/v1/pay{pp_key}".encode("utf-8")).hexdigest() + f"###{pp_index}"
+            resp = httpx.post(
+                f"{phonepe_base}/pg/v1/pay",
+                headers={"Content-Type": "application/json", "X-VERIFY": checksum, "accept": "application/json"},
+                json={"request": encoded},
+                timeout=10,
+            )
+            resp.raise_for_status()
+            data_pp = resp.json() if resp.content else {}
+            redirect_url = (((data_pp.get("data") or {}).get("instrumentResponse") or {}).get("redirectInfo") or {}).get("url")
+            if not redirect_url:
+                raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="PhonePe did not return a checkout URL.")
+            order_id, gateway, phonepe_redirect_url = pp_order_id, "phonepe", str(redirect_url)
+
+    payment = PaymentTransaction(user_id=owner.id, venue_id=None, purpose=EXTRA_VENUE_PURPOSE, gateway_order_id=order_id, amount_paise=amount, status="created")
+    db.add(payment)
+    db.commit()
+    db.refresh(payment)
+    result = _quota_order_response(payment, db)
+    if gateway == "cashfree" and payment_session_id:
+        result.update({"mode": "cashfree", "gateway": "cashfree", "payment_session_id": payment_session_id, "gateway_mode": gateway_mode, "order_id": order_id})
+    elif gateway == "razorpay":
+        result.update({"mode": "razorpay", "gateway": "razorpay", "razorpay_order_id": razorpay_order_id or payment.gateway_order_id, "razorpay_key_id": razorpay_key_id or result.get("razorpay_key_id"), "key_id": razorpay_key_id or result.get("razorpay_key_id"), "order_id": order_id})
+    elif gateway == "phonepe" and phonepe_redirect_url:
+        result.update({"mode": "phonepe", "gateway": "phonepe", "redirect_url": phonepe_redirect_url, "gateway_mode": gateway_mode, "order_id": order_id})
+    result.update({"amount_paise": int(amount), "full_monthly_paise": full_monthly_paise, "remaining_days": remaining_days, "renewal_date": renewal_date})
+    return result
+
+
+def verify_extra_venue_unlock(db: Session, owner: User, payload: Any) -> dict[str, Any]:
+    """Verify extra-venue unlock payment; consumed when the venue is created."""
+    _require_owner(owner)
+    data = payload.model_dump(exclude_none=True)
+    order_id = str(data.get("razorpay_order_id") or data.get("order_id") or "").strip()
+    if not order_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="order_id is required")
+    payment = db.execute(
+        select(PaymentTransaction)
+        .where(PaymentTransaction.gateway_order_id == order_id, PaymentTransaction.user_id == owner.id, PaymentTransaction.purpose == EXTRA_VENUE_PURPOSE)
+        .with_for_update()
+    ).scalars().first()
+    if payment is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Extra venue unlock order not found")
+    if payment.status == "paid":
+        return {"status": "already_unlocked", "gateway_order_id": order_id}
+
+    manual = str(payment.gateway_order_id or "").startswith("manual_")
+    is_cashfree = str(payment.gateway_order_id or "").startswith("cfquota_")
+    is_phonepe = str(payment.gateway_order_id or "").startswith("ppquota_")
+    gateway_payment_id = str(data.get("razorpay_payment_id") or "").strip()
+    if manual:
+        utr = str(data.get("utr") or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9]{12,35}", utr):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Enter a valid 12-character UTR / Transaction Reference")
+        payment.manual_utr = utr
+        gateway_payment_id = gateway_payment_id or f"manual_{utr}"
+    elif is_cashfree:
+        cfg = _platform_gateway_config(db)
+        base = "https://sandbox.cashfree.com/pg" if cfg.get("gateway_env") == "sandbox" else "https://api.cashfree.com/pg"
+        resp = httpx.get(f"{base}/orders/{order_id}", headers={"x-api-version": "2023-08-01", "x-client-id": cfg.get("cashfree_app_id", ""), "x-client-secret": cfg.get("cashfree_secret_key", "")}, timeout=10)
+        resp.raise_for_status()
+        data_cf = resp.json() if resp.content else {}
+        if str(data_cf.get("order_status") or "").upper() != "PAID":
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cashfree payment is not confirmed yet.")
+        gateway_payment_id = gateway_payment_id or f"cf_{order_id}"
+    elif is_phonepe:
+        cfg = _platform_gateway_config(db)
+        pp_mid = cfg.get("phonepe_merchant_id", "")
+        pp_key = cfg.get("phonepe_salt_key", "")
+        pp_index = cfg.get("phonepe_salt_index", "1")
+        if not pp_mid or not pp_key:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="PhonePe gateway is not configured")
+        phonepe_base = "https://api-preprod.phonepe.com/apis/pg-sandbox" if cfg.get("gateway_env") == "sandbox" else "https://api.phonepe.com/apis/hermes"
+        path = f"/pg/v1/status/{pp_mid}/{order_id}"
+        checksum = hashlib.sha256(f"{path}{pp_key}".encode("utf-8")).hexdigest() + f"###{pp_index}"
+        resp = httpx.get(f"{phonepe_base}{path}", headers={"Content-Type": "application/json", "X-VERIFY": checksum, "X-MERCHANT-ID": pp_mid, "accept": "application/json"}, timeout=10)
+        resp.raise_for_status()
+        data_pp = resp.json() if resp.content else {}
+        code = str(data_pp.get("code") or "").upper()
+        state_pp = str(((data_pp.get("data") or {}).get("state")) or "").upper()
+        if code != "PAYMENT_SUCCESS" and state_pp != "COMPLETED":
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="PhonePe payment is not confirmed yet.")
+        gateway_payment_id = gateway_payment_id or str(((data_pp.get("data") or {}).get("transactionId")) or f"pp_{order_id}")
+    else:
+        signature = str(data.get("razorpay_signature") or "").strip()
+        if not gateway_payment_id or not signature:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="razorpay_payment_id and razorpay_signature are required")
+        cfg = _platform_gateway_config(db)
+        rz_secret = cfg.get("razorpay_key_secret") or settings.RAZORPAY_KEY_SECRET or ""
+        expected = hmac.new(rz_secret.encode("utf-8"), f"{order_id}|{gateway_payment_id}".encode("utf-8"), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected, signature):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid Razorpay signature")
+
+    payment.status = "paid"
+    payment.gateway_payment_id = gateway_payment_id
+    db.add(payment)
+    invoice_service.issue_invoice(
+        db,
+        recipient_legal_name=(owner.full_name or "").strip() or owner.phone,
+        purpose="EXTRA_VENUE_UNLOCK",
+        amount_paise=int(payment.amount_paise),
+        venue=None,
+        description="Extra venue unlock",
+        payment_id=payment.id,
+        user_id=owner.id,
+    )
+    db.commit()
+    _notify_admin_phone(f"EzziBook SA Alert: Extra venue unlock paid by owner #{owner.id} (order {order_id}, amount Rs.{int(payment.amount_paise)//100}).")
+    return {"status": "unlocked", "gateway_order_id": order_id, "amount_paise": int(payment.amount_paise)}
+
+
+def _notify_admin_phone(message: str) -> None:
+    """SA WhatsApp alert in prod only; DRY-RUN log otherwise (never breaks flow)."""
+    try:
+        from app.services import whatsapp_service
+
+        env = (settings.APP_ENV or "").strip().lower()
+        token = (settings.WHATSAPP_ACCESS_TOKEN or "").strip()
+        to_phone = (settings.ADMIN_PHONE or "").strip()
+        if env in ("prod", "production") and token and to_phone:
+            whatsapp_service.send_whatsapp_text(to_phone, message)
+        else:
+            logging.getLogger(__name__).info("DRY-RUN SA alert: %s", message)
+    except Exception:
+        return
 
 
 def _quota_order_response(payment: PaymentTransaction, db: Session) -> dict[str, Any]:
+    order_id = payment.gateway_order_id or ""
+    if order_id.startswith("manual_"):
+        mode = "manual_upi"
+    elif order_id.startswith("cfquota_"):
+        mode = "cashfree"
+    else:
+        mode = "razorpay"
     result: dict[str, Any] = {
-        "mode": "razorpay" if not payment.gateway_order_id.startswith("manual_") else "manual_upi",
-        "gateway_order_id": payment.gateway_order_id,
+        "mode": mode,
+        "gateway": mode,
+        "gateway_order_id": order_id,
         "amount_paise": int(payment.amount_paise),
         "amount_inr": int(payment.amount_paise) / 100,
     }
@@ -2024,9 +2444,11 @@ def _quota_order_response(payment: PaymentTransaction, db: Session) -> dict[str,
         platform_upi_id=live_vpa,
         support_whatsapp=support_url,
     )
-    if result["mode"] == "razorpay":
-        result["razorpay_key_id"] = settings.RAZORPAY_KEY_ID
-    else:
+    if mode == "razorpay":
+        cfg = _platform_gateway_config(db)
+        result["razorpay_key_id"] = cfg.get("razorpay_key_id") or settings.RAZORPAY_KEY_ID
+        result["razorpay_order_id"] = order_id
+    elif mode == "manual_upi":
         result.update(
             # Legacy alias kept for older clients; it is the platform VPA, never an owner VPA.
             upi_id=live_vpa or "",
@@ -2038,7 +2460,12 @@ def _quota_order_response(payment: PaymentTransaction, db: Session) -> dict[str,
 def verify_quota_unlock(
     db: Session, owner: User, venue_id: int, payload: Any
 ) -> dict[str, Any]:
-    """Verify the gateway signature (when present) and add exactly one category slot."""
+    """Verify the gateway payment (Razorpay/Cashfree/manual UPI) and add +1 category slot.
+
+    venue_id==0 is a special sentinel for extra-venue unlock (2nd/3rd venue fee).
+    """
+    if int(venue_id) == 0:
+        return verify_extra_venue_unlock(db, owner, payload)
     venue = _get_owned_venue(db=db, owner=owner, venue_id=venue_id)
     data = payload.model_dump(exclude_none=True)
     order_id = str(data.get("razorpay_order_id") or data.get("order_id") or "").strip()
@@ -2063,27 +2490,12 @@ def verify_quota_unlock(
             detail="Quota unlock order not found",
         )
 
-    manual = payment.gateway_order_id.startswith("manual_")
+    manual = str(payment.gateway_order_id or "").startswith("manual_")
+    is_cashfree = str(payment.gateway_order_id or "").startswith("cfquota_")
+    is_phonepe = str(payment.gateway_order_id or "").startswith("ppquota_")
     utr = ""
-    if not manual:
-        payment_id = str(data.get("razorpay_payment_id") or "").strip()
-        signature = str(data.get("razorpay_signature") or "").strip()
-        if not payment_id or not signature:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="razorpay_payment_id and razorpay_signature are required",
-            )
-        expected = hmac.new(
-            settings.RAZORPAY_KEY_SECRET.encode("utf-8"),
-            f"{order_id}|{payment_id}".encode("utf-8"),
-            hashlib.sha256,
-        ).hexdigest()
-        if not hmac.compare_digest(expected, signature):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid Razorpay signature",
-            )
-    else:
+    gateway_payment_id = str(data.get("razorpay_payment_id") or "").strip()
+    if manual:
         utr = str(data.get("utr") or "").strip()
         if not utr:
             raise HTTPException(
@@ -2094,6 +2506,70 @@ def verify_quota_unlock(
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Enter a valid 12-character UTR / Transaction Reference",
+            )
+        gateway_payment_id = gateway_payment_id or f"manual_{utr}"
+    elif is_cashfree:
+        cfg = _platform_gateway_config(db)
+        cf_id = cfg.get("cashfree_app_id") or ""
+        cf_secret = cfg.get("cashfree_secret_key") or ""
+        if not cf_id or not cf_secret:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cashfree gateway is not configured")
+        base = "https://sandbox.cashfree.com/pg" if cfg.get("gateway_env") == "sandbox" else "https://api.cashfree.com/pg"
+        try:
+            resp = httpx.get(
+                f"{base}/orders/{order_id}",
+                headers={"x-api-version": "2023-08-01", "x-client-id": cf_id, "x-client-secret": cf_secret},
+                timeout=10,
+            )
+            resp.raise_for_status()
+            data_cf = resp.json() if resp.content else {}
+        except Exception as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Cashfree payment verification failed. Please try again.") from exc
+        if str(data_cf.get("order_status") or "").upper() != "PAID":
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cashfree payment is not confirmed yet.")
+        gateway_payment_id = gateway_payment_id or f"cf_{order_id}"
+    elif is_phonepe:
+        cfg = _platform_gateway_config(db)
+        pp_mid = cfg.get("phonepe_merchant_id", "")
+        pp_key = cfg.get("phonepe_salt_key", "")
+        pp_index = cfg.get("phonepe_salt_index", "1")
+        if not pp_mid or not pp_key:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="PhonePe gateway is not configured")
+        phonepe_base = "https://api-preprod.phonepe.com/apis/pg-sandbox" if cfg.get("gateway_env") == "sandbox" else "https://api.phonepe.com/apis/hermes"
+        path = f"/pg/v1/status/{pp_mid}/{order_id}"
+        checksum = hashlib.sha256(f"{path}{pp_key}".encode("utf-8")).hexdigest() + f"###{pp_index}"
+        try:
+            resp = httpx.get(f"{phonepe_base}{path}", headers={"Content-Type": "application/json", "X-VERIFY": checksum, "X-MERCHANT-ID": pp_mid, "accept": "application/json"}, timeout=10)
+            resp.raise_for_status()
+            data_pp = resp.json() if resp.content else {}
+        except Exception as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="PhonePe payment verification failed. Please try again.") from exc
+        code = str(data_pp.get("code") or "").upper()
+        state_pp = str(((data_pp.get("data") or {}).get("state")) or "").upper()
+        if code != "PAYMENT_SUCCESS" and state_pp != "COMPLETED":
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="PhonePe payment is not confirmed yet.")
+        gateway_payment_id = gateway_payment_id or str(((data_pp.get("data") or {}).get("transactionId")) or f"pp_{order_id}")
+    else:
+        # Razorpay signature verification (platform keys; config fallback to env).
+        signature = str(data.get("razorpay_signature") or "").strip()
+        if not gateway_payment_id or not signature:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="razorpay_payment_id and razorpay_signature are required",
+            )
+        cfg = _platform_gateway_config(db)
+        rz_secret = cfg.get("razorpay_key_secret") or settings.RAZORPAY_KEY_SECRET or ""
+        if not rz_secret:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Razorpay gateway is not configured")
+        expected = hmac.new(
+            rz_secret.encode("utf-8"),
+            f"{order_id}|{gateway_payment_id}".encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        if not hmac.compare_digest(expected, signature):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid Razorpay signature",
             )
 
     locked_venue = db.execute(
@@ -2115,11 +2591,7 @@ def verify_quota_unlock(
         )
 
     payment.status = "paid"
-    payment.gateway_payment_id = (
-        str(data.get("razorpay_payment_id") or f"manual_{utr}")
-        if manual
-        else str(data.get("razorpay_payment_id") or "")
-    )
+    payment.gateway_payment_id = gateway_payment_id
     if manual:
         payment.manual_utr = utr
     locked_venue.max_facilities = _quota_limit(locked_venue) + 1
@@ -2131,6 +2603,10 @@ def verify_quota_unlock(
         db, payment.id, locked_venue, owner, int(payment.amount_paise)
     )
     db.commit()
+    _notify_admin_phone(
+        f"EzziBook SA Alert: Extra category unlocked for venue '{locked_venue.name}' "
+        f"(owner #{owner.id}, venue #{locked_venue.id}, max_facilities={_quota_limit(locked_venue)})."
+    )
     return {
         "status": "unlocked",
         "max_facilities": _quota_limit(locked_venue),

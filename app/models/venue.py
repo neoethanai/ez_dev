@@ -76,14 +76,15 @@ class Venue(Base):
     is_paid_active: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     suspension_reason: Mapped[str | None] = mapped_column(String(300), nullable=True)
     included_facilities_quota: Mapped[int] = mapped_column(
-        Integer, default=0, server_default="0", nullable=False
+        Integer, default=1, server_default="1", nullable=False
     )
     paid_extra_facilities: Mapped[int] = mapped_column(
         Integer, default=0, server_default="0", nullable=False
     )
     # Number of distinct active facility categories included in the plan.
+    # New venues start with 1 included category; 2nd+ requires paid quota unlock.
     max_facilities: Mapped[int] = mapped_column(
-        Integer, default=3, server_default="3", nullable=False
+        Integer, default=1, server_default="1", nullable=False
     )
     owner_cancellation_count: Mapped[int] = mapped_column(
         Integer, default=0, server_default="0", nullable=False
@@ -227,20 +228,20 @@ class PlatformPricingPlan(Base):
     __tablename__ = "platform_pricing_plans"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    first_venue_paise: Mapped[int] = mapped_column(Integer, default=150000, nullable=False)
-    first_venue_included_facilities: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
-    additional_venue_paise: Mapped[int] = mapped_column(Integer, default=100000, nullable=False)
-    additional_venue_included_facilities: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
-    extra_facility_paise: Mapped[int] = mapped_column(Integer, default=50000, nullable=False)
+    first_venue_paise: Mapped[int] = mapped_column(Integer, default=249900, nullable=False)
+    first_venue_included_facilities: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    additional_venue_paise: Mapped[int] = mapped_column(Integer, default=199900, nullable=False)
+    additional_venue_included_facilities: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    extra_facility_paise: Mapped[int] = mapped_column(Integer, default=99900, nullable=False)
     # Transparent pay-per-venue / pay-per-category monthly rates (integer paise).
     first_venue_price: Mapped[int] = mapped_column(
-        Integer, default=129_900, server_default="129900", nullable=False
+        Integer, default=249_900, server_default="249900", nullable=False
     )
     additional_venue_price: Mapped[int] = mapped_column(
-        Integer, default=109_900, server_default="109900", nullable=False
+        Integer, default=199_900, server_default="199900", nullable=False
     )
     additional_category_price: Mapped[int] = mapped_column(
-        Integer, default=69_900, server_default="69900", nullable=False
+        Integer, default=99_900, server_default="99900", nullable=False
     )
     effective_from: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, index=True, nullable=False

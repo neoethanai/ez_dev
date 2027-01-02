@@ -836,6 +836,7 @@
                   <span id="autopay-mandate-badge" class="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">On</span>
                 </div>
                 <p class="mt-1 text-xs leading-relaxed text-slate-600">AutoPay is enabled by default. You'll get a 7-day heads-up and a 24-hour pre-debit notice with the exact amount before every charge. Opt out anytime.</p>
+                <p id="autopay-reconsent-banner" class="mt-2 hidden rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] font-semibold text-amber-800">Payment gateway was updated by EzziBook. Please re-authorize AutoPay on the new gateway to continue automatic renewals.</p>
               </div>
             </div>
           </div>
@@ -1203,13 +1204,35 @@
     function unlockPriceLabel() {
       return state.extraFacilityFeePaise == null ? '' : EZB.wholeRupees(state.extraFacilityFeePaise);
     }
+    function unlockProrataQuote() {
+      var full = Number(state.extraFacilityFeePaise || 0);
+      if (!full) return null;
+      var sub = state.subscriptionStatus || {};
+      var end = sub.period_end ? new Date(sub.period_end) : null;
+      var now = new Date();
+      if (!end || isNaN(end.getTime()) || end <= now) return { amount: full, full: full, remainingDays: null, renewalDate: null, prorated: false };
+      var remainingDays = Math.max(1, Math.min(30, Math.ceil((end.getTime() - now.getTime()) / 86400000)));
+      if (remainingDays >= 30) return { amount: full, full: full, remainingDays: remainingDays, renewalDate: end.toISOString().slice(0,10), prorated: false };
+      var amount = Math.max(10000, Math.round(full * remainingDays / 30));
+      return { amount: amount, full: full, remainingDays: remainingDays, renewalDate: end.toISOString().slice(0,10), prorated: true };
+    }
+    function unlockDisplayLabel() {
+      var q = unlockProrataQuote();
+      if (!q) return '';
+      if (!q.prorated) return EZB.wholeRupees(q.amount);
+      return EZB.wholeRupees(q.amount) + ' today (prorated ' + q.remainingDays + ' day' + (q.remainingDays === 1 ? '' : 's') + ', then ' + EZB.wholeRupees(q.full) + '/mo at renewal' + (q.renewalDate ? ' on ' + shortDate(q.renewalDate) : '') + ')';
+    }
     function unlockUpgradeNote() {
-      var price = unlockPriceLabel();
-      var gstNote = state.extraFacilityFeePaise == null ? '' : gstBreakdown(state.extraFacilityFeePaise);
-      return (price ? 'Upgrade once to add +1 category (' + price + '). ' : 'Upgrade once to add +1 category. ')
-        + 'Existing units stay unchanged.' + (gstNote ? ' ' + gstNote : '');
+      var q = unlockProrataQuote();
+      var price = q ? EZB.wholeRupees(q.amount) : unlockPriceLabel();
+      var gstNote = q ? gstBreakdown(q.amount) : (state.extraFacilityFeePaise == null ? '' : gstBreakdown(state.extraFacilityFeePaise));
+      var renewal = (q && q.prorated) ? (' Full ' + EZB.wholeRupees(q.full) + '/mo applies at renewal' + (q.renewalDate ? ' on ' + shortDate(q.renewalDate) : '') + '.') : '';
+      return (price ? 'Upgrade once to add +1 category (' + price + (q && q.prorated ? ' prorated today' : '') + '). ' : 'Upgrade once to add +1 category. ')
+        + 'Existing units stay unchanged.' + renewal + (gstNote ? ' ' + gstNote : '');
     }
     function unlockButtonLabel() {
+      var q = unlockProrataQuote();
+      if (q && q.prorated) return 'Pay ' + EZB.wholeRupees(q.amount) + ' Now (Prorated) to Unlock +1 Category';
       return unlockPriceLabel() ? 'Pay ' + unlockPriceLabel() + ' Now to Unlock +1 Facility' : 'Pay Now to Unlock +1 Facility';
     }
 
@@ -2022,6 +2045,8 @@
       var autopayOn = sub.autopay_enabled !== false;
       mandate.textContent = autopayOn ? 'On' : 'Off';
       mandate.className = 'rounded-full px-2 py-0.5 text-[10px] font-bold ' + (autopayOn ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600');
+      var reconsent = $('autopay-reconsent-banner');
+      if (reconsent) reconsent.classList.toggle('hidden', autopayOn);
       $('subscription-consent').checked = !sub.needs_pricing_consent;
       $('subscription-consent-wrap').classList.toggle('bg-amber-50', !!sub.needs_pricing_consent);
       $('subscription-consent-wrap').classList.toggle('bg-emerald-50', !sub.needs_pricing_consent);
@@ -3554,8 +3579,13 @@
 
     function openQuotaUnlockModal(venueId, order) {
       state.quotaUnlockOrder = { venue_id: Number(venueId), order: order };
+      var isExtraVenue = Number(venueId) === 0;
       var amountLabel = order.amount_paise == null ? unlockPriceLabel() : EZB.wholeRupees(order.amount_paise);
-      $('quota-unlock-intro').textContent = 'Pay ' + (amountLabel || 'the unlock fee') + ' to EzziBook Platform UPI to unlock +1 facility category';
+      $('quota-unlock-intro').textContent = isExtraVenue
+        ? 'Pay ' + (amountLabel || 'the unlock fee') + ' to EzziBook Platform UPI to unlock an additional venue.'
+        : 'Pay ' + (amountLabel || 'the unlock fee') + ' to EzziBook Platform UPI to unlock +1 facility category';
+      var submitBtn = $('quota-unlock-submit');
+      if (submitBtn) submitBtn.textContent = isExtraVenue ? 'Verify & Unlock Venue' : 'Verify & Unlock +1 Category';
       var upi = String(order.platform_upi_id || order.upi_id || '').trim();
       $('quota-unlock-upi-wrap').classList.toggle('hidden', !upi);
       $('quota-unlock-upi').textContent = upi;
@@ -3596,9 +3626,11 @@
           body: JSON.stringify({ order_id: pending.order.gateway_order_id, utr: utr, confirm_manual: true })
         });
         closeDialog('quota-unlock-modal');
+        var isExtraVenue = Number(pending.venue_id) === 0;
         state.quotaUnlockOrder = null;
         state.quotaError = null;
-        EZB.toast('Unlocked +1 facility category.', 'success');
+        EZB.toast(isExtraVenue ? 'Extra venue unlocked. Creating venue…' : 'Unlocked +1 facility category.', 'success');
+        if (isExtraVenue && typeof window.__extraVenueUnlockResolve === 'function') { window.__extraVenueUnlockResolve(); window.__extraVenueUnlockResolve = null; window.__extraVenueUnlockReject = null; }
         await loadVenues();
       } catch(err) {
         errorBox.textContent = err.message || 'Verification failed. Check the UTR and try again.';
@@ -3608,54 +3640,87 @@
       }
     }
 
-    $('quota-unlock-cancel').addEventListener('click', function(){
+    function cancelQuotaUnlockModal() {
+      var wasExtraVenue = state.quotaUnlockOrder && Number(state.quotaUnlockOrder.venue_id) === 0;
       closeDialog('quota-unlock-modal');
       state.quotaUnlockOrder = null;
-    });
+      if (wasExtraVenue && typeof window.__extraVenueUnlockReject === 'function') { window.__extraVenueUnlockReject(new Error('Payment cancelled.')); window.__extraVenueUnlockResolve = null; window.__extraVenueUnlockReject = null; }
+    }
+    $('quota-unlock-cancel').addEventListener('click', cancelQuotaUnlockModal);
     $('quota-unlock-modal').addEventListener('click', function(e){
-      if (e.target === e.currentTarget) {
-        closeDialog('quota-unlock-modal');
-        state.quotaUnlockOrder = null;
-      }
+      if (e.target === e.currentTarget) cancelQuotaUnlockModal();
     });
     $('quota-unlock-copy').addEventListener('click', function(){
       copyTextValue($('quota-unlock-upi').textContent, 'UPI ID');
     });
     $('quota-unlock-submit').addEventListener('click', submitQuotaUnlock);
 
+    async function ensureCashfreeSdk() {
+      if (typeof Cashfree === 'function') return;
+      await new Promise(function(resolve, reject){
+        var s = document.createElement('script');
+        s.src = 'https://sdk.cashfree.com/js/v3/cashfree.js';
+        s.onload = resolve;
+        s.onerror = function(){ reject(new Error('Cashfree checkout unavailable.')); };
+        document.head.appendChild(s);
+      });
+    }
+
     async function unlockFacilityQuota(venueId) {
       try {
-        var order = await EZB.api('/api/v1/venues/' + venueId + '/quota-unlock/order', { method:'POST' });
-        if (order.mode === 'manual_upi') {
-          openQuotaUnlockModal(venueId, order);
+        var res = await EZB.api('/api/v1/venues/' + venueId + '/quota-unlock/order', { method:'POST' });
+        var orderId = res.order_id || res.gateway_order_id;
+        if (res.gateway === 'cashfree' && res.payment_session_id) {
+          await ensureCashfreeSdk();
+          var cf = Cashfree({ mode: res.gateway_mode === 'production' ? 'production' : 'sandbox' });
+          await cf.checkout({ paymentSessionId: res.payment_session_id, redirectTarget: '_modal' });
+          await EZB.api('/api/v1/venues/' + venueId + '/quota-unlock/verify', {
+            method:'POST',
+            body: JSON.stringify({ order_id: orderId, razorpay_order_id: orderId, razorpay_payment_id: 'cashfree_confirmed' })
+          });
+          state.quotaError = null;
+          EZB.toast('Payment verified. Category unlocked and GST invoice generated.', 'success');
+          await loadVenues();
           return;
         }
-        if (typeof Razorpay !== 'function') { EZB.toast('Razorpay checkout is unavailable. Try again shortly.'); return; }
-        await new Promise(function(resolve, reject){
-          var checkout = new Razorpay({
-            key: order.razorpay_key_id,
-            amount: order.amount_paise,
-            currency: 'INR',
-            name: 'EzziBook',
-            description: 'Unlock +1 facility category',
-            order_id: order.gateway_order_id,
-            handler: function(response){
-              EZB.api('/api/v1/venues/' + venueId + '/quota-unlock/verify', {
-                method:'POST',
-                body: JSON.stringify({
-                  razorpay_order_id: response.razorpay_order_id,
-                  razorpay_payment_id: response.razorpay_payment_id,
-                  razorpay_signature: response.razorpay_signature,
-                }),
-              }).then(resolve, reject);
-            },
+        if (res.gateway === 'razorpay') {
+          if (typeof Razorpay !== 'function') { EZB.toast('Razorpay checkout is unavailable. Try again shortly.'); return; }
+          await new Promise(function(resolve, reject){
+            var checkout = new Razorpay({
+              key: res.key_id || res.razorpay_key_id,
+              amount: res.amount_paise,
+              currency: 'INR',
+              name: 'EzziBook',
+              description: 'Unlock +1 facility category',
+              order_id: orderId,
+              handler: function(response){
+                EZB.api('/api/v1/venues/' + venueId + '/quota-unlock/verify', {
+                  method:'POST',
+                  body: JSON.stringify({
+                    razorpay_order_id: response.razorpay_order_id,
+                    razorpay_payment_id: response.razorpay_payment_id,
+                    razorpay_signature: response.razorpay_signature,
+                  }),
+                }).then(resolve, reject);
+              },
+            });
+            checkout.on('payment.failed', function(){ reject(new Error('Payment failed. Please try again.')); });
+            checkout.open();
           });
-          checkout.on('payment.failed', function(){ reject(new Error('Payment failed. Please try again.')); });
-          checkout.open();
-        });
-        state.quotaError = null;
-        EZB.toast('Unlocked +1 facility category.', 'success');
-        await loadVenues();
+          state.quotaError = null;
+          EZB.toast('Payment verified. Category unlocked and GST invoice generated.', 'success');
+          await loadVenues();
+          return;
+        }
+        if (res.gateway === 'phonepe' && res.redirect_url) {
+          window.location.href = res.redirect_url;
+          return;
+        }
+        if (res.mode === 'manual_upi' || res.gateway === 'manual_upi') {
+          openQuotaUnlockModal(venueId, res);
+          return;
+        }
+        EZB.toast('Payment gateway is not configured. Please contact support.');
       } catch(err) { EZB.toast(err.message); }
     }
 
@@ -4437,14 +4502,20 @@
                 '<h4 class="text-sm font-bold text-slate-800">Units &amp; Categories</h4>' +
                 '<span class="ezb-count-badge whitespace-nowrap">'+unitCount+' units • '+categoryCount+'/'+maxCategories+' categories</span></div>' +
               '<div class="px-3 py-2.5">' +
-                groupedFacilities(facilities, categoryCount >= 2, v.id, !!v.is_paid_active) +
-                (state.quotaError && String(state.quotaError.venue_id) === String(v.id)
+                groupedFacilities(facilities, categoryCount >= 2, v.id, (!!v.is_paid_active && categoryCount < maxCategories)) +
+                (state.quotaError && String(state.quotaError.venue_id) === String(v.id) && categoryCount < maxCategories
                   ? '<div class="mt-3 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">' +
                     '<p class="font-semibold">' + esc(state.quotaError.detail.message || 'Facility category quota reached.') + '</p>' +
                     '<p class="mt-1 text-rose-700">' + esc(unlockUpgradeNote()) + '</p>' +
                     '<button type="button" data-unlock-quota="'+v.id+'" class="mt-2 rounded-lg bg-rose-600 px-3 py-1.5 font-semibold text-white hover:bg-rose-700">' + esc(unlockButtonLabel()) + '</button>' +
                     '</div>' : '') +
-                (isDeskStaff() ? '' : (v.is_paid_active ? '<form data-add-fac="'+v.id+'" class="mt-3 grid gap-2 border-t border-slate-100 pt-3 sm:grid-cols-2">' +
+                (isDeskStaff() ? '' : (v.is_paid_active ? ((categoryCount >= maxCategories)
+                  ? '<div class="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">' +
+                      '<p class="font-semibold">Category limit reached ('+categoryCount+'/'+maxCategories+').</p>' +
+                      '<p class="mt-1">' + esc((function(){ var q = unlockProrataQuote(); if (q && q.prorated) return 'Pay prorated for the remaining ' + q.remainingDays + ' day' + (q.remainingDays===1?'':'s') + ' now. Full ' + EZB.wholeRupees(q.full) + '/mo applies at renewal' + (q.renewalDate ? ' on ' + shortDate(q.renewalDate) : '') + '.'; return 'Unlock an extra category to add more.'; })()) + '</p>' +
+                      '<button type="button" data-unlock-quota="'+v.id+'" class="mt-2 rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-700">Unlock Extra Category (' + esc(unlockDisplayLabel() || unlockPriceLabel() || '₹999/mo') + ')</button>' +
+                    '</div>'
+                  : '<form data-add-fac="'+v.id+'" class="mt-3 grid gap-2 border-t border-slate-100 pt-3 sm:grid-cols-2">' +
                   '<label class="block min-w-0 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Unit / Court / Doctor Name<input name="name" required placeholder="e.g. Court 1 / Dr. Rao" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-xs font-normal normal-case tracking-normal text-slate-900"></label>' +
                   '<label class="block min-w-0 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Category<select data-facility-category name="sport_or_category" required class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs font-normal normal-case tracking-normal text-slate-900">'+facilityCategoryOptions()+'</select>' +
                     '<span data-facility-custom-wrap class="hidden mt-1 block text-[11px] font-normal normal-case tracking-normal text-slate-500">Custom category<input data-facility-custom-category maxlength="80" placeholder="e.g. Pet Grooming" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-xs"></span></label>' +
@@ -4456,7 +4527,7 @@
                   '<label class="flex items-center gap-2 text-xs font-semibold text-slate-600"><input type="checkbox" name="allow_duration_extend" data-fac-allow-extend checked> Allow slot extension</label>' +
                   '<label class="block min-w-0 text-[11px] font-semibold uppercase tracking-wide text-slate-500" data-fac-ext-step-wrap>Extension increment (mins, optional)<input name="extension_step_minutes" type="number" min="5" max="1440" placeholder="Default = slot duration" class="mt-1 w-full rounded-lg border border-slate-300 px-2 py-2 text-xs font-normal normal-case tracking-normal text-slate-900"></label>' +
                   '<button class="h-fit self-end whitespace-nowrap rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white">Add Unit</button>' +
-                '</form>' : '<p class="mt-3 text-xs text-amber-600">Activate venue to add facilities.</p>')) +
+                '</form>') : '<p class="mt-3 text-xs text-amber-600">Activate venue to add facilities.</p>')) +
                 (isDeskStaff() ? '' : addCategoryNote()) +
               '</div>' +
             '</section>' +
@@ -4804,31 +4875,90 @@
       } catch(err) { EZB.toast(err.message); }
     });
 
+    async function payExtraVenueUnlock() {
+      var order = await EZB.api('/api/v1/venues/0/quota-unlock/order', { method:'POST' });
+      if (order.mode === 'manual_upi') {
+        openQuotaUnlockModal(0, order);
+        await new Promise(function(resolve, reject){
+          window.__extraVenueUnlockResolve = resolve;
+          window.__extraVenueUnlockReject = reject;
+        });
+        return;
+      }
+      if (order.gateway === 'cashfree' && order.payment_session_id) {
+        await ensureCashfreeSdk();
+        var cf = Cashfree({ mode: order.gateway_mode === 'production' ? 'production' : 'sandbox' });
+        await cf.checkout({ paymentSessionId: order.payment_session_id, redirectTarget: '_modal' });
+        await EZB.api('/api/v1/venues/0/quota-unlock/verify', { method:'POST', body: JSON.stringify({ order_id: order.gateway_order_id, razorpay_order_id: order.gateway_order_id, razorpay_payment_id: 'cashfree_confirmed' }) });
+        return;
+      }
+      if (typeof Razorpay !== 'function') { EZB.toast('Razorpay checkout is unavailable. Try again shortly.'); throw new Error('Razorpay unavailable'); }
+      await new Promise(function(resolve, reject){
+        var checkout = new Razorpay({
+          key: order.razorpay_key_id,
+          amount: order.amount_paise,
+          currency: 'INR',
+          name: 'EzziBook',
+          description: 'Unlock additional venue',
+          order_id: order.gateway_order_id,
+          handler: function(response){
+            EZB.api('/api/v1/venues/0/quota-unlock/verify', {
+              method:'POST',
+              body: JSON.stringify({
+                razorpay_order_id: response.razorpay_order_id,
+                razorpay_payment_id: response.razorpay_payment_id,
+                razorpay_signature: response.razorpay_signature,
+              }),
+            }).then(resolve, reject);
+          },
+        });
+        checkout.on('payment.failed', function(){ reject(new Error('Payment failed. Please try again.')); });
+        checkout.open();
+      });
+    }
+
     $('venue-form').addEventListener('submit', async function(e){
       e.preventDefault();
       var fd = new FormData(e.target);
+      var payload = {
+        name: fd.get('name'), address: fd.get('address'), city: fd.get('city'), contact_phone: fd.get('contact_phone') || null,
+        latitude: fd.get('latitude') === '' ? null : Number(fd.get('latitude')),
+        longitude: fd.get('longitude') === '' ? null : Number(fd.get('longitude')),
+        google_maps_url: fd.get('google_maps_url') || null,
+        about_text: fd.get('about_text') || null,
+        gstin: fd.get('gstin') || null,
+        business_category: fd.get('business_category') || null,
+        venue_type: fd.get('venue_type') || null,
+        registration_number: fd.get('registration_number') || null,
+        legal_name: fd.get('legal_name') || null,
+        gst_rate_bps: Number(fd.get('gst_rate_bps') || 0),
+        allow_pay_at_venue: !!fd.get('allow_pay_at_venue'),
+        allow_online_payment: !!fd.get('allow_online_payment'),
+        cancellation_cutoff_hours: Number(fd.get('cancellation_cutoff_hours') || 12),
+        max_free_bookings_per_day: Number(fd.get('max_free_bookings_per_day') || 1)
+      };
       try {
-        var res = await EZB.api('/venues', { method:'POST', body: JSON.stringify({
-          name: fd.get('name'), address: fd.get('address'), city: fd.get('city'), contact_phone: fd.get('contact_phone') || null,
-          latitude: fd.get('latitude') === '' ? null : Number(fd.get('latitude')),
-          longitude: fd.get('longitude') === '' ? null : Number(fd.get('longitude')),
-          google_maps_url: fd.get('google_maps_url') || null,
-          about_text: fd.get('about_text') || null,
-          gstin: fd.get('gstin') || null,
-          business_category: fd.get('business_category') || null,
-          venue_type: fd.get('venue_type') || null,
-          registration_number: fd.get('registration_number') || null,
-          legal_name: fd.get('legal_name') || null,
-          gst_rate_bps: Number(fd.get('gst_rate_bps') || 0),
-          allow_pay_at_venue: !!fd.get('allow_pay_at_venue'),
-          allow_online_payment: !!fd.get('allow_online_payment'),
-          cancellation_cutoff_hours: Number(fd.get('cancellation_cutoff_hours') || 12),
-          max_free_bookings_per_day: Number(fd.get('max_free_bookings_per_day') || 1)
-        })});
+        var res = await EZB.api('/venues', { method:'POST', body: JSON.stringify(payload)});
         EZB.toast('Venue created. Code: ' + res.venue_code, 'success');
         e.target.reset();
         await loadVenues();
-      } catch(err){ EZB.toast(err.message); }
+      } catch(err){
+        var detail = err && err.detail;
+        var code = detail && typeof detail === 'object' ? detail.code : null;
+        if (code === 'EXTRA_VENUE_PAYMENT_REQUIRED') {
+          var amount = detail.amount_paise ? EZB.wholeRupees(detail.amount_paise) : '₹1,999';
+          if (!confirm('Adding another venue requires upfront payment of ' + amount + '. Pay now to continue?')) return;
+          try {
+            await payExtraVenueUnlock();
+            var res2 = await EZB.api('/venues', { method:'POST', body: JSON.stringify(payload)});
+            EZB.toast('Venue created. Code: ' + res2.venue_code, 'success');
+            e.target.reset();
+            await loadVenues();
+          } catch(payErr) { EZB.toast(payErr.message || 'Payment/create failed.'); }
+          return;
+        }
+        EZB.toast(err.message);
+      }
     });
 
     $('support-form').addEventListener('submit', async function(e){

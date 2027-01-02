@@ -1051,7 +1051,7 @@ def _safe_send_whatsapp_text(phone: str | None, text: str, context: str) -> None
 
 
 def _booking_amount_label(amount_paise: int) -> str:
-    return "Free" if int(amount_paise or 0) == 0 else f"â‚¹{int(amount_paise) / 100:.2f}"
+    return "Free" if int(amount_paise or 0) == 0 else f"₹{int(amount_paise) / 100:.2f}"
 
 
 def _booking_slot_label(booking: Booking) -> str:
@@ -1096,7 +1096,7 @@ def _group_alert_bookings(bookings: list[Booking]) -> list[list[Booking]]:
 
 
 def _alert_group_line(db: Session, group: list[Booking]) -> str:
-    """One ``â€¢ Court: date Â· start - end`` line for a consolidated booking item."""
+    """One ``• Court: date · start - end`` line for a consolidated booking item."""
     first = sorted(
         group,
         key=lambda row: (getattr(row, "start_time", None) or time.min, int(row.id or 0)),
@@ -1116,8 +1116,8 @@ def _alert_group_line(db: Session, group: list[Booking]) -> str:
         time_label = f"{_short_time(window_start)} - {_short_time(window_end)}"
     else:
         time_label = _short_time(window_start)
-    details = " Â· ".join(part for part in (date_label, time_label) if part)
-    return f"â€¢ {facility_name}: {details}" if details else f"â€¢ {facility_name}"
+    details = " · ".join(part for part in (date_label, time_label) if part)
+    return f"• {facility_name}: {details}" if details else f"• {facility_name}"
 
 
 def _notify_venue_booking_confirmed(
@@ -1127,7 +1127,7 @@ def _notify_venue_booking_confirmed(
     facility_name = facility.name if facility is not None else f"Facility #{booking.facility_id}"
     text = "\n".join(
         [
-            "âœ… New booking confirmed",
+            "✅ New booking confirmed",
             f"Booking: {booking.booking_code}",
             f"Venue: {venue.name}",
             f"Unit: {facility_name}",
@@ -1149,7 +1149,7 @@ def _notify_venue_cart_booking_confirmed(
     groups = _group_alert_bookings(bookings)
     total_paise = sum(int(booking.amount_paise or 0) for booking in bookings)
     lines = [
-        "âœ… New booking confirmed",
+        "✅ New booking confirmed",
         f"Booking: {group_code}",
         f"Venue: {venue.name}",
         f"Slots: {len(groups)}",
@@ -1159,7 +1159,7 @@ def _notify_venue_cart_booking_confirmed(
     for group in groups[:5]:
         lines.append(_alert_group_line(db, group))
     if len(groups) > 5:
-        lines.append(f"â€¢ +{len(groups) - 5} more")
+        lines.append(f"• +{len(groups) - 5} more")
     _safe_send_whatsapp_text(phone, "\n".join(lines), f"cart_booking_confirmed:{group_code}")
 
 
@@ -1170,7 +1170,7 @@ def _notify_venue_booking_cancelled(
     facility_name = facility.name if facility is not None else f"Facility #{booking.facility_id}"
     text = "\n".join(
         [
-            "âŒ Booking cancelled by customer",
+            "❌ Booking cancelled by customer",
             f"Booking: {booking.booking_code}",
             f"Venue: {venue.name}",
             f"Unit: {facility_name}",
@@ -1197,7 +1197,7 @@ def _notify_venue_booking_rescheduled(
     new_label = f"{new_slot.slot_date.strftime('%d %b %Y')} {_short_time(new_slot.start_time)}"
     text = "\n".join(
         [
-            "ðŸ” Booking rescheduled by customer",
+            "🔁 Booking rescheduled by customer",
             f"Booking: {booking.booking_code}",
             f"Venue: {venue.name}",
             f"Unit: {facility_name}",
@@ -1216,10 +1216,10 @@ def _notify_owner_manual_upi(db: Session, booking: Booking, venue: Venue, custom
         return
     text = "\n".join(
         [
-            "ðŸ’¸ Direct UPI payment pending verification",
+            "💸 Direct UPI payment pending verification",
             f"Booking: {booking.booking_code}",
             f"Venue: {venue.name}",
-            f"Amount: â‚¹{booking.amount_paise / 100:.2f}",
+            f"Amount: ₹{booking.amount_paise / 100:.2f}",
             f"Customer: {customer.phone}",
             "Confirm the payment in your UPI app, then verify the ticket in the owner dashboard.",
         ]
@@ -1686,10 +1686,10 @@ def _lock_cart_interval(
 def _cart_slot_label(
     facility: Facility, slot_date: date, start_time: time, end_time: time
 ) -> str:
-    """Unit â€¢ date â€¢ start-end label used in cart conflict details."""
+    """Unit • date • start-end label used in cart conflict details."""
     return (
-        f"{facility.name} â€¢ {slot_date.isoformat()} â€¢ "
-        f"{start_time.strftime('%H:%M')}â€“{end_time.strftime('%H:%M')}"
+        f"{facility.name} • {slot_date.isoformat()} • "
+        f"{start_time.strftime('%H:%M')}–{end_time.strftime('%H:%M')}"
     )
 
 
@@ -1720,7 +1720,7 @@ def _slot_conflict_detail(
         PAYMENT_CLAIMED_STATUS,
     }:
         return (
-            f"{label} is currently in checkout by another user â€” "
+            f"{label} is currently in checkout by another user — "
             "try again in a few mins or pick another slot"
         )
     elif booking_status:
@@ -1728,7 +1728,7 @@ def _slot_conflict_detail(
     else:
         reason = "no longer available"
     return (
-        f"{label} â€¢ {slot.status}: {reason}. "
+        f"{label} • {slot.status}: {reason}. "
         "Remove it from your cart and try again."
     )
 
@@ -1742,11 +1742,11 @@ def _integrity_conflict_detail(
         slots = "; ".join(slot_context or [])
         if slots:
             return (
-                f"{slots} is currently in checkout by another user â€” "
+                f"{slots} is currently in checkout by another user — "
                 "try again in a few mins or pick another slot"
             )
         return (
-            "The selected slot is currently in checkout by another user â€” "
+            "The selected slot is currently in checkout by another user — "
             "try again in a few mins or pick another slot"
         )
     constraint = re.search(r'constraint "([^"]+)"', message)
@@ -2049,8 +2049,8 @@ def hold_cart_slots(db: Session, user: User, payload: CartHoldCreate) -> CartHol
         # A stale full-unique index (or a racing checkout) must answer 409, not 500.
         db.rollback()
         labels = [
-            f"{hold.facility_name} â€¢ {hold.booking_date.isoformat()} â€¢ "
-            f"{hold.start_time.strftime('%H:%M')}â€“{hold.end_time.strftime('%H:%M')}"
+            f"{hold.facility_name} • {hold.booking_date.isoformat()} • "
+            f"{hold.start_time.strftime('%H:%M')}–{hold.end_time.strftime('%H:%M')}"
             for hold in holds
         ]
         raise HTTPException(
@@ -2347,7 +2347,8 @@ def create_cart_booking(
         db.add(payment)
         db.flush()
 
-    group_code = _generate_cart_group_code(db)
+    total_slot_count = sum(len(slots) for _, slots, _, _ in locked)
+    group_code = _generate_cart_group_code(db) if total_slot_count > 1 else None
     holder_name = payload.customer_name.strip() or user.full_name or user.phone
     booking_status = (
         "confirmed" if payment_method in {"FREE", "PAY_AT_VENUE"} else "pending_payment"
@@ -2391,6 +2392,11 @@ def create_cart_booking(
             db.add(booking)
             bookings.append(booking)
 
+    if group_code is None and len(bookings) == 1:
+        group_code = bookings[0].booking_code
+        bookings[0].cart_group_code = group_code
+        db.add(bookings[0])
+
     locked_labels = [
         _cart_slot_label(facility, item.booking_date, slot.start_time, resolved.end_time)
         for item, slots, facility, resolved in locked
@@ -2422,7 +2428,7 @@ def create_cart_booking(
                     slot_context.append(label)
                 stale, _holding = _slot_hold_state(db, current, phone=holder_phone)
                 if current.status != "available" and not stale:
-                    conflicts.append(f"{label} â€¢ {current.status}")
+                    conflicts.append(f"{label} • {current.status}")
                 index += 1
         if conflicts:
             detail = (
@@ -2787,11 +2793,6 @@ def verify_razorpay_payment(
     _require_checkout_access(db, bookings, user)
     venue = _checkout_venue(db, bookings)
     options = public_payment_options(venue, db=db)
-    if not options.get("has_online_gateway") and not options.get("has_razorpay"):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="This venue does not accept online payments",
-        )
     payment = _checkout_payment(db, bookings)
     if payment.gateway_order_id != payload.razorpay_order_id:
         raise HTTPException(
@@ -2799,9 +2800,26 @@ def verify_razorpay_payment(
             detail="Payment order does not match this booking",
         )
 
-    gateway = (options.get("payment_gateway") or "razorpay").strip().lower()
+    # Infer gateway from the transaction/order record (in-flight safety across gateway switches).
+    gpid = str(getattr(payment, "gateway_payment_id", "") or "")
+    has_sig = bool((payload.razorpay_signature or "").strip() and (payload.razorpay_payment_id or "").strip())
+    if has_sig:
+        gateway = "razorpay"
+    elif gpid.startswith("session_") or gpid.startswith("cf_"):
+        gateway = "cashfree"
+    else:
+        gateway = (options.get("payment_gateway") or "razorpay").strip().lower()
     gateway_mode = (options.get("gateway_mode") or "sandbox").strip().lower()
-    is_razorpay = bool(options.get("has_razorpay")) or gateway == "razorpay"
+    is_razorpay = gateway == "razorpay"
+    # Allow in-flight verification even if venue switched gateways, as long as credentials exist.
+    if gateway == "razorpay":
+        if not ((venue.razorpay_key_id or "").strip() and (venue.razorpay_key_secret or "").strip()):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="This venue does not accept online payments")
+    elif gateway in {"cashfree", "phonepe"}:
+        if not ((getattr(venue, "gateway_merchant_id", None) or "").strip() and (getattr(venue, "gateway_secret_key", None) or "").strip()):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="This venue does not accept online payments")
+    elif not options.get("has_online_gateway") and not options.get("has_razorpay"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="This venue does not accept online payments")
 
     if gateway == "cashfree" and options.get("has_online_gateway") and not is_razorpay:
         cashfree_base = "https://sandbox.cashfree.com/pg" if gateway_mode == "sandbox" else "https://api.cashfree.com/pg"
@@ -3368,9 +3386,13 @@ def reconcile_booking_payment(db: Session, booking: Booking) -> bool:
         if venue is None:
             return False
         options = public_payment_options(venue, db=db)
-        gateway = (options.get("payment_gateway") or "razorpay").strip().lower()
+        gpid = str(getattr(payment, "gateway_payment_id", "") or "")
+        if gpid.startswith("session_") or gpid.startswith("cf_"):
+            gateway = "cashfree"
+        else:
+            gateway = (options.get("payment_gateway") or "razorpay").strip().lower()
         gateway_mode = (options.get("gateway_mode") or "sandbox").strip().lower()
-        is_razorpay = bool(options.get("has_razorpay")) or gateway == "razorpay"
+        is_razorpay = gateway == "razorpay"
         gateway_payment_id: str | None = None
 
         if gateway == "cashfree" and options.get("has_online_gateway") and not is_razorpay:
@@ -3672,8 +3694,8 @@ def _whatsapp_invite_url(booking: Booking, venue: Venue | None) -> str:
     text = "\n".join(
         [
             f"Looking for players at {place}!",
-            f"Booking {booking.booking_code} Â· {booking.slot_date} {_short_time(booking.start_time)}",
-            f"Skill: {getattr(booking, 'skill_level', None) or 'Any'} Â· spots needed: {getattr(booking, 'players_needed', 0)}",
+            f"Booking {booking.booking_code} · {booking.slot_date} {_short_time(booking.start_time)}",
+            f"Skill: {getattr(booking, 'skill_level', None) or 'Any'} · spots needed: {getattr(booking, 'players_needed', 0)}",
             f"Join on EzziBook: {invite_url}",
         ]
     )
@@ -5112,7 +5134,7 @@ def owner_adjust_booking_time(
     moved_start, moved_end = group_booked_window(group_bookings)
     time_text = "\n".join(
         [
-            "â±ï¸ Booking time updated by venue",
+            "⏱️ Booking time updated by venue",
             f"Booking: {group_rows[0][0].booking_code}",
             f"Venue: {venue.name}",
             f"Unit: {facility.name}",
@@ -5533,7 +5555,7 @@ def owner_cancel_booking(db: Session, owner: User, booking_id: int, payload: Own
             f"Venue: {venue.name}",
             f"Booking: {booking.booking_code}",
             f"Unit: {facility.name if facility is not None else ''}",
-            f"Date/Time: {slot.slot_date.strftime('%d %b %Y')} Â· "
+            f"Date/Time: {slot.slot_date.strftime('%d %b %Y')} · "
             f"{slot.start_time.strftime('%H:%M')} - {slot.end_time.strftime('%H:%M')}",
             f"Reason: {reason}",
             f"Refund: {refund_line}",

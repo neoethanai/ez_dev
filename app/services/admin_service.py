@@ -841,6 +841,22 @@ def _is_masked_or_blank_secret(value: str) -> bool:
     return not cleaned or cleaned == PAYMENT_SECRET_MASK or set(cleaned) <= {"*", "•"}
 
 
+def _effective_platform_gateway(db: Session) -> str:
+    """Best-effort active platform gateway identity for change detection."""
+    explicit = (get_platform_setting(db, "active_platform_gateway", "") or "").strip().lower()
+    if explicit in {"cashfree", "razorpay", "phonepe"}:
+        return explicit
+    cf_id = (get_platform_setting(db, "cashfree_app_id", "") or "").strip()
+    cf_secret = (get_platform_setting(db, "cashfree_secret_key", "") or "").strip()
+    rz_id = (get_platform_setting(db, "razorpay_platform_key_id", "") or "").strip()
+    rz_secret = (get_platform_setting(db, "razorpay_platform_key_secret", "") or "").strip()
+    if cf_id and cf_secret:
+        return "cashfree"
+    if rz_id and rz_secret:
+        return "razorpay"
+    return "none"
+
+
 def get_platform_payment_settings(db: Session, admin: User) -> dict[str, Any]:
     """Return SA payment gateway settings with secret values masked."""
     _require_admin(admin, "Only admins can view platform payment settings")
@@ -866,6 +882,7 @@ def get_platform_payment_settings(db: Session, admin: User) -> dict[str, Any]:
         ),
         "gateway_env": gateway_env,
         "platform_autopay_enabled": autopay_raw not in ("false", "0", "no", "off"),
+        "active_platform_gateway": _effective_platform_gateway(db),
     }
 
 
@@ -875,6 +892,7 @@ def update_platform_payment_settings(
     """Persist SA payment gateway settings, keeping masked/blank secrets."""
     _require_admin(admin, "Only admins can update platform payment settings")
     before_state = get_platform_payment_settings(db, admin)
+    previous_gateway = _effective_platform_gateway(db)
     for key in ("cashfree_app_id", "razorpay_platform_key_id"):
         if key in data and data[key] is not None:
             set_platform_setting(db, key, str(data[key]).strip())
@@ -894,11 +912,40 @@ def update_platform_payment_settings(
     if "platform_autopay_enabled" in data and data["platform_autopay_enabled"] is not None:
         enabled = bool(data["platform_autopay_enabled"])
         set_platform_setting(db, "platform_autopay_enabled", "true" if enabled else "false")
+    if "active_platform_gateway" in data and data["active_platform_gateway"] is not None:
+        gw = str(data["active_platform_gateway"]).strip().lower()
+        if gw and gw not in {"cashfree", "razorpay", "phonepe", "none"}:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid active_platform_gateway")
+        if gw:
+            set_platform_setting(db, "active_platform_gateway", gw)
+
+    new_gateway = _effective_platform_gateway(db)
+    gateway_changed = previous_gateway != new_gateway and new_gateway != "none"
+    if gateway_changed:
+        # Gateway switched (e.g. Cashfree -> Razorpay/PhonePe): reset active owner AutoPay
+        # mandates from the previous gateway so no debit runs on the old rail. Keep the
+        # current paid cycle active until expiry; owners must re-authorize on the new gateway.
+        owners = db.execute(
+            select(User).where(
+                User.role == "owner",
+                User.is_active.is_(True),
+                or_(
+                    User.autopay_enabled.is_(True),
+                    User.cashfree_mandate_status.in_(["active", "ACTIVE", "PENDING", "pending"]),
+                ),
+            )
+        ).scalars().all()
+        for owner in owners:
+            owner.autopay_enabled = False
+            owner.cashfree_mandate_status = "reconsent_required"
+            owner.autopay_grace_ends_at = None
+            db.add(owner)
+
     _record_admin_action(
         db, admin, "platform", 0, "payment_settings",
-        "Platform payment settings updated",
+        "Platform payment settings updated" + (f"; gateway switched {previous_gateway}->{new_gateway}, autopay mandates reset for re-consent" if gateway_changed else ""),
         before_state=before_state,
-        after_state=get_platform_payment_settings(db, admin),
+        after_state={**get_platform_payment_settings(db, admin), "autopay_mandates_reset": gateway_changed, "previous_gateway": previous_gateway, "new_gateway": new_gateway},
     )
     db.commit()
     return get_platform_payment_settings(db, admin)
