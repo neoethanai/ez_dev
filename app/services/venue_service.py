@@ -2059,7 +2059,15 @@ def create_quota_unlock_order(
     if pending is not None:
         # Cashfree session IDs are not stored; create a fresh order instead of reusing.
         # Also refresh if the pro-rated amount changed for the current cycle.
-        if str(pending.gateway_order_id or "").startswith("cfquota_") or int(pending.amount_paise or 0) != int(unlock_price_paise):
+        stale_manual = False
+        if str(pending.gateway_order_id or "").startswith("manual_") and not _platform_payment_offline():
+            _cfg = _platform_gateway_config(db)
+            stale_manual = bool(
+                (_cfg["cashfree_app_id"] and _cfg["cashfree_secret_key"])
+                or (_cfg["razorpay_key_id"] and _cfg["razorpay_key_secret"])
+                or (_cfg.get("phonepe_merchant_id") and _cfg.get("phonepe_salt_key"))
+            )
+        if str(pending.gateway_order_id or "").startswith("cfquota_") or int(pending.amount_paise or 0) != int(unlock_price_paise) or stale_manual:
             pending.status = "expired"
             db.add(pending)
             db.flush()
@@ -2228,7 +2236,15 @@ def create_extra_venue_unlock_order(db: Session, owner: User) -> dict[str, Any]:
         .order_by(PaymentTransaction.id.desc())
     ).scalars().first()
     if pending is not None:
-        if str(pending.gateway_order_id or "").startswith("cfquota_") or int(pending.amount_paise or 0) != int(amount):
+        stale_manual = False
+        if str(pending.gateway_order_id or "").startswith("manual_") and not _platform_payment_offline():
+            _cfg = _platform_gateway_config(db)
+            stale_manual = bool(
+                (_cfg["cashfree_app_id"] and _cfg["cashfree_secret_key"])
+                or (_cfg["razorpay_key_id"] and _cfg["razorpay_key_secret"])
+                or (_cfg.get("phonepe_merchant_id") and _cfg.get("phonepe_salt_key"))
+            )
+        if str(pending.gateway_order_id or "").startswith("cfquota_") or int(pending.amount_paise or 0) != int(amount) or stale_manual:
             pending.status = "expired"
             db.add(pending)
             db.flush()
